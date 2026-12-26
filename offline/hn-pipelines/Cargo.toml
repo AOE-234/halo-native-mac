@@ -1,0 +1,12 @@
+[package]
+name = "hn-pipelines"
+description = "Lists every pipeline Halo 3 can ask for, from its 38 map files. Offline only, never in the app"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+hn-abi = { path = "../../crates/hn-abi", default-features = false, features = ["serde"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"

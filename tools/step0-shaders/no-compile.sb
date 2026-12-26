@@ -1,0 +1,7 @@
+(version 1)
+(allow default)
+(deny network*)
+; The graphics compiler is a service of its own. Out of reach, nothing can be compiled.
+(deny mach-lookup (global-name-regex #"MTLCompiler") (xpc-service-name-regex #"MTLCompiler"))
+; Metal's own on-disk shader cache: out of reach too, so a success can only come from the archive.
+(deny file-read* file-write* (regex #"/com\.apple\.metal(fe)?(/|$)"))

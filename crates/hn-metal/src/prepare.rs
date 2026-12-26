@@ -1,0 +1,243 @@
+//! The prepare step: compiles every pipeline of the package for this Mac's GPU and saves the result.
+//!
+//! This is the only file with a compiler in it, and `checks/P1.6.zsh` looks that it stays so. It works in a process of
+//! its own ([`ensure`]) that ends before play begins. A process is one or the other: once an archive was opened to play
+//! from, [`build`] stops the program, and the other way round.
+use crate::{
+    Device, Res,
+    describe::{Descriptor, Libraries, describe},
+    file_url, gpu_name, say,
+    stamp::{self, Key, Stamp},
+};
+use hn_abi::loud_stop;
+use hn_shaders::{
+    package::{Entry, Package},
+    sha256,
+};
+use objc2::{rc::Retained, runtime::ProtocolObject as Obj};
+use objc2_metal::*;
+use std::{
+    fs,
+    path::Path,
+    process::Command,
+    sync::atomic::{AtomicU8, Ordering},
+};
+
+static ROLE: AtomicU8 = AtomicU8::new(0);
+const PLAYS: u8 = 1;
+const PREPARES: u8 = 2;
+
+fn take_role(role: u8, words: &str) {
+    if let Err(other) = ROLE.compare_exchange(0, role, Ordering::AcqRel, Ordering::Acquire)
+        && other != role
+    {
+        loud_stop(words);
+    }
+}
+
+/// From here on this process cannot compile.
+pub(crate) fn now_playing() {
+    take_role(PLAYS, "playing in the process that compiled the pipelines");
+}
+
+type Saver = Retained<Obj<dyn MTL4PipelineDataSetSerializer>>;
+
+/// Compiles everything with one compiler whose results are captured as `what`. One after the other: given all 391 at
+/// once, a capturing compiler of macOS 27.3 reads bad memory on its own threads (work/reports/15).
+fn capture(
+    device: &Device,
+    package: &Package,
+    entries: &[&Entry],
+    what: MTL4PipelineDataSetSerializerConfiguration,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Res<Saver> {
+    take_role(PREPARES, "compiling pipelines in the process that plays");
+    let libraries = Libraries::open(device, package)?;
+    let d = MTL4PipelineDataSetSerializerDescriptor::new();
+    d.setConfiguration(what);
+    let saver = device.newPipelineDataSetSerializerWithDescriptor(&d);
+    let d = MTL4CompilerDescriptor::new();
+    d.setPipelineDataSetSerializer(Some(&saver));
+    let compiler = device
+        .newCompilerWithDescriptor_error(&d)
+        .map_err(|e| say(&e))?;
+    let mut failed = vec![];
+    for (i, entry) in entries.iter().enumerate() {
+        let made = match describe(entry, &libraries) {
+            Descriptor::Compute(d) => compiler
+                .newComputePipelineStateWithDescriptor_compilerTaskOptions_error(&d, None)
+                .map(drop),
+            Descriptor::Render(d) => compiler
+                .newRenderPipelineStateWithDescriptor_compilerTaskOptions_error(&d, None)
+                .map(drop),
+        };
+        if let Err(e) = made {
+            failed.push(format!("{}: {}", entry.names.join(", "), say(&e)));
+        }
+        progress(i + 1, entries.len());
+    }
+    if failed.is_empty() {
+        return Ok(saver);
+    }
+    Err(format!(
+        "{} of {} pipelines do not compile:\n  {}",
+        failed.len(),
+        entries.len(),
+        failed.join("\n  ")
+    ))
+}
+
+/// Gives a finished archive its name and stamp and makes it the one that counts. The old one stays until the new stamp is
+/// in place, so a power cut leaves a whole one.
+pub fn install(dir: &Path, new: &Path, key: Key, pipelines: usize) -> Res<Stamp> {
+    publish(dir, new, key, pipelines, sha256::file(new)?)
+}
+
+pub fn install_verified(
+    dir: &Path,
+    new: &Path,
+    key: Key,
+    pipelines: usize,
+    checksum: sha256::Digest,
+) -> Res<Stamp> {
+    sha256::confirm_file(new, checksum)?;
+    publish(dir, new, key, pipelines, checksum)
+}
+
+fn publish(
+    dir: &Path,
+    new: &Path,
+    key: Key,
+    pipelines: usize,
+    checksum: sha256::Digest,
+) -> Res<Stamp> {
+    let named = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let stamp = Stamp {
+        key,
+        archive: format!("pipelines-{checksum}.mtl4archive"),
+        checksum,
+        pipelines,
+    };
+    fs::File::open(new)
+        .and_then(|f| f.sync_all())
+        .map_err(named)?;
+    fs::rename(new, stamp.archive_path(dir)).map_err(named)?;
+    stamp.write(dir)?;
+    for file in fs::read_dir(dir).map_err(named)? {
+        let path = file.map_err(named)?.path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let ours = (name.starts_with("pipelines-") && name.ends_with(".mtl4archive"))
+            || is_stale_candidate(&name);
+        if ours && name != stamp.archive {
+            fs::remove_file(&path).map_err(named)?;
+        }
+    }
+    Ok(stamp)
+}
+
+/// True for legacy `new.mtl4archive` or a `new-<pid>.mtl4archive` whose creator process has exited.
+fn is_stale_candidate(name: &str) -> bool {
+    if name == "new.mtl4archive" {
+        return true;
+    }
+    let Some(pid) = name
+        .strip_prefix("new-")
+        .and_then(|s| s.strip_suffix(".mtl4archive"))
+        .and_then(|s| s.parse::<libc::pid_t>().ok())
+        .filter(|&p| p > 0)
+    else {
+        return false;
+    };
+    // SAFETY: `kill(pid, 0)` only checks whether the process exists and sends no signal.
+    let alive = unsafe { libc::kill(pid, 0) } == 0
+        || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    !alive
+}
+
+/// Compiles these pipelines and installs the archive in `dir`. For the full list, give all of the package's entries.
+pub fn build(
+    dir: &Path,
+    device: &Device,
+    package: &Package,
+    entries: &[&Entry],
+    app: &str,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Res<Stamp> {
+    let new = candidate(dir, device, package, entries, progress)?;
+    let key = Key {
+        os: stamp::os_build()?,
+        gpu: gpu_name(device),
+        package: package.digest,
+        app: app.into(),
+    };
+    install(dir, &new, key, entries.len())
+}
+
+/// Compile without publishing. The app starts a fresh process to verify every
+/// pipeline before installing the result, so the compiler cannot mask a miss.
+pub fn candidate_path(dir: &Path) -> std::path::PathBuf {
+    dir.join(format!("new-{}.mtl4archive", std::process::id()))
+}
+
+pub fn candidate(
+    dir: &Path,
+    device: &Device,
+    package: &Package,
+    entries: &[&Entry],
+    progress: &mut dyn FnMut(usize, usize),
+) -> Res<std::path::PathBuf> {
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let new = candidate_path(dir);
+    if new.exists() {
+        fs::remove_file(&new).map_err(|e| format!("{}: {e}", new.display()))?;
+    }
+    let what = MTL4PipelineDataSetSerializerConfiguration::CaptureBinaries;
+    let saver = capture(device, package, entries, what, progress)?;
+    let url = file_url(&new)?;
+    if let Err(e) = saver.serializeAsArchiveAndFlushToURL_error(&url) {
+        let _ = fs::remove_file(&new);
+        return Err(format!("the archive: {}", say(&e)));
+    }
+    Ok(new)
+}
+
+/// Before the menu, in the process that will play: has the archive built if it is not right for this Mac, exactly once,
+/// by a process of its own. `prepare` is this program again with the arguments that make it call [`build`]. Returns why
+/// it was needed, or `None`.
+pub fn ensure(
+    dir: &Path,
+    key: &Key,
+    prepare: &mut Command,
+    tell: &mut dyn FnMut(&str),
+) -> Res<Option<String>> {
+    let Some(why) = stamp::why_rebuild(dir, key) else {
+        return Ok(None);
+    };
+    tell(&why);
+    let status = prepare
+        .status()
+        .map_err(|e| format!("the prepare step does not start: {e}"))?;
+    if !status.success() {
+        return Err(format!("the prepare step failed: {status}"));
+    }
+    match stamp::why_rebuild(dir, key) {
+        None => Ok(Some(why)),
+        Some(still) => Err(format!("prepared, but still not right: {still}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_candidate_keeps_live_sibling_processes() {
+        assert!(is_stale_candidate("new.mtl4archive"));
+        assert!(!is_stale_candidate(&format!(
+            "new-{}.mtl4archive",
+            std::process::id()
+        )));
+        assert!(is_stale_candidate("new-99999999.mtl4archive"));
+        assert!(!is_stale_candidate("pipelines-abc.mtl4archive"));
+    }
+}

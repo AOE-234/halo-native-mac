@@ -1,0 +1,24 @@
+[package]
+name = "hn-win32"
+description = "Windows functions and game memory for the game, on macOS"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+hn-abi.workspace = true
+hn-audio = { path = "../hn-audio" }
+hn-image = { path = "../hn-image" }
+hn-input = { path = "../hn-input" }
+hn-math = { path = "../hn-math" }
+hn-turn = { path = "../hn-turn" }
+libc.workspace = true
+
+# The tests open `C:\Couch\` through the match host's own rules.
+[dev-dependencies]
+hn-mcc = { path = "../hn-mcc" }
+
+# `--cfg hn_tsan` is for builds with ThreadSanitizer only: see hn-turn's src/tsan.rs.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(hn_tsan)"] }

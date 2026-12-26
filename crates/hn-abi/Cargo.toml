@@ -1,0 +1,26 @@
+[package]
+name = "hn-abi"
+description = "What every part of Halo Native agrees on: registers, host functions, hooks, exit codes and traits"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["c-exports"]
+# Defines the C functions `hn_loud_stop` and `hn_thread_environment`. The program needs them exactly once, so a hook
+# library that is built apart from the program (referee/hooks) turns this off.
+c-exports = []
+# Lets the offline tools read and write pipeline descriptions. The app does not need it.
+serde = ["dep:serde"]
+
+[dependencies]
+libc.workspace = true
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[[test]]
+name = "hn_pipeline_files"
+required-features = ["serde"]

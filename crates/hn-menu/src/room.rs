@@ -1,0 +1,1512 @@
+//! The menu: which page is open, what is chosen, what a press does. Ported from Halo Couch's `lobby/src/room.rs`, and
+//! arranged anew for a couch: one gold thing at a time, and it is always what the confirm button does.
+use crate::{
+    Connecting, Device, Film, HOLD, InputAction, LaunchRequest, MatchField, MatchPlan, Options,
+    PadLabels, PadStyle, Party, Places, Progress, Screen,
+};
+use hn_input::{
+    Control as Button,
+    pairing::{Bluetooth, Effect, Event, Finish, Method},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum ScreenPage {
+    #[default]
+    Lobby,
+    /// The choices that are not on the lobby itself.
+    More,
+    Chooser(MatchField),
+    Opponents,
+    Settings,
+    Controls,
+    Map,
+    Match,
+    Films,
+    Guide,
+    /// How to connect a controller.
+    Connect,
+    /// Who sits where is being chosen anew.
+    ChangePlaces,
+    /// The first start: what macOS is going to ask.
+    Setup,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Zone {
+    Game(usize),
+    Field(MatchField),
+    Next(MatchField, isize),
+    Choice(usize),
+    /// One of [`Room::shelves`].
+    Shelf(Shelf),
+    /// Keeps the map under the cursor among the favourites, or no longer.
+    Favourite,
+    Opponent(usize),
+    Opponents,
+    Row(usize),
+    Play,
+    /// Go on with the mission that was left.
+    Continue,
+    More,
+    Settings,
+    Controls,
+    Close,
+    Random,
+    ToggleExtras,
+    Diagram,
+    Guide,
+    Films,
+    Film(usize),
+    Seat(usize),
+    Remove(usize),
+    ChangePlaces,
+    Connect,
+    /// One of [`Method::ALL`].
+    Method(usize),
+    BluetoothSettings,
+    Tab(usize),
+    Page(isize),
+    Resume,
+    Restart,
+    Finish,
+    Volume,
+    /// Louder or quieter, during a match.
+    Louder(isize),
+    Adjust(usize, isize),
+    SaveMap,
+    /// On to the lobby from the first page.
+    SetUp,
+    /// Have macOS ask about Bluetooth now.
+    AskBluetooth,
+    /// The button on the screen that says preparing failed. [`Desk`](crate::Desk) acts on it, the menu does not.
+    TryAgain,
+    Quit,
+}
+
+/// The pages of the map picker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Shelf {
+    Recent,
+    Favourites,
+    #[default]
+    All,
+    /// Built in Forge, or there to build on.
+    Forge,
+}
+impl Shelf {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Recent => "Recent",
+            Self::Favourites => "Favourites",
+            Self::All => "All",
+            Self::Forge => "Forge",
+        }
+    }
+}
+
+/// The lines of the settings page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    Resolution,
+    Graphics,
+    FrameRate,
+    FieldOfView,
+    Volume,
+    MoreVariants,
+    Restore,
+    Quit,
+}
+impl Setting {
+    pub const ALL: [Self; 8] = [
+        Self::Resolution,
+        Self::Graphics,
+        Self::FrameRate,
+        Self::FieldOfView,
+        Self::Volume,
+        Self::MoreVariants,
+        Self::Restore,
+        Self::Quit,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Resolution => "Resolution",
+            Self::Graphics => "Graphics",
+            Self::FrameRate => "Frame rate",
+            Self::FieldOfView => "Field of view",
+            Self::Volume => "Volume",
+            Self::MoreVariants => "More variants",
+            Self::Restore => "Restore defaults",
+            Self::Quit => "Quit Halo",
+        }
+    }
+    /// It is done, not changed, and only by holding the button.
+    pub fn is_held(self) -> bool {
+        matches!(self, Self::Restore | Self::Quit)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    Refresh,
+    Launch,
+    /// Start the saved mission: [`Room::continue_request`].
+    Continue,
+    Leave,
+    Restart,
+    Erase(usize),
+    Resume,
+    /// Play this one of [`Room::films`].
+    Watch(usize),
+    /// Keep the settings: [`Places::remember`].
+    Save,
+    /// The volume of the match that runs, 0 to 100.
+    Volume(u8),
+    /// Ask the game for a copy of the Forge map.
+    SaveMap,
+    /// For [`hn_input::Native::carry_out`].
+    Controllers(Effect),
+    /// `true`: everybody stands up, and the first to press is player 1. `false`: done. For [`hn_input::Hub`].
+    Reorder(bool),
+    /// The page about macOS's questions was read.
+    SetUp,
+    Quit,
+}
+
+/// Something that takes effect only when its button stays down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Holding {
+    zone: Zone,
+    player: usize,
+    since: f64,
+}
+
+/// Places are being chosen anew.
+#[derive(Clone, Debug)]
+struct Reorder {
+    since: f64,
+    /// hn-input has taken the places away.
+    stood_up: bool,
+    /// Said that it is over, and waiting for those who pressed nothing.
+    ended: bool,
+    /// Who sat where, with their settings, which go with them.
+    before: Vec<(Device, PadStyle)>,
+}
+/// Whoever has pressed nothing by then stays where they are.
+const REORDER: f64 = 20.;
+
+#[derive(Clone, Debug)]
+pub struct Room {
+    pub plan: MatchPlan,
+    pub party: Party,
+    pub connecting: Connecting,
+    pub page: ScreenPage,
+    /// What is selected on the lobby.
+    pub focus: Zone,
+    /// Which of [`Self::actions`] is selected on any other page.
+    pub cursor: usize,
+    pub shelf: Shelf,
+    pub seat: usize,
+    /// Every game's saved films, newest first: [`Places::films`].
+    pub films: Vec<Film>,
+    /// The missions to go on with, newest first: [`Places::progress`].
+    pub progress: Vec<Progress>,
+    pub notice: String,
+    pub notice_until: f64,
+    pub look_at_diagram: bool,
+    pub in_game: bool,
+    pub stopping: bool,
+    pub show_menu: bool,
+    pub busy_text: String,
+    pub saving_map: bool,
+    /// Another app is in front of the match.
+    pub away: bool,
+    /// The keyboard was used last, so the page names keys.
+    pub keys: bool,
+    /// The chosen match has just been played.
+    pub played: bool,
+    pub last_input_pad: Option<Device>,
+    pub hover: Option<Zone>,
+    pub now: f64,
+    pub commands: Vec<Command>,
+    /// The page a chooser goes back to.
+    opener: ScreenPage,
+    holding: Option<Holding>,
+    /// Since when somebody holds "back" to stop the match that loads.
+    cancelling: Option<f64>,
+    /// Start was pressed. It starts as soon as nobody is joining.
+    starting: bool,
+    reorder: Option<Reorder>,
+    /// Whose empty battery was spoken of.
+    warned: [bool; 4],
+}
+
+/// Lines of a long list on one screen.
+pub(crate) const PAGE: isize = 9;
+/// Pictures side by side in the map picker, and rows of them on one screen.
+pub(crate) const COLUMNS: usize = 4;
+pub(crate) const ROWS: usize = 3;
+pub(crate) const SKULL_COLUMNS: usize = 3;
+pub(crate) const SKULL_ROWS: usize = 5;
+
+fn cycle(index: usize, delta: isize, count: usize) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    ((index % count) as isize + delta % (count as isize)).rem_euclid(count as isize) as usize
+}
+fn random(below: usize) -> usize {
+    use std::hash::{BuildHasher, RandomState};
+    // Every `RandomState` starts from other numbers.
+    RandomState::new().hash_one(below) as usize % below.max(1)
+}
+pub(crate) fn volume_words(volume: i32) -> String {
+    match volume {
+        0 => "Muted".into(),
+        v => format!("{v}%"),
+    }
+}
+fn on(enabled: bool) -> String {
+    if enabled { "On" } else { "Off" }.into()
+}
+
+impl Room {
+    pub fn new(plan: MatchPlan) -> Self {
+        Self {
+            plan,
+            party: Party::new(),
+            connecting: Connecting::default(),
+            page: ScreenPage::Lobby,
+            focus: Zone::Play,
+            cursor: 0,
+            shelf: Shelf::All,
+            seat: 0,
+            films: vec![],
+            progress: vec![],
+            notice: String::new(),
+            notice_until: 0.,
+            look_at_diagram: false,
+            in_game: false,
+            stopping: false,
+            show_menu: false,
+            busy_text: String::new(),
+            saving_map: false,
+            away: false,
+            keys: false,
+            played: false,
+            last_input_pad: None,
+            hover: None,
+            now: 0.,
+            commands: Vec::new(),
+            opener: ScreenPage::Lobby,
+            holding: None,
+            cancelling: None,
+            starting: false,
+            reorder: None,
+            warned: [false; 4],
+        }
+    }
+    // The collection supplies live computer enemies in these modes. A blank
+    // multiplayer seat is never a stand-in for an AI player.
+    pub fn ai_modes(&self) -> Vec<(usize, usize)> {
+        ["firefight", "spartan-ops", "campaign"]
+            .into_iter()
+            .flat_map(|kind| {
+                self.plan
+                    .data
+                    .games
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .filter_map(move |(title, game)| {
+                        game.modes
+                            .iter()
+                            .position(|m| m.id == kind && m.is_coop())
+                            .map(|mode| (title, mode))
+                    })
+            })
+            .collect()
+    }
+    pub fn solo(&self) -> bool {
+        self.party.seats.len() == 1 && self.party.ready()
+    }
+    /// Alone in a mode without computer enemies: they are one press away. Forge needs none.
+    pub fn offers_opponents(&self) -> bool {
+        self.solo() && !self.plan.supports_ai() && self.plan.mode().id != "forge"
+    }
+    /// The mission to go on with in the chosen game.
+    pub fn resumable(&self) -> Option<&Progress> {
+        let game = &self.plan.game().id;
+        self.progress.iter().find(|p| p.game == *game)
+    }
+    /// Its name.
+    pub fn resumable_name(&self) -> Option<&str> {
+        let saved = self.resumable()?;
+        let campaigns = self.plan.game().modes.iter().filter(|m| m.mode == 1);
+        let mut missions = campaigns.flat_map(|m| &m.maps);
+        let level = missions.find(|l| l.id == saved.map)?;
+        Some(&level.name)
+    }
+    fn focus_players(&mut self) {
+        self.focus = Zone::Seat(0);
+        self.hover = None;
+        self.commands.push(Command::Refresh);
+    }
+    /// The lobby from top to bottom, each row from left to right.
+    pub fn rows(&self) -> [Vec<Zone>; 4] {
+        let fields = self.plan.fields();
+        let map = self.plan.map_field();
+        let mut main = vec![Zone::Play];
+        if self.offers_opponents() {
+            main.push(Zone::Opponents)
+        }
+        if self.resumable_name().is_some() {
+            main.push(Zone::Continue)
+        }
+        for field in [map, MatchField::Mode] {
+            if fields.contains(&field) {
+                main.push(Zone::Field(field))
+            }
+        }
+        main.push(Zone::More);
+        let mut foot = vec![];
+        if self.party.seats.len() > 1 {
+            foot.push(Zone::ChangePlaces)
+        }
+        if self.game_films().next().is_some() {
+            foot.push(Zone::Films)
+        }
+        foot.extend([Zone::Guide, Zone::Controls, Zone::Settings]);
+        [
+            vec![Zone::Game(self.plan.game_id)],
+            main,
+            (0..4).map(Zone::Seat).collect(),
+            foot,
+        ]
+    }
+    pub fn main_nav(&self) -> Vec<Zone> {
+        self.rows().concat()
+    }
+    /// The choices behind "More".
+    pub fn more_fields(&self) -> Vec<MatchField> {
+        let map = self.plan.map_field();
+        let mut fields = self.plan.fields();
+        fields.retain(|f| *f != map && *f != MatchField::Mode);
+        fields
+    }
+    /// Is this choice made with pictures?
+    pub fn is_grid(&self, field: MatchField) -> bool {
+        field == self.plan.map_field()
+    }
+    /// How many choices stand side by side on the open page.
+    pub(crate) fn columns(&self) -> usize {
+        match self.page {
+            ScreenPage::Chooser(field) if self.is_grid(field) => COLUMNS,
+            ScreenPage::Chooser(MatchField::Skulls) => SKULL_COLUMNS,
+            _ => 1,
+        }
+    }
+    /// The pages of the map picker that this game and mode have.
+    pub fn shelves(&self) -> Vec<Shelf> {
+        let mut all = vec![Shelf::Recent, Shelf::Favourites, Shelf::All];
+        if !self.plan.forge_maps().is_empty() {
+            all.push(Shelf::Forge)
+        }
+        all
+    }
+    /// The maps on the open page of the picker.
+    pub fn shown_maps(&self) -> Vec<usize> {
+        match self.shelf {
+            Shelf::Recent => self.plan.recent_maps(),
+            Shelf::Favourites => self.plan.favourite_maps(),
+            Shelf::All => (0..self.plan.map_count()).collect(),
+            Shelf::Forge => self.plan.forge_maps(),
+        }
+    }
+    /// The chosen game's films, with their place in [`Self::films`].
+    pub fn game_films(&self) -> impl Iterator<Item = (usize, &Film)> {
+        let game = &self.plan.game().id;
+        self.films
+            .iter()
+            .enumerate()
+            .filter(move |(_, f)| f.game == *game)
+    }
+    /// The finished request, for [`Command::Launch`] and [`Command::Restart`].
+    pub fn request(&self, places: &Places, screen: Screen) -> Result<LaunchRequest, String> {
+        let request = LaunchRequest::for_match(&self.plan, &self.places_held(), places, screen)?;
+        Ok(self.with_names(request))
+    }
+    /// The same for [`Command::Continue`]. The menu goes to that mission too.
+    pub fn continue_request(
+        &mut self,
+        places: &Places,
+        screen: Screen,
+    ) -> Result<LaunchRequest, String> {
+        let saved = self.resumable().ok_or("That saved game is gone.")?.clone();
+        if !self.plan.choose_saved(&saved) {
+            return Err("This collection does not have that mission.".into());
+        }
+        self.request(places, screen)?.going_on(&saved, places)
+    }
+    /// The same for [`Command::Watch`].
+    pub fn film_request(
+        &self,
+        index: usize,
+        places: &Places,
+        screen: Screen,
+    ) -> Result<LaunchRequest, String> {
+        let film = self.films.get(index).ok_or("That film is gone.")?;
+        let request = LaunchRequest::for_film(
+            film,
+            &self.plan.options,
+            &self.places_held(),
+            places,
+            screen,
+        )?;
+        Ok(self.with_names(request))
+    }
+    fn with_names(&self, mut request: LaunchRequest) -> LaunchRequest {
+        for (player, seat) in request.players.iter_mut().zip(&self.party.seats) {
+            player.name.clone_from(&seat.device.name);
+            player.twin = seat.device.twin;
+            player.ids.clone_from(&seat.device.ids);
+        }
+        request
+    }
+    /// [`Party::settle_places`] for everything here that names a place.
+    pub fn settle_places(&mut self) -> Vec<(usize, usize)> {
+        let swaps = self.party.settle_places();
+        if let Some(d) = &mut self.last_input_pad {
+            for &(a, b) in &swaps {
+                d.place = match d.place {
+                    p if p == a => b,
+                    p if p == b => a,
+                    p => p,
+                };
+            }
+        }
+        swaps
+    }
+    /// Which controller each player holds.
+    fn places_held(&self) -> Vec<usize> {
+        self.party.seats.iter().map(|s| s.device.place).collect()
+    }
+    pub fn live_pad(&self) -> Option<&Device> {
+        self.last_input_pad
+            .as_ref()
+            .filter(|d| self.party.latest.iter().any(|p| p.place == d.place))
+            .or_else(|| self.party.first())
+    }
+    /// The player who touched a controller last.
+    fn last_player(&self) -> Option<usize> {
+        let place = self.live_pad()?.place;
+        let mut seats = self.party.seats.iter();
+        seats.position(|s| s.device.place == place)
+    }
+    pub fn waiting_pads(&self) -> Vec<&Device> {
+        self.party
+            .latest
+            .iter()
+            .filter(|p| !self.party.seats.iter().any(|s| s.device.place == p.place))
+            .collect()
+    }
+    pub fn guide_pad(&self) -> Option<&Device> {
+        self.party
+            .seats
+            .get(self.seat)
+            .filter(|s| s.online)
+            .map(|s| &s.device)
+            .or_else(|| self.live_pad())
+    }
+    pub fn scope_tip(&self) -> String {
+        let profile = &self.plan.options.pads[self.seat.min(3)];
+        let (button, usual) = match profile.swap_shoulders {
+            false => (Button::LeftTrigger, "LT"),
+            true => (Button::LeftShoulder, "LB"),
+        };
+        let trigger = self.guide_pad().and_then(|d| d.printed(button));
+        let trigger = trigger.unwrap_or(usual);
+        let left_action = if matches!(
+            self.plan.game().id.as_str(),
+            "halo2" | "groundhog" | "halo3"
+        ) {
+            "grenades or the left gun"
+        } else {
+            "grenades"
+        };
+        if profile.classic_scope {
+            format!("Right stick click to scope. {trigger} for {left_action}.")
+        } else {
+            format!("{trigger} to scope. Right stick click for {left_action}.")
+        }
+    }
+    pub fn control_count(&self) -> usize {
+        if !self.in_game && self.seat < self.party.seats.len() {
+            8
+        } else {
+            7
+        }
+    }
+    /// What can be selected on the open page. The first is what the page is there for.
+    pub fn actions(&self) -> Vec<Zone> {
+        if self.in_game && !self.show_menu {
+            return vec![];
+        }
+        match self.page {
+            ScreenPage::Lobby => self.main_nav(),
+            ScreenPage::More => {
+                let fields = self.more_fields().into_iter().map(Zone::Field);
+                fields.chain([Zone::Diagram]).collect()
+            }
+            ScreenPage::Opponents => (0..self.ai_modes().len()).map(Zone::Opponent).collect(),
+            ScreenPage::Settings => (0..Setting::ALL.len()).map(Zone::Row).collect(),
+            ScreenPage::Controls => (0..self.control_count()).map(Zone::Row).collect(),
+            ScreenPage::Films => self.game_films().map(|(i, _)| Zone::Film(i)).collect(),
+            ScreenPage::Chooser(field) if self.is_grid(field) => {
+                self.shown_maps().into_iter().map(Zone::Choice).collect()
+            }
+            ScreenPage::Chooser(field) => (0..self.plan.choices(field).len())
+                .map(Zone::Choice)
+                .collect(),
+            ScreenPage::Map => vec![Zone::Diagram],
+            ScreenPage::Guide if self.in_game && self.party.missing().is_none() => {
+                vec![Zone::Resume, Zone::Close]
+            }
+            ScreenPage::Guide if self.in_game => vec![Zone::Close],
+            ScreenPage::Guide if self.party.ready() => vec![Zone::Close, Zone::Connect],
+            ScreenPage::Guide => vec![Zone::Connect, Zone::Controls],
+            ScreenPage::Connect => {
+                let mut all: Vec<_> = (0..Method::ALL.len()).map(Zone::Method).collect();
+                let ends = self.guide_method().map(|m| m.guide().finish);
+                if ends == Some(Finish::BluetoothSettings) {
+                    all.push(Zone::BluetoothSettings)
+                }
+                all
+            }
+            // The confirm button takes a seat here, as on a first join. A second press must not end it for the others.
+            ScreenPage::ChangePlaces => vec![],
+            ScreenPage::Setup => {
+                let mut all = vec![Zone::SetUp];
+                if self.connecting.bluetooth == Bluetooth::Unknown {
+                    all.push(Zone::AskBluetooth)
+                }
+                all
+            }
+            ScreenPage::Match => self.menu_items().into_iter().map(|(_, z)| z).collect(),
+        }
+    }
+    pub fn menu_items(&self) -> Vec<(String, Zone)> {
+        let mut items = vec![
+            (
+                match self.party.missing() {
+                    Some(i) => format!("Continue without Player {}", i + 1),
+                    None => "Resume".into(),
+                },
+                Zone::Resume,
+            ),
+            ("Volume".into(), Zone::Volume),
+            ("My controls".into(), Zone::Controls),
+            ("How to play".into(), Zone::Guide),
+        ];
+        if self.plan.mode().id == "forge" {
+            let name = match self.saving_map {
+                true => "Saving map…",
+                false => "Save a map copy",
+            };
+            items.push((name.into(), Zone::SaveMap))
+        }
+        items.extend([
+            ("Restart match".into(), Zone::Restart),
+            ("Return to lobby".into(), Zone::Finish),
+        ]);
+        items
+    }
+    /// Whether this needs the button held, because it cannot be taken back.
+    pub fn needs_hold(&self, zone: Zone) -> bool {
+        match zone {
+            Zone::Restart | Zone::Finish | Zone::Quit => true,
+            Zone::Row(i) if self.page == ScreenPage::Settings => {
+                Setting::ALL.get(i).is_some_and(|s| s.is_held())
+            }
+            _ => false,
+        }
+    }
+    /// What is being held now, and how far, 0 to 1.
+    pub fn hold_fraction(&self) -> Option<(Zone, f64)> {
+        let h = self.holding?;
+        Some((h.zone, ((self.now - h.since) / HOLD).clamp(0., 1.)))
+    }
+    /// How far somebody holds "back" to stop the match that loads.
+    pub fn cancel_fraction(&self) -> f64 {
+        let since = self.cancelling;
+        since.map_or(0., |since| ((self.now - since) / HOLD).clamp(0., 1.))
+    }
+    /// Something on the page moves by itself, so it has to be painted again and again.
+    pub fn is_moving(&self) -> bool {
+        let leaving = (0..4).any(|i| self.party.leave_fraction(i, self.now) > 0.);
+        self.holding.is_some()
+            || leaving
+            || self.reorder.is_some()
+            || self.starting
+            || self.party.hold_fraction(self.now) > 0.
+            || self.in_game && !self.show_menu
+    }
+    /// What the confirm button does now. It is what the page shows in gold.
+    pub fn current(&self) -> Option<Zone> {
+        let actions = self.actions();
+        if self.page == ScreenPage::Lobby {
+            let focus = match self.focus {
+                Zone::Game(_) => Zone::Game(self.plan.game_id),
+                other => other,
+            };
+            let there = actions.contains(&focus);
+            return (!actions.is_empty()).then_some(if there { focus } else { Zone::Play });
+        }
+        actions.get(self.cursor).or_else(|| actions.last()).copied()
+    }
+    pub fn setting_value(&self, setting: Setting) -> String {
+        let o = &self.plan.options;
+        match setting {
+            Setting::Resolution => Options::RESOLUTIONS[o.resolution].into(),
+            Setting::Graphics => Options::QUALITY_NAMES[o.quality].into(),
+            Setting::FrameRate => o
+                .fps
+                .map_or_else(|| "Automatic".into(), |n| format!("{n} fps")),
+            Setting::FieldOfView => format!("{}°", o.fov),
+            Setting::Volume => volume_words(o.volume),
+            Setting::MoreVariants => if o.more { "All installed" } else { "Standard" }.into(),
+            Setting::Restore | Setting::Quit => String::new(),
+        }
+    }
+    pub fn pad_labels(&self) -> [&'static str; 8] {
+        [
+            "Look sensitivity",
+            "Invert look",
+            "Vibration",
+            "Swap sticks",
+            "Swap triggers and bumpers",
+            "Extra dead zone",
+            "Scope button",
+            "Remove player",
+        ]
+    }
+    pub fn pad_values(&self) -> [String; 8] {
+        let o = &self.plan.options.pads[self.seat.min(3)];
+        let scope = match (o.classic_scope, o.swap_shoulders) {
+            (true, _) => "Click right stick",
+            (false, true) => "Left bumper",
+            (false, false) => "Left trigger",
+        };
+        let leave = if self.seat < self.party.seats.len() {
+            "Leave"
+        } else {
+            "Empty"
+        };
+        [
+            format!("{}%", o.sensitivity),
+            on(o.invert),
+            on(o.vibration),
+            on(o.swap_sticks),
+            on(o.swap_shoulders),
+            format!("{}%", o.dead_zone),
+            scope.into(),
+            leave.into(),
+        ]
+    }
+    pub fn flash(&mut self, text: impl Into<String>, duration: f64) {
+        self.notice = text.into();
+        self.notice_until = self.now + duration;
+        self.commands.push(Command::Refresh)
+    }
+    pub fn open(&mut self, next: ScreenPage) {
+        self.hover = None;
+        if self.page == ScreenPage::Connect && next != ScreenPage::Connect {
+            self.guide_event(Event::Close);
+        }
+        if matches!(self.page, ScreenPage::Lobby | ScreenPage::More) {
+            self.opener = self.page
+        }
+        (self.holding, self.starting) = (None, false);
+        self.page = next;
+        self.cursor = match next {
+            ScreenPage::Chooser(field) if self.is_grid(field) => {
+                let chosen = self.plan.selected(field);
+                let recent = self.plan.recent_maps();
+                self.shelf = if recent.len() >= COLUMNS && recent.contains(&chosen) {
+                    Shelf::Recent
+                } else {
+                    Shelf::All
+                };
+                let shown = self.shown_maps();
+                shown.iter().position(|&i| i == chosen).unwrap_or(0)
+            }
+            ScreenPage::Chooser(field) => self.plan.selected(field),
+            _ => 0,
+        };
+        if matches!(next, ScreenPage::Map | ScreenPage::Chooser(MatchField::Map)) {
+            self.look_at_diagram = false
+        }
+        self.commands.push(Command::Refresh);
+    }
+    pub fn back(&mut self) {
+        match self.page {
+            ScreenPage::Match => self.commands.push(Command::Resume),
+            ScreenPage::Controls if self.in_game => {
+                self.open(ScreenPage::Match);
+                // Back on the line that led here.
+                let mut lines = self.menu_items().into_iter();
+                self.cursor = lines.position(|(_, z)| z == Zone::Controls).unwrap_or(0);
+                self.commands.push(Command::Save)
+            }
+            _ if self.in_game => self.open(ScreenPage::Match),
+            ScreenPage::Lobby => {
+                self.starting = false;
+                self.focus = Zone::Play;
+                self.commands.push(Command::Refresh)
+            }
+            ScreenPage::ChangePlaces => self.end_reorder(),
+            ScreenPage::Setup => self.act(Zone::SetUp),
+            ScreenPage::Chooser(field) => self.leave_chooser(field),
+            ScreenPage::Map => self.open(self.opener),
+            // From the steps to the choice of a kind first.
+            ScreenPage::Connect if self.guide_method().is_some() => self.guide_event(Event::Back),
+            _ => {
+                self.open(ScreenPage::Lobby);
+                self.commands.push(Command::Save)
+            }
+        }
+    }
+    pub fn menu(&mut self, owner: usize) {
+        if self.stopping {
+            return;
+        }
+        match self.page {
+            ScreenPage::Guide | ScreenPage::More if !self.in_game => {
+                self.open(ScreenPage::Lobby);
+                if self.party.ready() {
+                    self.request_play()
+                }
+            }
+            ScreenPage::Opponents | ScreenPage::Films => self.activate_current(),
+            ScreenPage::ChangePlaces => {}
+            _ if self.in_game && self.show_menu => self.commands.push(Command::Resume),
+            _ if self.in_game => {
+                self.seat = owner.min(3);
+                self.show_menu = true;
+                self.open(ScreenPage::Match);
+                self.party.handoff(self.now);
+            }
+            ScreenPage::Lobby => self.request_play(),
+            // Start is "done" here: any number of skulls can be on.
+            ScreenPage::Chooser(MatchField::Skulls) => self.back(),
+            ScreenPage::Chooser(_) => self.activate_current(),
+            _ => self.back(),
+        }
+    }
+    /// Include temporarily offline seats so a reconnect never changes the game.
+    pub fn sync_party_size(&mut self) {
+        let rules = self.plan.rules.len();
+        if self.plan.set_party_size(self.party.seats.len()) {
+            if self.page == ScreenPage::Chooser(MatchField::Rule) && rules != self.plan.rules.len()
+            {
+                self.cursor = self.plan.rule_id;
+                self.hover = None;
+            }
+            self.commands.push(Command::Refresh);
+        }
+    }
+    pub fn request_play(&mut self) {
+        if self.in_game || self.stopping {
+            return;
+        }
+        if let Some(i) = self.party.missing() {
+            let words = format!(
+                "Turn on Player {}’s controller, or remove the player.",
+                i + 1
+            );
+            self.flash(words, 4.);
+        } else if !self.party.ready() {
+            self.flash("Press A on your controller to join first.", 4.);
+        } else if !self.party.settled(self.now) {
+            // Somebody has joined this moment, and others may be about to.
+            self.starting = true;
+            self.commands.push(Command::Refresh);
+        } else {
+            self.starting = false;
+            self.sync_party_size();
+            self.commands.push(Command::Launch)
+        }
+    }
+    /// Start was pressed, and the match is about to begin.
+    pub fn is_starting(&self) -> bool {
+        self.starting
+    }
+
+    /// What happens because time goes by. Call it every tick, after [`Self::accept`], with [`Self::now`] set.
+    pub fn tick(&mut self) {
+        self.party.may_leave = self.page == ScreenPage::Lobby && !self.in_game;
+        if let Some(h) = self.holding {
+            if self.current() != Some(h.zone) || !self.party.confirms(h.player) {
+                self.holding = None;
+                self.flash("Keep the button down to do that.", 2.);
+            } else if self.now - h.since >= HOLD {
+                self.holding = None;
+                self.act(h.zone);
+            }
+        }
+        if self.starting {
+            if self.page != ScreenPage::Lobby || !self.party.ready() {
+                self.starting = false
+            } else if self.party.settled(self.now) {
+                self.request_play()
+            }
+        }
+        if self.in_game && !self.show_menu && !self.busy_text.is_empty() && !self.stopping {
+            let mut seats = self.party.seats.iter().filter(|s| s.online);
+            let held = seats.any(|s| s.device.pad.buttons & s.device.cancel() != 0);
+            let since = held.then(|| *self.cancelling.get_or_insert(self.now));
+            self.cancelling = since;
+            if since.is_some_and(|since| self.now - since >= HOLD) {
+                self.cancelling = None;
+                self.commands.push(Command::Leave);
+            }
+        } else {
+            self.cancelling = None
+        }
+        self.watch_reorder();
+        self.watch_batteries();
+    }
+    fn watch_batteries(&mut self) {
+        for i in 0..4 {
+            let seat = self.party.seats.get(i).filter(|s| s.online);
+            let Some(charge) = seat.and_then(|s| s.device.battery) else {
+                // A new controller in this seat is spoken of again.
+                self.warned[i] &= seat.is_some();
+                continue;
+            };
+            if !charge.is_low() {
+                self.warned[i] &= charge.percent <= 20 && !charge.charging;
+            } else if !self.warned[i] {
+                self.warned[i] = true;
+                let words = format!("Player {}’s controller is low: {}%.", i + 1, charge.percent);
+                self.flash(words, 6.);
+            }
+        }
+    }
+
+    fn begin_reorder(&mut self) {
+        if self.in_game || !self.party.ready() || self.party.seats.len() < 2 {
+            return;
+        }
+        let styles = self.plan.options.pads.iter().cloned();
+        let seats = self.party.seats.iter().map(|s| s.device.clone());
+        let before = seats.zip(styles).collect();
+        self.open(ScreenPage::ChangePlaces);
+        self.reorder = Some(Reorder {
+            since: self.now,
+            stood_up: false,
+            ended: false,
+            before,
+        });
+        self.commands.push(Command::Reorder(true));
+    }
+    fn end_reorder(&mut self) {
+        if let Some(reorder) = self.reorder.as_mut().filter(|r| !r.ended) {
+            reorder.ended = true;
+            self.commands.push(Command::Reorder(false));
+        }
+    }
+    /// How many have pressed so far while the places are chosen anew.
+    pub fn seated_anew(&self) -> Option<usize> {
+        let reorder = self.reorder.as_ref()?;
+        Some(if reorder.stood_up {
+            self.party.connected()
+        } else {
+            0
+        })
+    }
+    fn watch_reorder(&mut self) {
+        let everybody = self.party.ready();
+        let Some(reorder) = &mut self.reorder else {
+            return;
+        };
+        reorder.stood_up |= !everybody;
+        let waited = self.now - reorder.since;
+        // Two seconds without anybody standing up: hn-input has nobody to move.
+        let nothing = !reorder.stood_up && waited > 2.;
+        if !everybody && waited > REORDER {
+            self.end_reorder();
+        }
+        let Some(reorder) = &self.reorder else { return };
+        if !(everybody && (reorder.stood_up || nothing)) && waited < REORDER + 3. {
+            return;
+        }
+        self.end_reorder();
+        let before = self.reorder.take().map(|r| r.before).unwrap_or_default();
+        // Each player's settings go with their controller.
+        let same = |a: &Device, b: &Device| a.name == b.name && a.twin == b.twin;
+        for (i, seat) in self.party.seats.iter().enumerate() {
+            let own = before.iter().find(|(d, _)| same(d, &seat.device));
+            if let (Some((_, style)), Some(to)) = (own, self.plan.options.pads.get_mut(i)) {
+                to.clone_from(style)
+            }
+        }
+        self.open(ScreenPage::Lobby);
+        self.focus = Zone::Play;
+        self.flash("Everybody has their place.", 2.5);
+        self.commands.push(Command::Save);
+    }
+
+    /// Account for every seat change, while accepting at most one navigation
+    /// gesture per poll so simultaneous presses cannot skip screens.
+    pub fn accept(&mut self, events: impl AsRef<[InputAction]>) {
+        use InputAction::*;
+        if !self.in_game
+            && events
+                .as_ref()
+                .iter()
+                .any(|e| matches!(e, Join(_) | Leave(_)))
+        {
+            self.sync_party_size();
+        }
+        // Those who stand up to change places are not missing.
+        let reordering = self.reorder.is_some();
+        let mut pressed = false;
+        for &event in events.as_ref() {
+            self.keys &= matches!(event, Lost(_) | Recover(_));
+            match event {
+                Lost(_) | Recover(_) if reordering => self.commands.push(Command::Refresh),
+                Lost(i) => {
+                    if self.in_game && !self.show_menu && !self.stopping {
+                        self.menu(i)
+                    }
+                    if matches!(self.page, ScreenPage::Lobby | ScreenPage::Match) {
+                        // These pages explain the missing seat until it is filled.
+                        self.notice_until = 0.;
+                        self.commands.push(Command::Refresh);
+                    } else {
+                        self.flash(
+                            format!("Player {}’s controller is gone. Turn it on, or press A on another one.", i + 1),
+                            7.,
+                        );
+                    }
+                }
+                Recover(i) => self.flash(format!("Player {} reconnected.", i + 1), 2.),
+                Join(i) => {
+                    self.notice_until = 0.;
+                    if let Some(s) = self.party.seats.get(i) {
+                        self.last_input_pad = Some(s.device.clone());
+                        let half = s.device.is_half();
+                        if self.page == ScreenPage::Guide {
+                            self.seat = i
+                        }
+                        if self.page == ScreenPage::Setup {
+                            self.act(Zone::SetUp)
+                        }
+                        if half {
+                            self.flash("Halo needs both Joy-Cons. Connect the other half too.", 8.)
+                        }
+                    }
+                    self.commands.push(Command::Refresh);
+                }
+                Leave(_) => {
+                    self.notice_until = 0.;
+                    self.commands.push(Command::Refresh)
+                }
+                End => {
+                    if self.in_game && !self.stopping {
+                        self.commands.push(Command::Leave)
+                    }
+                }
+                _ if pressed => continue,
+                action => {
+                    match action {
+                        Menu(i) => self.menu(i),
+                        Players if self.page == ScreenPage::Lobby => self.focus_players(),
+                        Players => continue,
+                        Select(i) => {
+                            if let Some(s) = self.party.seats.get(i) {
+                                self.last_input_pad = Some(s.device.clone());
+                            }
+                            self.confirm(i);
+                        }
+                        West(_) => match self.page {
+                            ScreenPage::Lobby => self.act(Zone::Random),
+                            ScreenPage::Chooser(MatchField::Rule | MatchField::Layout) => {
+                                self.act(Zone::ToggleExtras)
+                            }
+                            ScreenPage::Chooser(field) if self.is_grid(field) => {
+                                self.act(Zone::Random)
+                            }
+                            ScreenPage::Map => self.act(Zone::Diagram),
+                            _ => {}
+                        },
+                        North(i) => match self.page {
+                            ScreenPage::Lobby | ScreenPage::Match => {
+                                self.seat = i.min(3);
+                                self.open(ScreenPage::Controls)
+                            }
+                            ScreenPage::Chooser(_) => self.act(Zone::Favourite),
+                            _ => {}
+                        },
+                        Back(_) => {
+                            self.notice_until = 0.;
+                            self.back()
+                        }
+                        Move(x, y) => self.move_by(x, y),
+                        Shoulder(delta) => match self.page {
+                            ScreenPage::Lobby => {
+                                self.plan.step_game(delta);
+                                (self.played, self.starting) = (false, false);
+                                self.commands.push(Command::Refresh)
+                            }
+                            ScreenPage::Guide => self.step_guide(delta),
+                            ScreenPage::Connect => {
+                                self.guide_event(Event::Turn(delta));
+                                self.cursor_on_method();
+                            }
+                            ScreenPage::Controls => {
+                                self.seat = cycle(self.seat, delta, 4);
+                                self.cursor = self.cursor.min(self.control_count() - 1);
+                                self.commands.push(Command::Refresh);
+                            }
+                            ScreenPage::Chooser(field) if self.is_grid(field) => {
+                                self.step_shelf(delta)
+                            }
+                            ScreenPage::Films | ScreenPage::Chooser(_) => {
+                                self.move_by(0, delta.saturating_mul(PAGE))
+                            }
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                    self.hover = None;
+                    pressed = true;
+                }
+            }
+        }
+    }
+    /// A player's confirm button. What cannot be taken back starts to fill up; [`Self::tick`] does it when it is full.
+    fn confirm(&mut self, player: usize) {
+        match self.current() {
+            Some(zone) if self.needs_hold(zone) => {
+                self.notice_until = 0.;
+                self.holding = Some(Holding {
+                    zone,
+                    player,
+                    since: self.now,
+                });
+                self.commands.push(Command::Refresh);
+            }
+            _ => self.activate_current(),
+        }
+    }
+    pub fn activate_current(&mut self) {
+        if let Some(target) = self.current() {
+            self.act(target)
+        }
+    }
+    fn step_shelf(&mut self, delta: isize) {
+        let all = self.shelves();
+        let at = all.iter().position(|s| *s == self.shelf).unwrap_or(0);
+        self.act(Zone::Shelf(all[cycle(at, delta, all.len())]));
+    }
+    /// Back to where the choice was opened, with the cursor on it.
+    fn leave_chooser(&mut self, field: MatchField) {
+        self.open(self.opener);
+        if self.page == ScreenPage::More {
+            let mut fields = self.more_fields().into_iter();
+            self.cursor = fields.position(|f| f == field).unwrap_or(0);
+        }
+        self.commands.push(Command::Save);
+    }
+    pub fn step_guide(&mut self, delta: isize) {
+        let count = self.party.seats.len();
+        if count > 1 {
+            self.seat = cycle(self.seat, delta, count)
+        }
+        self.commands.push(Command::Refresh);
+    }
+    fn cursor_on_method(&mut self) {
+        let method = self.guide_method();
+        if let Some(at) = Method::ALL.iter().position(|m| Some(*m) == method) {
+            self.cursor = at
+        }
+    }
+    /// Up and down between the rows of the lobby, staying below the same place.
+    fn move_row(&mut self, y: isize) {
+        let rows = self.rows();
+        let current = self.current().unwrap_or(Zone::Play);
+        let place = rows.iter().enumerate().find_map(|(row, zones)| {
+            let column = zones.iter().position(|z| *z == current)?;
+            Some((row, column))
+        });
+        let (row, column) = place.unwrap_or((1, 0));
+        let next = cycle(row, y.signum(), rows.len());
+        let (from, to) = (rows[row].len(), rows[next].len());
+        // The first main button is the one that starts the game.
+        let column = if row == 0 { 0 } else { column * to / from };
+        self.focus = rows[next][column];
+    }
+    pub fn move_by(&mut self, x: isize, y: isize) {
+        let count = self.actions().len();
+        if count == 0 {
+            return;
+        }
+        self.holding = None;
+        let (current, columns) = (self.current(), self.columns());
+        // The page clamps a cursor that is past the end; from here on it is a real one.
+        self.cursor = self.cursor.min(count - 1);
+        match self.page {
+            ScreenPage::Lobby if y != 0 => self.move_row(y),
+            ScreenPage::Lobby => match current {
+                Some(Zone::Game(_)) => {
+                    self.plan.step_game(x);
+                    self.played = false
+                }
+                Some(zone) => {
+                    let rows = self.rows();
+                    let row = rows.iter().find(|row| row.contains(&zone));
+                    if let Some(row) = row {
+                        let at = row.iter().position(|z| *z == zone).unwrap_or(0);
+                        self.focus = row[cycle(at, x, row.len())]
+                    }
+                }
+                None => {}
+            },
+            _ if columns > 1 => {
+                let step = x + y.signum() * columns as isize;
+                let next = self.cursor.saturating_add_signed(step);
+                if y == 0 {
+                    self.cursor = cycle(self.cursor, x, count)
+                } else if next < count && (y > 0 || self.cursor >= columns) {
+                    self.cursor = next
+                } else if y > 0 && self.cursor / columns < (count - 1) / columns {
+                    // The last row is shorter.
+                    self.cursor = count - 1
+                }
+            }
+            _ if y.unsigned_abs() > 1 => {
+                self.cursor = self.cursor.saturating_add_signed(y).min(count - 1)
+            }
+            _ if y != 0 => self.cursor = cycle(self.cursor, y, count),
+            ScreenPage::More => {
+                if let Some(Zone::Field(field)) = current {
+                    self.plan.step(field, x)
+                }
+            }
+            ScreenPage::Settings | ScreenPage::Controls => self.adjust(self.cursor, x, false),
+            ScreenPage::Films | ScreenPage::Chooser(_) => {
+                self.cursor = self
+                    .cursor
+                    .saturating_add_signed(x.saturating_mul(PAGE))
+                    .min(count - 1)
+            }
+            ScreenPage::Map => {
+                self.plan.step(self.plan.map_field(), x);
+                self.look_at_diagram = false;
+            }
+            ScreenPage::Match if current == Some(Zone::Volume) => self.louder(x),
+            ScreenPage::Match | ScreenPage::ChangePlaces => {}
+            ScreenPage::Opponents | ScreenPage::Connect | ScreenPage::Guide | ScreenPage::Setup => {
+                self.cursor = cycle(self.cursor, x, count)
+            }
+        }
+        self.hover = None;
+        self.commands.push(Command::Refresh);
+    }
+    /// The volume during a match, one step at a time.
+    fn louder(&mut self, steps: isize) {
+        let o = &mut self.plan.options;
+        let old = o.volume;
+        o.volume = (o.volume + 5 * steps.clamp(-20, 20) as i32).clamp(0, 100);
+        if o.volume != old {
+            let volume = o.volume as u8;
+            self.commands
+                .extend([Command::Volume(volume), Command::Save]);
+        }
+    }
+    pub fn act(&mut self, value: Zone) {
+        use Zone::*;
+        self.notice_until = 0.;
+        self.hover = None;
+        match value {
+            Opponents => {
+                if !self.in_game {
+                    self.open(ScreenPage::Opponents);
+                }
+            }
+            Opponent(i) => {
+                if self.page != ScreenPage::Opponents || self.in_game {
+                    return;
+                }
+                if let Some(&(game, mode)) = self.ai_modes().get(i) {
+                    self.plan.change_title(game);
+                    if self.plan.mode_id != mode {
+                        self.plan.change_mode(mode);
+                    }
+                    // A saved Reach Versus rule needs two teams, even under Firefight.
+                    if !self.plan.supports_ai() {
+                        self.plan.change_rule(0);
+                    }
+                    self.open(ScreenPage::Lobby);
+                    (self.focus, self.played) = (Zone::Play, false);
+                    self.sync_party_size();
+                }
+            }
+            Game(i) => {
+                // On the row of games the confirm button goes on to the match; a click on another one takes that.
+                if self.plan.game_id == i {
+                    self.focus = Play
+                } else {
+                    self.plan.change_title(i);
+                    (self.focus, self.played) = (Game(i), false)
+                }
+            }
+            Field(f) => {
+                if self.page == ScreenPage::Lobby {
+                    self.focus = value
+                }
+                self.open(ScreenPage::Chooser(f))
+            }
+            Next(f, d) => {
+                self.plan.step(f, d);
+                let at = self.more_fields().iter().position(|m| *m == f);
+                self.cursor = at.unwrap_or(self.cursor)
+            }
+            Choice(i) => {
+                if let ScreenPage::Chooser(f) = self.page {
+                    let forge = self.is_grid(f) && self.shelf == self::Shelf::Forge;
+                    let before = self.plan.saved();
+                    self.plan.set(f, i);
+                    if forge {
+                        self.plan.choose_own_layout()
+                    }
+                    self.played &= before == self.plan.saved();
+                    if f == MatchField::Skulls {
+                        self.cursor = i;
+                        self.commands.push(Command::Save)
+                    } else {
+                        self.leave_chooser(f);
+                        if self.page == ScreenPage::Lobby {
+                            self.focus = Play
+                        }
+                    }
+                }
+            }
+            Shelf(shelf) => {
+                if self.shelves().contains(&shelf) {
+                    (self.shelf, self.cursor) = (shelf, 0);
+                    let chosen = self.plan.selected(self.plan.map_field());
+                    let mut shown = self.shown_maps().into_iter();
+                    self.cursor = shown.position(|i| i == chosen).unwrap_or(0);
+                }
+            }
+            Favourite => {
+                let grid = matches!(self.page, ScreenPage::Chooser(f) if self.is_grid(f));
+                if let (true, Some(Choice(i))) = (grid, self.current()) {
+                    self.plan.turn_favourite(i);
+                    let last = self.actions().len().saturating_sub(1);
+                    self.cursor = self.cursor.min(last);
+                    self.commands.push(Command::Save)
+                }
+            }
+            Play => self.request_play(),
+            Continue => {
+                if self.in_game || self.stopping {
+                } else if self.party.ready() {
+                    self.commands.push(Command::Continue)
+                } else {
+                    self.request_play()
+                }
+            }
+            More => self.open(ScreenPage::More),
+            ChangePlaces => self.begin_reorder(),
+            Quit => self.commands.push(Command::Quit),
+            SetUp => {
+                if self.page == ScreenPage::Setup {
+                    self.open(ScreenPage::Lobby);
+                    self.commands
+                        .extend([Command::Controllers(Effect::StopLooking), Command::SetUp])
+                }
+            }
+            AskBluetooth => self
+                .commands
+                .push(Command::Controllers(Effect::ListenForSwitch2)),
+            Volume => self.louder(1),
+            Louder(d) => {
+                let at = self.actions().iter().position(|z| *z == Volume);
+                self.cursor = at.unwrap_or(self.cursor);
+                self.louder(d)
+            }
+            Guide => {
+                if !self.in_game {
+                    self.seat = self.last_player().unwrap_or(0)
+                }
+                self.open(ScreenPage::Guide);
+            }
+            Close => self.back(),
+            Films => {
+                if !self.in_game {
+                    self.open(ScreenPage::Films)
+                }
+            }
+            Film(i) => {
+                if self.in_game || self.stopping || i >= self.films.len() {
+                } else if self.party.ready() {
+                    self.commands.push(Command::Watch(i))
+                } else {
+                    self.flash("Join with a controller to watch a film.", 4.)
+                }
+            }
+            Settings => self.open(ScreenPage::Settings),
+            Controls => {
+                if self.page == ScreenPage::Lobby {
+                    self.seat = self.last_player().unwrap_or(0)
+                }
+                self.open(ScreenPage::Controls)
+            }
+            Row(i) => {
+                self.cursor = i;
+                self.adjust(i, 1, true);
+            }
+            Adjust(i, d) => {
+                self.cursor = i;
+                self.adjust(i, d, false)
+            }
+            ToggleExtras => {
+                self.plan.expanded(!self.plan.options.more);
+                if let ScreenPage::Chooser(f) = self.page {
+                    self.cursor = self.plan.selected(f)
+                }
+                self.commands.push(Command::Save);
+            }
+            Seat(i) => {
+                if i < self.party.seats.len() {
+                    self.seat = i;
+                    self.open(ScreenPage::Controls)
+                } else {
+                    self.act(Connect)
+                }
+            }
+            Connect => {
+                if !self.in_game {
+                    self.open(ScreenPage::Connect);
+                    self.guide_event(Event::Open);
+                }
+            }
+            Method(i) => {
+                if let Some(&method) = hn_input::pairing::Method::ALL.get(i)
+                    && self.page == ScreenPage::Connect
+                {
+                    self.cursor = i;
+                    self.guide_event(Event::Choose(method));
+                }
+            }
+            BluetoothSettings => self.guide_event(Event::Settings),
+            Remove(i) => {
+                if !self.in_game {
+                    self.commands.push(Command::Erase(i))
+                }
+            }
+            Tab(i) => {
+                if i < 4 {
+                    self.seat = i;
+                    self.cursor = self.cursor.min(self.control_count() - 1)
+                }
+            }
+            Page(step) => self.move_by(0, step.saturating_mul(PAGE)),
+            Random => {
+                let grid = matches!(self.page, ScreenPage::Chooser(f) if self.is_grid(f));
+                let shown = self.shown_maps();
+                if !grid {
+                    self.plan.shuffle();
+                    (self.focus, self.played) = (Play, false)
+                } else if shown.len() > 1 {
+                    // Any other one on this page. The cursor shows it, and the players may still say no.
+                    self.cursor = (self.cursor + 1 + random(shown.len() - 1)) % shown.len()
+                }
+            }
+            Diagram => match self.page {
+                ScreenPage::Lobby | ScreenPage::More => self.open(ScreenPage::Map),
+                ScreenPage::Map => self.look_at_diagram = !self.look_at_diagram,
+                _ => {}
+            },
+            Resume => self.commands.push(Command::Resume),
+            SaveMap => self.commands.push(Command::SaveMap),
+            Restart => self.commands.push(Command::Restart),
+            Finish => self.commands.push(Command::Leave),
+            TryAgain => {}
+        }
+        self.commands.push(Command::Refresh);
+    }
+
+    /// Changes a line of the settings or of a player's controls. What has changed is kept at once: Start and "Quit Halo"
+    /// leave the page without passing [`Self::back`].
+    pub fn adjust(&mut self, i: usize, d: isize, confirm: bool) {
+        let before = self.plan.options.clone();
+        self.change(i, d, confirm);
+        if self.plan.options != before {
+            self.commands.push(Command::Save)
+        }
+    }
+    fn change(&mut self, i: usize, d: isize, confirm: bool) {
+        let delta = d.clamp(-1000, 1000) as i32;
+        let o = &mut self.plan.options;
+        match self.page {
+            ScreenPage::Settings => match Setting::ALL.get(i) {
+                Some(Setting::Resolution) => {
+                    o.resolution = cycle(o.resolution, d, Options::RESOLUTIONS.len())
+                }
+                Some(Setting::Graphics) => {
+                    o.quality = cycle(o.quality, d, Options::QUALITY_NAMES.len())
+                }
+                Some(Setting::FrameRate) => {
+                    let rates = [None, Some(60), Some(120)];
+                    let index = rates.iter().position(|&f| f == o.fps).unwrap_or(0);
+                    o.fps = rates[cycle(index, d, rates.len())];
+                }
+                Some(Setting::FieldOfView) => o.fov = (o.fov + 2 * delta).clamp(60, 110),
+                Some(Setting::Volume) => o.volume = (o.volume + 5 * delta).clamp(0, 100),
+                Some(Setting::MoreVariants) => {
+                    let expanded = !o.more;
+                    self.plan.expanded(expanded)
+                }
+                Some(Setting::Restore) if confirm => {
+                    let (pads, skulls) = (std::mem::take(&mut o.pads), o.skulls);
+                    *o = Options {
+                        pads,
+                        skulls,
+                        ..Options::default()
+                    };
+                    self.plan.expanded(false);
+                    self.flash(
+                        "Picture, sound, difficulty and variants are as they were at first.",
+                        3.,
+                    );
+                }
+                Some(Setting::Quit) if confirm => self.commands.push(Command::Quit),
+                _ => {}
+            },
+            ScreenPage::Controls => {
+                let Some(pad) = o.pads.get_mut(self.seat) else {
+                    return;
+                };
+                match i {
+                    0 => pad.sensitivity = (pad.sensitivity + 10 * delta).clamp(50, 200),
+                    1 => pad.invert = !pad.invert,
+                    2 => pad.vibration = !pad.vibration,
+                    3 => pad.swap_sticks = !pad.swap_sticks,
+                    4 => pad.swap_shoulders = !pad.swap_shoulders,
+                    5 => pad.dead_zone = (pad.dead_zone + 2 * delta).clamp(0, 30),
+                    6 => pad.classic_scope = !pad.classic_scope,
+                    7 if confirm && !self.in_game && self.seat < self.party.seats.len() => {
+                        self.commands.push(Command::Erase(self.seat));
+                        self.open(ScreenPage::Lobby)
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}

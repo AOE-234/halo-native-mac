@@ -1,0 +1,20 @@
+[package]
+name = "hn-h1"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+hn-abi = { path = "../../crates/hn-abi" }
+hn-mcc = { path = "../hn-mcc" }
+hn-coop = { path = "../hn-coop" }
+hn-win32 = { path = "../hn-win32" }
+hn-audio = { path = "../hn-audio" }
+hn-image = { path = "../hn-image" }
+hn-shaders = { path = "../hn-shaders" }
+libc = "0.2.192"
+
+[dev-dependencies]
+serde_json = "1.0.151"
+hn-turn = { path = "../hn-turn" }

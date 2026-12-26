@@ -1,0 +1,64 @@
+# The nine places in Halo 3 where the referee listens (docs/plan.md, section 3). Entry N, counted from 0, is hn_hook_N
+# in src/lib.rs. Bytes were read from the file with this checksum; ../test_hooks.py and the converter check them again.
+image = "halo3.dll"
+sha256 = "b209d8454b12dc77e54ccd2c9924ec8d44b8619d21cf98e36ffaf601e67efb63"
+
+[[hook]]
+what = "seconds since the last pass of the main loop"
+kind = "replace_call"
+rva = 0xb2750
+bytes = "e8 87 e7 ff ff"
+target = 0xb0edc
+
+[[hook]]
+what = "one game tick"
+kind = "replace_call"
+rva = 0xef0a9
+bytes = "e8 72 00 00 00"
+target = 0xef120
+
+[[hook]]
+what = "one picture of the loading screen's fade"
+kind = "replace_call"
+rva = 0x12f247
+bytes = "e8 b0 3f f8 ff"
+target = 0xb31fc
+
+[[hook]]
+what = "a new random seed from the clock"
+kind = "replace_function"
+rva = 0x1095f0
+bytes = "48 89 5c 24 10 57 48 83 ec 20 48 8d 4c 24 30 ff"
+
+[[hook]]
+what = "milliseconds"
+kind = "replace_function"
+rva = 0x9d22c
+bytes = "40 53 48 83 ec 20 65 48 8b 04 25 58 00 00 00 8b"
+
+[[hook]]
+what = "the calendar"
+kind = "replace_import"
+rva = 0x6fab80
+bytes = "b6 92 89 00 00 00 00 00"
+name = "_time64"
+
+[[hook]]
+what = "the main thread takes over drawing"
+kind = "call_function"
+rva = 0xb1778
+bytes = "89 54 24 10 55 56 57 41 54 41 57 48 83 ec 30 48"
+
+[[hook]]
+what = "seed of the C runtime's random numbers"
+kind = "call_import"
+rva = 0x6fab98
+bytes = "52 95 89 00 00 00 00 00"
+name = "srand"
+
+[[hook]]
+what = "the C runtime's random numbers"
+kind = "call_import"
+rva = 0x6faba0
+bytes = "d8 92 89 00 00 00 00 00"
+name = "rand"

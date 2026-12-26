@@ -1,0 +1,11 @@
+[package]
+name = "hn-audio"
+description = "XAudio2 on Core Audio: the mixer, its clock, and the game's own sound effects"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+hn-abi.workspace = true
+libc.workspace = true

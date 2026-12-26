@@ -1,0 +1,27 @@
+[package]
+name = "hn-menu"
+description = "The menu before a match: the game list, the choices, who plays, and the finished request to start"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+hn-abi = { path = "../hn-abi" }
+# The guide for connecting a controller, and what is printed on each kind.
+hn-input = { path = "../hn-input" }
+libc = "0.2.192"
+serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde_json = "1.0.151"
+# The window and its painting. The versions that hn-present and hn-input already lock.
+objc2 = "0.6.5"
+objc2-app-kit = "0.3.2"
+objc2-core-foundation = "0.3.2"
+objc2-core-graphics = "0.3.2"
+objc2-core-text = "0.3.2"
+objc2-foundation = "0.3.2"
+
+# Draws into bitmaps on the main thread, which the usual test runner does not give.
+[[test]]
+name = "paint"
+harness = false

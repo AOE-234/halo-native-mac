@@ -1,0 +1,66 @@
+[package]
+name = "hn-app"
+description = "Halo Native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+default-run = "hn-app"
+
+[features]
+default = ["default-hooks"]
+# the shipping app. The referee turns this off and names its own library in HN_HOOKS_LIB (see build.rs).
+default-hooks = ["dep:hn-hooks-default"]
+# The boot runner of ODST and Reach (checks/BOOT-ODST-REACH.zsh): only its own check gives it their engines.
+odst-reach = []
+# The boot runner of Halo CE and Halo 2 (checks/BOOT-H1-H2.zsh), which also records what their lists lack.
+boot-classic = ["dep:ab_glyph", "dep:hn-coop"]
+
+[[bin]]
+name = "hn-app"
+path = "src/main.rs"
+
+[[bin]]
+name = "boot_odst_reach"
+path = "src/bin/boot_odst_reach.rs"
+required-features = ["odst-reach"]
+
+[[bin]]
+name = "boot_h1_h2"
+path = "src/bin/boot_h1_h2.rs"
+required-features = ["boot-classic"]
+
+[dependencies]
+ab_glyph = { version = "0.2", optional = true }
+hn-abi.workspace = true
+hn-audio = { path = "../hn-audio" }
+hn-coop = { path = "../hn-coop", optional = true }
+hn-d3d11 = { path = "../hn-d3d11" }
+hn-eh = { path = "../hn-eh" }
+hn-groundhog = { path = "../hn-groundhog" }
+hn-h1 = { path = "../hn-h1" }
+hn-h2 = { path = "../hn-h2" }
+hn-h3 = { path = "../hn-h3" }
+hn-h4 = { path = "../hn-h4" }
+hn-hooks-default = { workspace = true, optional = true }
+hn-image = { path = "../hn-image" }
+hn-input = { path = "../hn-input" }
+hn-math = { path = "../hn-math" }
+hn-mcc = { path = "../hn-mcc" }
+hn-menu = { path = "../hn-menu" }
+hn-metal = { path = "../hn-metal" }
+hn-odst = { path = "../hn-odst" }
+hn-present = { path = "../hn-present" }
+hn-reach = { path = "../hn-reach" }
+hn-shaders = { path = "../hn-shaders" }
+hn-turn = { path = "../hn-turn" }
+hn-win32 = { path = "../hn-win32" }
+block2 = "0.6.2"
+libc.workspace = true
+objc2 = "0.6.4"
+serde_json.workspace = true
+objc2-app-kit = "0.3.2"
+objc2-core-graphics = "0.3.2"
+objc2-foundation = "0.3.2"
+objc2-game-controller = "0.3.2"
+objc2-metal = "0.3.2"

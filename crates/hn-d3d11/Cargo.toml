@@ -1,0 +1,24 @@
+[package]
+name = "hn-d3d11"
+description = "Direct3D 11 and DXGI as Halo 3 calls them, answered with Metal 4 and ready-built pipelines only"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+build = "build.rs"
+
+[dependencies]
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+hn-abi = { path = "../hn-abi", features = ["serde"] }
+hn-metal = { path = "../hn-metal" }
+hn-shaders = { path = "../hn-shaders" }
+objc2 = "0.6.4"
+objc2-foundation = "0.3.2"
+objc2-metal = "0.3.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+
+[dev-dependencies]
+hn-h3 = { path = "../hn-h3" } # for the shaders it names, which the tests draw with
+libc = "0.2.192"

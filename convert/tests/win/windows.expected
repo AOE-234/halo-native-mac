@@ -1,0 +1,22 @@
+filter 2 708
+except 1 0
+finally, normal 124 0
+finally, raised 356 0
+goes on 8 0
+around C++ 4 0
+takes C++ 3 0
+filter 2 708
+vectored 1 99
+taken off 1 0
+setjmp 2642 123
+setjmp, no clean-up 1642 0
+setjmp, often 1225 0
+setjmp, finally 4 17
+setjmp, catch 8 6
+setjmp, the host 12 0
+walk 7 0
+uncaught 10 0
+length_error 116 108
+out_of_range 114 97
+bad_function_call 98 102
+bad_alloc 1 0

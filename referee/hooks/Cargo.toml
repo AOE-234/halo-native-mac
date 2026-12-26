@@ -1,0 +1,25 @@
+# The referee's hook library: linked in place of hn-hooks-default to record a run of the converted game.
+# Built apart from the app, in a workspace of its own, so its machine code never mixes with converted code:
+#   cargo build --release --locked --manifest-path referee/hooks/Cargo.toml     gives libreferee_hooks.a
+[package]
+name = "referee-hooks"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+# Without c-exports: the program defines hn_loud_stop and hn_thread_environment.
+hn-abi = { path = "../../crates/hn-abi", default-features = false }
+
+[dev-dependencies]
+hn-abi = { path = "../../crates/hn-abi" }
+
+[workspace]
+exclude = ["swap-test"]
+
+[profile.release]
+panic = "unwind"
+lto = "off"

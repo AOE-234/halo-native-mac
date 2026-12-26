@@ -1,0 +1,84 @@
+# Halo Native. One workspace for everything we write that ships or builds what ships.
+# The layout, the owners and the pieces are in docs/plan.md, section 2.
+# Only the integrator edits this file, Cargo.lock, NOTICES.md and crates/hn-abi.
+
+[workspace]
+resolver = "3"
+members = [
+    "crates/hn-abi",           # shared types, host functions, hooks, exit codes, traits   P1.0
+    "crates/hn-hooks-default", # the hook library the shipping app gets: it changes nothing       P1.0
+    "crates/hn-app",           # the program                                               P1.0
+
+    # Milestone 1.
+    "crates/hn-turn",          # turns, waits, fibers                                      P1.3
+    "crates/hn-eh",            # exceptions                                                P1.2
+    "crates/hn-image",         # loads images, relocation, thread blocks, call table       P1.4
+    "crates/hn-win32",         # kernel32, C runtime, user32 and the rest                  P1.4
+    "crates/hn-math",          # C-runtime maths, reciprocal tables                        P1.5
+    "crates/hn-shaders",       # formats, pipeline keys, checksums, shader-file readers    P1.6
+    "crates/hn-metal",         # encoder, archive loader, warm-up list                     P1.6
+    "offline/hn-build",        # shader and archive builder, never in the app              P1.6
+    "offline/hn-pipelines",    # pipeline list from the map files, never in the app        P1.7
+
+    # Milestone 2. The integrator adds each line when the piece is merged.
+    "crates/hn-d3d11",         # Direct3D 11 and DXGI objects                              P2.1
+    "crates/hn-mcc",           # MCC interface shared by all seven engines                 P2.3
+    "crates/hn-h3",            # Halo 3 only                                               P2.3
+    "crates/hn-present",       # window, pacing, frame log                                 P2.4
+    "crates/hn-audio",         # XAudio2 on Core Audio                                     P2.5
+
+    # Milestone 5.
+    "crates/hn-input",         # controllers, rumble                                       P5.2
+    "crates/hn-menu",          # the menu before a match                                   P5.5
+
+    # Milestones 3 and 4: the other six games.
+    "crates/hn-odst",          # Halo 3: ODST only                                         T4A
+    "crates/hn-reach",         # Halo: Reach only                                          T4A
+    "crates/hn-h4",            # Halo 4 only                                               T4B
+    "crates/hn-groundhog",     # Halo 2 Anniversary multiplayer only                       T4B
+    "crates/hn-h2",            # Halo 2 only                                               T3
+    "crates/hn-h1",            # Halo: Combat Evolved only                                 T2
+    "offline/hn-odst-reach-pipelines", # ODST and Reach pipeline lists, never in the app   T4A
+    "offline/hn-h4-gh-pipelines",      # Halo 4 and Groundhog lists, never in the app      T4B
+    "offline/hn-h2-pipelines",         # Halo 2 pipeline list, never in the app            T3
+    "offline/hn-h1-pipelines",         # Halo CE pipeline list, never in the app           T2
+    "crates/hn-coop",                  # three and four players in the campaigns            T6
+]
+# The referee's code is never part of this workspace. The others are workspaces of their own.
+exclude = ["referee", "checks", "tools", "refs"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+hn-abi = { path = "crates/hn-abi" }
+hn-hooks-default = { path = "crates/hn-hooks-default" }
+libc = "0.2.192"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+
+# "unwind" in every profile: game exceptions pass through Rust functions, and "abort" would stop them (plan 1.2).
+[profile.dev]
+panic = "unwind"
+
+# The mixer's tests run against the clock.
+[profile.dev.package.hn-audio]
+opt-level = 1
+
+# `hn-d3d11/tests/compute.rs` interprets five DXBC shaders across 12,500 runs (~118-175 s at opt-level 0);
+# opt-level 1 keeps debug_assertions and overflow checks enabled while cutting workspace tests >10x.
+[profile.test]
+opt-level = 1
+
+[profile.release]
+panic = "unwind"
+debug = "line-tables-only"
+# Rust code is finished machine code when it is linked, so no hook can be mixed into converted code (plan 3).
+# The converted C has its own ThinLTO, done by Apple's linker.
+# "thin" here was measured: no faster than one unit for each crate, and it put a second copy of Rust's own library beside
+# the one in the referee's hooks, with 150 names twice (docs/tried.md). `.cargo/config.toml` names the M5.
+lto = "off"
+codegen-units = 1

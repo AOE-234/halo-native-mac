@@ -1,0 +1,484 @@
+//! The macOS window, after Halo Couch's `app/src/window.rs`. It covers the screen the match will use, as a couch needs it.
+//! AppKit is driven only by the main thread. Callbacks queue events; [`Window::tick`] hands them to the [`Desk`] and asks
+//! for a redraw when something changed.
+use super::{Artwork, Board, Rect};
+use crate::{Desk, Device, Outcome, Zone};
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::Retained,
+    runtime::{AnyObject, ProtocolObject},
+};
+use objc2_app_kit::*;
+use objc2_foundation::{
+    NSArray, NSDate, NSDefaultRunLoopMode, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
+    NSString,
+};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+enum Event {
+    Press(Zone),
+    Hover(Option<Zone>),
+    Scroll(isize),
+    Key(u16, bool, String),
+    Close,
+}
+type Queue = Rc<RefCell<Vec<Event>>>;
+
+pub struct Scene {
+    desk: Rc<RefCell<Desk>>,
+    art: RefCell<Artwork>,
+    board: RefCell<Board>,
+    events: Queue,
+    scroll: Cell<f64>,
+    /// The gold frame on its way from what was selected to what is.
+    glide: RefCell<Glide>,
+}
+#[derive(Default)]
+struct Glide {
+    to: Option<(Zone, Rect)>,
+    from: Option<Rect>,
+    since: f64,
+}
+/// How long it takes, in seconds.
+const GLIDE: f64 = 0.14;
+
+fn ns(r: Rect) -> NSRect {
+    NSRect::new(NSPoint::new(r.x, r.y), NSSize::new(r.width, r.height))
+}
+
+define_class!(
+    #[unsafe(super(NSAccessibilityElement))]
+    #[thread_kind=MainThreadOnly]
+    #[ivars=(Zone, Queue)]
+    struct HaloButton;
+    unsafe impl NSObjectProtocol for HaloButton {}
+    impl HaloButton {
+        #[unsafe(method(accessibilityPerformPress))]
+        fn press(&self) -> bool {
+            let (zone, events) = self.ivars();
+            events.borrow_mut().push(Event::Press(*zone));
+            true
+        }
+    }
+);
+
+define_class!(
+    /// The view that paints the menu and hears the mouse and keyboard.
+    #[unsafe(super(NSView))]
+    #[thread_kind=MainThreadOnly]
+    #[ivars=Scene]
+    pub struct View;
+    unsafe impl NSObjectProtocol for View {}
+    impl View {
+        #[unsafe(method(isFlipped))]
+        fn flipped(&self) -> bool {
+            true
+        }
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts(&self) -> bool {
+            true
+        }
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+        #[unsafe(method(drawRect:))]
+        fn draw(&self, _dirty: NSRect) {
+            let scene = self.ivars();
+            let size = self.bounds().size;
+            // A callback must not panic, so a busy value is skipped. The next redraw paints it.
+            let (Ok(desk), Ok(mut art)) = (scene.desk.try_borrow(), scene.art.try_borrow_mut())
+            else {
+                return;
+            };
+            let board = desk.draw(&mut art, size.width, size.height);
+            if let Ok(mut glide) = scene.glide.try_borrow_mut() {
+                glide.paint(&board, desk.now());
+            }
+            scene.board.replace(board);
+        }
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            if let Some(zone) = self.zone(event) {
+                self.push(Event::Press(zone))
+            }
+        }
+        #[unsafe(method(mouseMoved:))]
+        fn moved(&self, event: &NSEvent) {
+            let zone = self.zone(event);
+            if zone.is_some() {
+                NSCursor::pointingHandCursor().set()
+            } else {
+                NSCursor::arrowCursor().set()
+            }
+            self.push(Event::Hover(zone));
+        }
+        #[unsafe(method(mouseExited:))]
+        fn exited(&self, _event: &NSEvent) {
+            NSCursor::arrowCursor().set();
+            self.push(Event::Hover(None));
+        }
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            let flags = event.modifierFlags();
+            if flags.intersects(
+                NSEventModifierFlags::Command
+                    | NSEventModifierFlags::Control
+                    | NSEventModifierFlags::Option,
+            ) {
+                // SAFETY: NSView's own method with its own argument.
+                unsafe {
+                    let _: () = msg_send![super(self), keyDown: event];
+                }
+                return;
+            }
+            let key = event.keyCode();
+            if event.isARepeat() && !(123..=126).contains(&key) {
+                return;
+            }
+            let text = event
+                .charactersIgnoringModifiers()
+                .map(|s| s.to_string().to_lowercase())
+                .unwrap_or_default();
+            let shift = flags.contains(NSEventModifierFlags::Shift);
+            self.push(Event::Key(key, shift, text));
+        }
+        #[unsafe(method(scrollWheel:))]
+        fn scrolling(&self, event: &NSEvent) {
+            let amount = event.scrollingDeltaY();
+            let last = &self.ivars().scroll;
+            if !event.momentumPhase().is_empty()
+                || amount.abs() <= 0.4
+                || event.timestamp() - last.get() <= 0.078
+            {
+                return;
+            }
+            last.set(event.timestamp());
+            self.push(Event::Scroll(if amount > 0.0 { -1 } else { 1 }));
+        }
+        #[unsafe(method_id(accessibilityChildren))]
+        fn accessibility(&self) -> Option<Retained<NSArray>> {
+            Some(self.elements())
+        }
+    }
+);
+
+impl Glide {
+    fn part(&self, now: f64) -> Option<f64> {
+        let part = (now - self.since) / GLIDE;
+        (self.from.is_some() && part < 1.).then_some(part.max(0.))
+    }
+    fn at(&self, now: f64) -> Option<Rect> {
+        let (from, (_, to)) = (self.from?, self.to?);
+        // Fast at first, then slower.
+        let part = 1. - (1. - self.part(now)?).powi(3);
+        let mix = |a: f64, b: f64| a + (b - a) * part;
+        Some(Rect::new(
+            mix(from.x, to.x),
+            mix(from.y, to.y),
+            mix(from.width, to.width),
+            mix(from.height, to.height),
+        ))
+    }
+    fn paint(&mut self, board: &Board, now: f64) {
+        let gold = board.gold;
+        let place = |zone| board.hits.iter().find(|h| h.zone == zone).map(|h| h.bounds);
+        let next = gold.and_then(|zone| Some((zone, place(zone)?)));
+        if next.map(|n| n.0) != self.to.map(|t| t.0) {
+            self.from = self.at(now).or(self.to.map(|(_, rect)| rect));
+            self.since = now;
+        }
+        self.to = next;
+        if let Some(rect) = self.at(now) {
+            super::native::frame(rect.inset(-6.));
+        }
+    }
+    /// What has to be painted again while it moves.
+    fn area(&self, now: f64) -> Option<Rect> {
+        self.part(now)?;
+        let (a, (_, b)) = (self.from?, self.to?);
+        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+        let (right, low) = (a.max_x().max(b.max_x()), a.max_y().max(b.max_y()));
+        Some(Rect::new(x, y, right - x, low - y).inset(-12.))
+    }
+}
+
+impl View {
+    /// A view that paints `desk`. It needs no window: a test can have it paint into a bitmap.
+    pub fn new(desk: Rc<RefCell<Desk>>, art: Artwork, mtm: MainThreadMarker) -> Retained<Self> {
+        let alloc = Self::alloc(mtm).set_ivars(Scene {
+            desk,
+            art: RefCell::new(art),
+            board: RefCell::default(),
+            events: Queue::default(),
+            scroll: Cell::new(0.),
+            glide: RefCell::default(),
+        });
+        let bounds = NSRect::new(NSPoint::new(0., 0.), NSSize::new(1536., 900.));
+        // SAFETY: NSView's designated initialiser.
+        let view: Retained<Self> = unsafe { msg_send![super(alloc), initWithFrame: bounds] };
+        view.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        let tracked = NSTrackingAreaOptions::MouseEnteredAndExited
+            | NSTrackingAreaOptions::MouseMoved
+            | NSTrackingAreaOptions::ActiveAlways
+            | NSTrackingAreaOptions::InVisibleRect;
+        // SAFETY: the owner is the view, which outlives its own tracking area.
+        unsafe {
+            view.setAccessibilityRole(Some(NSAccessibilityGroupRole));
+            view.setAccessibilityLabel(Some(&NSString::from_str("Halo")));
+            let area = NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                bounds,
+                tracked,
+                Some(&view),
+                None,
+            );
+            view.addTrackingArea(&area);
+        }
+        view
+    }
+
+    /// What was painted last.
+    pub fn board(&self) -> Board {
+        self.ivars().board.borrow().clone()
+    }
+
+    /// Hands what the mouse, keyboard and screen reader did to the desk.
+    pub fn deliver(&self) {
+        let events = std::mem::take(&mut *self.ivars().events.borrow_mut());
+        let mut desk = self.ivars().desk.borrow_mut();
+        for event in events {
+            match event {
+                Event::Press(zone) => desk.press(zone),
+                Event::Hover(zone) => desk.hover(zone),
+                Event::Scroll(lines) => desk.scroll(lines),
+                Event::Key(key, shift, text) => desk.key(key, shift, &text),
+                Event::Close => desk.quit(),
+            }
+        }
+    }
+
+    /// Asks for another picture of what moves by itself, and of nothing else.
+    fn animate(&self, desk: &Desk) {
+        let scene = self.ivars();
+        if desk.is_moving() {
+            match scene.board.borrow().moving {
+                Some(area) => self.setNeedsDisplayInRect(ns(area)),
+                None => self.setNeedsDisplay(true),
+            }
+        }
+        if let Some(area) = scene.glide.borrow().area(desk.now()) {
+            self.setNeedsDisplayInRect(ns(area));
+        }
+    }
+
+    fn push(&self, event: Event) {
+        self.ivars().events.borrow_mut().push(event)
+    }
+
+    fn zone(&self, event: &NSEvent) -> Option<Zone> {
+        let point = self.convertPoint_fromView(event.locationInWindow(), None);
+        self.ivars().board.borrow().hit(point.x, point.y)
+    }
+
+    fn elements(&self) -> Retained<NSArray> {
+        let window = self.window();
+        let frame = |r| {
+            let inside = self.convertRect_toView(ns(r), None);
+            window
+                .as_ref()
+                .map_or(inside, |w| w.convertRectToScreen(inside))
+        };
+        let board = self.ivars().board.borrow();
+        let mut items =
+            Vec::<Retained<AnyObject>>::with_capacity(board.reading.len() + board.hits.len());
+        // SAFETY: AppKit's own accessibility setters, with the types they name.
+        unsafe {
+            for (bounds, content) in &board.reading {
+                let text = NSAccessibilityElement::new();
+                text.setAccessibilityParent(Some(self));
+                text.setAccessibilityRole(Some(NSAccessibilityStaticTextRole));
+                text.setAccessibilityValue(Some(&NSString::from_str(content)));
+                text.setAccessibilityFrame(frame(*bounds));
+                items.push(Retained::into_super(Retained::into_super(text)));
+            }
+            for hit in &board.hits {
+                let alloc = HaloButton::alloc(self.mtm())
+                    .set_ivars((hit.zone, self.ivars().events.clone()));
+                let button: Retained<HaloButton> = msg_send![super(alloc), init];
+                button.setAccessibilityParent(Some(self));
+                button.setAccessibilityRole(Some(NSAccessibilityButtonRole));
+                button.setAccessibilityLabel(Some(&NSString::from_str(&hit.label)));
+                button.setAccessibilityFrame(frame(hit.bounds));
+                items.push(Retained::into_super(Retained::into_super(
+                    Retained::into_super(button),
+                )));
+            }
+        }
+        NSArray::from_retained_slice(&items)
+    }
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind=MainThreadOnly]
+    #[ivars=Queue]
+    struct HaloDelegate;
+    unsafe impl NSObjectProtocol for HaloDelegate {}
+    unsafe impl NSWindowDelegate for HaloDelegate {
+        #[unsafe(method(windowShouldClose:))]
+        fn close_requested(&self, _window: &NSWindow) -> bool {
+            self.ivars().borrow_mut().push(Event::Close);
+            false
+        }
+    }
+);
+
+/// The lobby's window. The app owns the loop: each tick, read the controllers and the report lines, then call
+/// [`Self::tick`].
+pub struct Window {
+    pub desk: Rc<RefCell<Desk>>,
+    window: Retained<NSWindow>,
+    view: Retained<View>,
+    _delegate: Retained<HaloDelegate>,
+}
+
+define_class!(
+    // SAFETY: NSWindow may be subclassed; only two getters are changed.
+    #[unsafe(super(NSWindow))]
+    #[thread_kind=MainThreadOnly]
+    struct CouchWindow;
+    impl CouchWindow {
+        // A window without a frame gets no keys unless it says so.
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key(&self) -> bool {
+            true
+        }
+        #[unsafe(method(canBecomeMainWindow))]
+        fn can_become_main(&self) -> bool {
+            true
+        }
+    }
+);
+
+/// The screen a match goes to: the one with the menu bar, not the one that was clicked last.
+fn screen(mtm: MainThreadMarker) -> NSRect {
+    let first = NSScreen::screens(mtm).firstObject();
+    first.map_or(
+        NSRect::new(NSPoint::new(0., 0.), NSSize::new(1920., 1080.)),
+        |s| s.frame(),
+    )
+}
+
+impl Window {
+    /// Makes the window without showing it.
+    pub fn new(desk: Desk, art: Artwork, mtm: MainThreadMarker) -> Self {
+        let frame = screen(mtm);
+        let alloc = CouchWindow::alloc(mtm).set_ivars(());
+        // SAFETY: NSWindow's designated initialiser.
+        let window: Retained<CouchWindow> = unsafe {
+            msg_send![super(alloc), initWithContentRect: frame,
+                styleMask: NSWindowStyleMask::Borderless,
+                backing: NSBackingStoreType::Buffered, defer: false]
+        };
+        let window = Retained::into_super(window);
+        window.setTitle(&NSString::from_str("Halo"));
+        window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
+            3. / 255.,
+            17. / 255.,
+            30. / 255.,
+            1.,
+        )));
+        window.setAcceptsMouseMovedEvents(true);
+        // SAFETY: we keep the only strong reference, and AppKit's own constant.
+        unsafe {
+            window.setReleasedWhenClosed(false);
+            let _: () = msg_send![&*window, setRestorable: false];
+            if let Some(dark) = NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua) {
+                window.setAppearance(Some(&dark));
+            }
+        }
+        let desk = Rc::new(RefCell::new(desk));
+        let view = View::new(desk.clone(), art, mtm);
+        window.setContentView(Some(&view));
+        window.setFrame_display(frame, false);
+        let alloc = HaloDelegate::alloc(mtm).set_ivars(view.ivars().events.clone());
+        // SAFETY: NSObject's initialiser.
+        let delegate: Retained<HaloDelegate> = unsafe { msg_send![super(alloc), init] };
+        window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        Self {
+            desk,
+            window,
+            view,
+            _delegate: delegate,
+        }
+    }
+
+    /// Shows the window and takes the keyboard.
+    pub fn show(&self) {
+        let app = NSApplication::sharedApplication(self.window.mtm());
+        // Another TV may have been connected since.
+        self.window
+            .setFrame_display(screen(self.window.mtm()), false);
+        // Only while Halo is in front: whoever goes to another app finds their Mac as they know it.
+        app.setPresentationOptions(
+            NSApplicationPresentationOptions::AutoHideDock
+                | NSApplicationPresentationOptions::AutoHideMenuBar,
+        );
+        self.view.setNeedsDisplay(true);
+        self.window.makeKeyAndOrderFront(None);
+        self.window.makeFirstResponder(Some(&self.view));
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+    }
+
+    /// Out of the way while a match runs.
+    pub fn hide(&self) {
+        self.window.orderOut(None);
+        let app = NSApplication::sharedApplication(self.window.mtm());
+        app.setPresentationOptions(NSApplicationPresentationOptions::Default);
+    }
+
+    /// Runs AppKit's waiting events, then the desk. `lines` come from the preparing process.
+    pub fn tick(&self, devices: &[Device], lines: &[String], now: f64) -> Vec<Outcome> {
+        let app = NSApplication::sharedApplication(self.window.mtm());
+        // SAFETY: AppKit's constant run loop mode.
+        unsafe {
+            while let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+                NSEventMask::Any,
+                Some(&NSDate::distantPast()),
+                NSDefaultRunLoopMode,
+                true,
+            ) {
+                app.sendEvent(&event);
+            }
+        }
+        {
+            let mut desk = self.desk.borrow_mut();
+            desk.pads(devices, now);
+            for line in lines {
+                if let Err(e) = desk.line(line, now) {
+                    eprintln!("menu: {e}");
+                }
+            }
+        }
+        self.view.deliver();
+        let mut desk = self.desk.borrow_mut();
+        if desk.take_pressed() {
+            // It comes back when the mouse is moved.
+            NSCursor::setHiddenUntilMouseMoves(true);
+        }
+        if desk.take_changed() {
+            self.view.setNeedsDisplay(true);
+        } else if self.window.isVisible() {
+            self.view.animate(&desk);
+        }
+        desk.take_outcomes()
+    }
+}

@@ -1,0 +1,24 @@
+[package]
+name = "hn-eh"
+description = "Exceptions of the game: C++ and Windows' own, setjmp and longjmp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+hn-abi.workspace = true
+hn-image = { path = "../hn-image" }
+libc.workspace = true
+
+[features]
+# The trial program of checks/P1.2.zsh. It links with converted test DLLs, so nothing else can build it.
+lab = []
+
+[dev-dependencies]
+hn-turn = { path = "../hn-turn" }
+hn-win32 = { path = "../hn-win32" }
+
+[[example]]
+name = "eh_lab"
+required-features = ["lab"]

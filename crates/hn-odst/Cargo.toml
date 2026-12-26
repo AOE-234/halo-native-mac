@@ -1,0 +1,17 @@
+[package]
+name = "hn-odst"
+description = "Everything that is true of Halo 3: ODST only: its files, numbers, maps, menus and the Windows functions Halo 3 does not ask for"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+hn-abi = { path = "../hn-abi" }
+hn-coop = { path = "../hn-coop" }
+hn-mcc = { path = "../hn-mcc" }
+# For the description of a game file and its check.
+hn-h3 = { path = "../hn-h3" }
+libc = "0.2.192"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"

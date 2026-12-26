@@ -1,0 +1,22 @@
+[package]
+name = "hn-h2"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde_json = "1.0.151"
+hn-abi = { path = "../hn-abi" }
+hn-mcc = { path = "../hn-mcc" }
+hn-coop = { path = "../hn-coop" }
+hn-audio = { path = "../hn-audio" }
+hn-win32 = { path = "../hn-win32" }
+
+hn-image = { path = "../hn-image" }
+libc = "0.2.192"
+objc2-metal = "0.3.2"
+
+[dev-dependencies]
+objc2 = "0.6.4"
+objc2-foundation = "0.3.2"
+hn-shaders = { path = "../hn-shaders" }

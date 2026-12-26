@@ -1,0 +1,19 @@
+[package]
+name = "hn-metal"
+description = "Metal 4 without a compiler while playing: the archive loader, the list of allowed passes and its warm-up, and the separate prepare step"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+hn-abi = { path = "../hn-abi" }
+hn-shaders = { path = "../hn-shaders" }
+libc = "0.2.192"
+objc2 = "0.6.4"
+objc2-foundation = "0.3.2"
+objc2-metal = "0.3.2"
+serde = { workspace = true }
+serde_json = { workspace = true }

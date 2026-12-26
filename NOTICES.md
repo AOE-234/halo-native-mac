@@ -1,0 +1,97 @@
+# Licences
+
+What Halo Native contains that others wrote. The findings behind this list are in `work/reports/05-step0-open-questions.md`, section 2 (Step 0, Job 5). Only the integrator edits this file. `checks/P1.0.zsh` fails if a crate is missing here or is GPL or LGPL.
+
+**Rule:** the app contains only MIT, Apache-2.0, BSD and Zlib code. No GPL or LGPL, not even as an optional part.
+
+## In the app
+
+Everything that the crates under `crates/` use, first merged on 24 December 2026. `hn-app` links all of them.
+
+| Part | Version | Licence | Copyright | Used by |
+| --- | --- | --- | --- | --- |
+| Rust standard library | 1.100.1 | MIT or Apache-2.0 | The Rust Project contributors | all |
+| `libc` | 0.2.192 | MIT or Apache-2.0 | The Rust Project Developers | all |
+| `bitflags` | 2.13.2 | MIT or Apache-2.0 | The Rust Project Developers | the `objc2` crates |
+| `block2` | 0.6.2 | MIT | Mads Marquart and others | hn-d3d11, hn-metal, hn-present, hn-input |
+| `dispatch2` | 0.3.1 | Zlib, Apache-2.0 or MIT | Mads Marquart, Mary and others | hn-d3d11, hn-metal, hn-present, hn-input |
+| `objc2` | 0.6.5 | MIT | Mads Marquart and others | hn-shaders, hn-d3d11, hn-metal, hn-present, hn-input, hn-menu |
+| `objc2-encode` | 4.1.0 | MIT | Mads Marquart and others | `objc2` |
+| `objc2-foundation` | 0.3.2 | MIT | Mads Marquart and others | hn-d3d11, hn-metal, hn-present, hn-input, hn-menu |
+| `objc2-core-foundation` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-present, hn-input, hn-menu |
+| `objc2-metal` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-shaders, hn-d3d11, hn-metal, hn-present, hn-h2 |
+| `objc2-quartz-core` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-present |
+| `objc2-app-kit` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-present, hn-menu |
+| `objc2-core-graphics` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-present, hn-menu |
+| `objc2-cloud-kit` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | `objc2-app-kit` |
+| `objc2-core-data` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | `objc2-app-kit` |
+| `objc2-core-image` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | `objc2-app-kit` |
+| `objc2-core-text` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-menu, `objc2-app-kit` |
+| `objc2-core-video` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | `objc2-app-kit` |
+| `objc2-game-controller` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-input |
+| `ab_glyph` | 0.2.32 | Apache-2.0 | Alex Butler | hn-mcc |
+| `ab_glyph_rasterizer` | 0.1.10 | Apache-2.0 | Alex Butler | `ab_glyph` |
+| `owned_ttf_parser` | 0.25.1 | Apache-2.0 | Alex Butler | `ab_glyph` |
+| `ttf-parser` | 0.25.1 | MIT or Apache-2.0 | Yevhenii Reizner and others | `owned_ttf_parser` |
+| `serde` | 1.0.230 | MIT or Apache-2.0 | David Tolnay, Erick Tryzelaar | hn-d3d11, hn-h3, hn-h4, hn-menu, hn-odst, hn-reach |
+| `serde_core` | 1.0.230 | MIT or Apache-2.0 | David Tolnay, Erick Tryzelaar | `serde` |
+| `serde_json` | 1.0.157 | MIT or Apache-2.0 | David Tolnay, Erick Tryzelaar | hn-d3d11, hn-h2, hn-h3, hn-h4, hn-menu, hn-odst, hn-reach |
+| `itoa` | 1.0.19 | MIT or Apache-2.0 | David Tolnay | `serde_json` |
+| `memchr` | 2.8.4 | MIT or Unlicense | Andrew Gallant | `serde_json` |
+| `zmij` | 1.0.23 | MIT | David Tolnay | `serde_json` |
+
+`ab_glyph`, `ab_glyph_rasterizer` and `owned_ttf_parser` are under Apache-2.0 alone, so the finished app has to carry that licence's text (`LICENSE` in each crate) beside this file.
+
+*Lockfile verification (25 December 2026):* all 33 active external crates in `cargo tree --workspace --all-features --target all` match `Cargo.lock` and this table (`serde` 1.0.230, `serde_core` 1.0.230, `serde_derive` 1.0.230, `serde_json` 1.0.157; 0 GPL/LGPL crates). `Cargo.lock` also records `objc2-io-surface` 0.3.2 (`Zlib, Apache-2.0 or MIT`) as an inactive optional dependency of `objc2-core-graphics` and `objc2-core-video` that is not linked into any workspace crate.
+
+Code by others that is part of our own files, all MIT:
+
+| Part | Where | Copyright and notice |
+| --- | --- | --- |
+| decanter `d248e55`: register layout | `GuestCtx` in `crates/hn-abi`, after `include/y0ctx.h` | "Copyright (c) 2026 the decanter contributors" |
+| decanter `d248e55`: converter and its C helpers, which become part of the converted game code | `convert/` | the same; `convert/LICENSE-decanter` |
+| decanter `d248e55`: Windows functions in C | `crates/hn-win32/c/` | the same; `crates/hn-win32/c/LICENSE`, changes in its `README.md` |
+| decanter `d248e55`: how exceptions are unwound, after `unwind.c`, ported to Rust | `crates/hn-eh` | the same |
+| decanter `d248e55`: the answers of `cpuid` | `crates/hn-app/src/processor.rs` | the same |
+| decanter `d248e55`: shape of the X3DAudio sums | `crates/hn-audio/src/x3d.rs` | the same |
+| musl 1.2.3: maths, ported to Rust | `crates/hn-math` | "Copyright © 2005-2020 Rich Felker, et al.", Arm Limited, Sun Microsystems; all three in `crates/hn-math/LICENSE-musl` |
+| Alpha Ring: the rules for more than two players in a campaign and in Spartan Ops, six games | `crates/hn-coop/rules.txt`, `crates/hn-h3/src/group.rs` | "Copyright (c) 2024 WinterSquire" |
+| Alpha Ring, kirklandsig's fork (`CGameManagerSplitscreen.cpp`): the late join on "Dawn" | `crates/hn-coop/src/arrival.rs` | the same |
+| Smash Native: controller protocols, rumble, the guide for connecting a controller, seats and button names, written anew in Rust | `crates/hn-input` | "Copyright (c) 2026 seedds"; `crates/hn-input/NOTICE.md` |
+
+## Used while building only
+
+Used by `serde` to write code while compiling. The offline tools in `offline/` use nothing that is not listed here or above, apart from airconv and LLVM below.
+
+| Part | Version | Licence |
+| --- | --- | --- |
+| `serde_derive` | 1.0.230 | MIT or Apache-2.0 |
+| `syn` | 3.0.10 | MIT or Apache-2.0 |
+| `quote` | 1.0.47 | MIT or Apache-2.0 |
+| `proc-macro2` | 1.0.107 | MIT or Apache-2.0 |
+| `unicode-ident` | 1.0.27 | (MIT or Apache-2.0) and Unicode-3.0 |
+
+## Build and test tools, never in the app
+
+| Tool | Licence |
+| --- | --- |
+| DXMT v0.80 `589adb7` airconv (later versions are LGPL), linked into `offline/hn-build` only with its feature `airconv` | MIT, with parts under Zlib |
+| LLVM 15, LLVM 23 tools in `build/toolchain` | Apache-2.0 with exception |
+| SPIRV-Cross | Apache-2.0 |
+| dxbc-spirv, pefile | MIT |
+| Capstone, FLIP | BSD-3-Clause |
+| Unicorn | **GPL-2.0**, runs as a separate test program only |
+
+## Kept out altogether
+
+vkd3d-shader, Wine's code and headers, FFmpeg (LGPL). Installation 08 (its licence names no owner). Apple's Metal Shader Converter.
+
+## MIT licence text
+
+For every part above that is used under the MIT licence:
+
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

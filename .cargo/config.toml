@@ -1,0 +1,5 @@
+# The app is for Apple M5 Pro only, and the converted engines are compiled for it already (`convert/compile.py`). By name and
+# not "native", which means whatever Mac builds it, and which Apple's clang takes for an M4 here.
+# RUSTFLAGS in the environment replaces this: the ThreadSanitizer builds of checks/P1.3.zsh and P2.2.zsh do that.
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "target-cpu=apple-m5"]

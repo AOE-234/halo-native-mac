@@ -1,0 +1,27 @@
+{
+ "repeat": {
+  "minimum_ticks": 1800,
+  "presentation_blocks": {
+   "0x200": "main_timing: the main loop's real-time stopwatch",
+   "0x448": "effect messaging queue: cut-off memory addresses that move with every start",
+   "0x60": "effect",
+   "0xf8": "object looping sounds",
+   "0x100": "player effects",
+   "0x1a8": "cached object render states, particle_system, particles, particle_emitter, particle_location",
+   "0x4f0": "c_particle_emitter_gpu storage",
+   "0x500": "light_volume_system, light_volume",
+   "0x508": "contrail_system, contrail, contrail_profile",
+   "0x560": "fp orientations (first-person weapon pose)",
+   "0x568": "fp weapons (first-person weapon pose)",
+   "0x578": "observer globals (camera)"
+  },
+  "note": "Presentation blocks are reported but not required: effects depend on background threads. Names are the engine's own. Everything else must match on every tick, and so must the simulation seed and every film record."
+ },
+ "native": {
+  "minimum_ticks": 1800,
+  "minimum_frames": 3,
+  "frame_mean": 3.0,
+  "frame_99_percent": 25.0,
+  "note": "Colour steps out of 255, per 16 x 16 pixels. Set before any native frame existed, from today's app against itself: runs fix1, fix2, final1 and final2, same input, ticks 300, 900 and 1500, 18 pairs. Highest mean 2.70 and highest 99 percent 22.5, both from effects that differ between two runs of the original. In the same frames a picture 10 percent darker has a mean of at least 3.49, one with red and blue swapped 4.54, another moment of the match 22.9."
+ }
+}

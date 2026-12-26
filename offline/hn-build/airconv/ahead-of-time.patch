@@ -1,0 +1,382 @@
+diff --git a/src/airconv/air_operations.hpp b/src/airconv/air_operations.hpp
+index 2754169..bde0ab3 100644
+--- a/src/airconv/air_operations.hpp
++++ b/src/airconv/air_operations.hpp
+@@ -88,6 +88,11 @@ enum class MTLAttributeFormat {
+   FloatRGB9E5 = 55,
+ };
+ 
++/// Without the test for a null buffer, for tables that never have one.
++AIRBuilderResult pull_vec4_from_addr_checked(
++  MTLAttributeFormat format, pvalue base_addr, pvalue byte_offset
++);
++
+ AIRBuilderResult pull_vec4_from_addr(
+   MTLAttributeFormat format, pvalue base_addr, pvalue byte_offset
+ );
+diff --git a/src/airconv/airconv_context.cpp b/src/airconv/airconv_context.cpp
+index ffa2596..f764640 100644
+--- a/src/airconv/airconv_context.cpp
++++ b/src/airconv/airconv_context.cpp
+@@ -1,5 +1,6 @@
+ #include "llvm/IR/Constants.h"
+ #include "llvm/IR/DerivedTypes.h"
++#include "llvm/IR/InstIterator.h"
+ #include "llvm/IR/IRBuilder.h"
+ #include "llvm/IR/LLVMContext.h"
+ #include "llvm/IR/Metadata.h"
+@@ -23,6 +24,15 @@
+ #include "llvm/Transforms/IPO/ForceFunctionAttrs.h"
+ #include "llvm/Transforms/IPO/InferFunctionAttrs.h"
+ #include "llvm/Transforms/Utils/Mem2Reg.h"
++#include "llvm/Transforms/Scalar/ADCE.h"
++#include "llvm/Transforms/Scalar/BDCE.h"
++#include "llvm/Transforms/Scalar/DeadStoreElimination.h"
++#include "llvm/Transforms/Scalar/GVN.h"
++#include "llvm/Transforms/Scalar/SCCP.h"
++#include "llvm/Transforms/Scalar/Reassociate.h"
++#include "llvm/Transforms/Scalar/MemCpyOptimizer.h"
++#include "llvm/Transforms/Scalar/LoopPassManager.h"
++#include "llvm/Transforms/Scalar/LICM.h"
+ 
+ #include "airconv_context.hpp"
+ 
+@@ -65,7 +75,7 @@ void initializeModule(llvm::Module &M) {
+ static std::atomic_flag llvm_overwrite = false;
+ 
+ void
+-runOptimizationPasses(llvm::Module &M) {
++runOptimizationPasses(llvm::Module &M, bool ahead_of_time) {
+ 
+   if (!llvm_overwrite.test_and_set()) {
+     auto Map = cl::getRegisteredOptions();
+@@ -149,12 +159,73 @@ runOptimizationPasses(llvm::Module &M) {
+     MPM.addPass(createModuleToFunctionPassAdaptor(std::move(GlobalCleanupPM), true /* ? */));
+   }
+ 
+-  // MPM.addPass(VerifierPass());
++  // Halo Native converts once, ahead of time, so the price of this does not matter. It comes after
++  // the barrier pass above, which looks for loads and stores as DXMT wrote them.
++  //
++  // Apple's compiler has a full pipeline of its own behind this one, so what counts is what is left in ITS machine code.
++  // LLVM's whole -O3 (jump threading, unswitching, unrolling) makes that longer for Halo 4's pixel shaders and copies
++  // texture samples. Its vectorizers have no target here to ask what a vector costs, and SLPVectorizer makes 4-bit
++  // numbers of the position's four tests, on which Apple's compiler service aborts.
++  if (ahead_of_time) {
++    FunctionPassManager Scalar;
++    Scalar.addPass(EarlyCSEPass(true));
++    Scalar.addPass(ReassociatePass());
++    Scalar.addPass(SCCPPass());
++    Scalar.addPass(BDCEPass());
++    Scalar.addPass(InstCombinePass());
++    Scalar.addPass(GVNPass());
++    Scalar.addPass(createFunctionToLoopPassAdaptor(LICMPass(LICMOptions()), /*UseMemorySSA=*/true));
++    Scalar.addPass(MemCpyOptPass());
++    Scalar.addPass(DSEPass());
++    Scalar.addPass(ADCEPass());
++    Scalar.addPass(InstCombinePass());
++    Scalar.addPass(SimplifyCFGPass());
++    MPM.addPass(createModuleToFunctionPassAdaptor(std::move(Scalar)));
++  }
+ 
+   // Optimize the IR!
+   MPM.run(M, MAM);
+ }
+ 
++std::string
++whyNotAir(const llvm::Module &M) {
++  std::string why;
++  raw_string_ostream out(why);
++  if (verifyModule(M, &out))
++    return out.str();
++  for (auto name : {"air.version", "air.language_version"}) {
++    auto versions = M.getNamedMetadata(name);
++    if (!versions || !versions->getNumOperands()) {
++      out << "the module has no " << name;
++      return out.str();
++    }
++  }
++  auto strange = [](Type *type) {
++    if (auto vector = dyn_cast<FixedVectorType>(type)) {
++      // Four numbers of 32 bits, or the same 128 bits as up to eight halves: ODST has a shader with <6 x half>.
++      if (vector->getNumElements() > 4 &&
++          (vector->getElementType()->isIntegerTy(1) || vector->getPrimitiveSizeInBits() > 128))
++        return true;
++      type = vector->getElementType();
++    }
++    return isa<ScalableVectorType>(type) ||
++           (type->isIntegerTy() && !is_contained({1u, 8u, 16u, 32u, 64u}, type->getIntegerBitWidth()));
++  };
++  for (auto &F : M) {
++    for (auto &I : instructions(F)) {
++      bool bad = strange(I.getType()) || any_of(I.operands(), [&](const Use &use) { return strange(use->getType()); });
++      // A row of tests as one number.
++      if (auto cast = dyn_cast<BitCastInst>(&I))
++        bad |= cast->getSrcTy()->getScalarType()->isIntegerTy(1) || cast->getDestTy()->getScalarType()->isIntegerTy(1);
++      if (bad) {
++        out << F.getName() << ": Apple's compiler does not take" << I;
++        return out.str();
++      }
++    }
++  }
++  return {};
++}
++
+ void
+ removeNamedMetadata(llvm::Module &M, StringRef Name) {
+   if (auto MD = M.getNamedMetadata(Name)) {
+diff --git a/src/airconv/airconv_context.hpp b/src/airconv/airconv_context.hpp
+index 5f75096..0426f1b 100644
+--- a/src/airconv/airconv_context.hpp
++++ b/src/airconv/airconv_context.hpp
+@@ -6,7 +6,12 @@ namespace dxmt {
+ 
+ void initializeModule(llvm::Module &M);
+ 
+-void runOptimizationPasses(llvm::Module &M);
++/// `ahead_of_time`: LLVM's scalar -O3 passes after the short pipeline.
++void runOptimizationPasses(llvm::Module &M, bool ahead_of_time = false);
++
++/// Why Apple's compiler would not take this module, or nothing. It aborts on what LLVM makes for other processors, and
++/// `metal-validate` does not notice.
++std::string whyNotAir(const llvm::Module &M);
+ 
+ void linkMSAD(llvm::Module &M);
+ 
+diff --git a/src/airconv/airconv_public.h b/src/airconv/airconv_public.h
+index 517ff0a..871496d 100644
+--- a/src/airconv/airconv_public.h
++++ b/src/airconv/airconv_public.h
+@@ -219,12 +219,16 @@ struct SM50_SHADER_EMULATE_VERTEX_STREAM_OUTPUT_DATA {
+ enum SM50_SHADER_METAL_VERSION {
+   SM50_SHADER_METAL_310 = 310,
+   SM50_SHADER_METAL_320 = 320,
++  SM50_SHADER_METAL_410 = 410, // macOS 27: AIR 2.9
+   SM50_SHADER_METAL_MAX = 0xffffffff,
+ };
+ 
+ enum SM50_SHADER_FLAG {
+   SM50_SHADER_FLAG_SAMPLE_NAN_TO_ZERO = 1 << 0,
+   SM50_SHADER_FLAG_DEFUSE_FMA = 1 << 1,
++  // Halo Native, for conversion ahead of time:
++  SM50_SHADER_FLAG_AHEAD_OF_TIME = 1 << 8,  // LLVM's scalar -O3 passes for pixel shaders
++  SM50_SHADER_FLAG_BOUND_VERTICES = 1 << 9, // every address in the vertex buffer table is one to read from
+ };
+ 
+ struct SM50_SHADER_COMMON_DATA {
+diff --git a/src/airconv/dxbc_converter.cpp b/src/airconv/dxbc_converter.cpp
+index db5b795..58a3364 100644
+--- a/src/airconv/dxbc_converter.cpp
++++ b/src/airconv/dxbc_converter.cpp
+@@ -382,6 +382,16 @@ void setup_metal_version(llvm::Module &module, SM50_SHADER_METAL_VERSION metal_v
+   auto airVersion = module.getOrInsertNamedMetadata("air.version");
+   auto airLangVersion = module.getOrInsertNamedMetadata("air.language_version");
+   switch (metal_version) {
++  case SM50_SHADER_METAL_410: {
++    airVersion->addOperand(
++        MDTuple::get(context, {createUnsignedInteger(2), createUnsignedInteger(9), createUnsignedInteger(0)})
++    );
++    airLangVersion->addOperand(
++        MDTuple::get(context, {createString("Metal"), createUnsignedInteger(4), createUnsignedInteger(1), createUnsignedInteger(0)})
++    );
++    module.setTargetTriple("air64_v29-apple-macosx27.0.0");
++    break;
++  }
+   case SM50_SHADER_METAL_320: {
+     airVersion->addOperand(
+         MDTuple::get(context, {createUnsignedInteger(2), createUnsignedInteger(7), createUnsignedInteger(0)})
+@@ -824,6 +834,7 @@ llvm::Error convert_dxbc_vertex_shader(
+     .resource = resource_map, .types = types, .pso_sample_mask = 0xffffffff,
+     .shader_type = pShaderInternal->shader_type,
+     .metal_version = metal_version,
++    .flags = (uint32_t)shader_flags,
+   };
+ 
+   if (auto err = prologue.build(ctx).takeError()) {
+@@ -1424,7 +1435,20 @@ AIRCONV_API int SM50Compile(
+   if (shader_info.use_samplepos)
+     linkSamplePos(*pModule);
+ 
+-  runOptimizationPasses(*pModule);
++  SM50_SHADER_COMMON_DATA *common = nullptr;
++  uint32_t flags = 0;
++  if (dxmt::dxbc::args_get_data<SM50_SHADER_COMMON, SM50_SHADER_COMMON_DATA>(pArgs, &common))
++    flags = common->flags;
++  // Vertex shaders get longer from these, and compute shaders gain next to nothing.
++  runOptimizationPasses(
++      *pModule, flags & SM50_SHADER_FLAG_AHEAD_OF_TIME &&
++                    ((dxmt::dxbc::SM50ShaderInternal *)pShader)->shader_type == microsoft::D3D10_SB_PIXEL_SHADER
++  );
++  if (auto why = whyNotAir(*pModule); !why.empty()) {
++    errorOut << why;
++    *ppError = (sm50_error_t)errorObj;
++    return 1;
++  }
+ 
+   // Serialize AIR
+   auto compiled = new SM50CompiledBitcodeInternal();
+diff --git a/src/airconv/dxbc_converter.hpp b/src/airconv/dxbc_converter.hpp
+index 0f3f055..5235cbc 100644
+--- a/src/airconv/dxbc_converter.hpp
++++ b/src/airconv/dxbc_converter.hpp
+@@ -237,6 +237,7 @@ struct context {
+   uint32_t pso_sample_mask;
+   microsoft::D3D10_SB_TOKENIZED_PROGRAM_TYPE shader_type;
+   SM50_SHADER_METAL_VERSION metal_version;
++  uint32_t flags = 0;
+ };
+ 
+ template <typename S> IRValue make_irvalue(S &&fs) {
+diff --git a/src/airconv/dxbc_converter_basicblock.cpp b/src/airconv/dxbc_converter_basicblock.cpp
+index ca0aca2..51f1057 100644
+--- a/src/airconv/dxbc_converter_basicblock.cpp
++++ b/src/airconv/dxbc_converter_basicblock.cpp
+@@ -432,9 +432,10 @@ IREffect pull_vertex_input(
+       builder.CreateMul(stride, index),
+       builder.getInt32(element_info.aligned_byte_offset)
+     );
+-    auto vec4 = co_yield air::pull_vec4_from_addr(
+-      (air::MTLAttributeFormat)element_info.format, base_addr, byte_offset
+-    );
++    auto format = (air::MTLAttributeFormat)element_info.format;
++    auto vec4 = ctx.flags & SM50_SHADER_FLAG_BOUND_VERTICES
++      ? co_yield air::pull_vec4_from_addr_checked(format, base_addr, byte_offset)
++      : co_yield air::pull_vec4_from_addr(format, base_addr, byte_offset);
+     if (vec4->getType() == types._float4) {
+       co_yield store_at_vec4_array_masked(
+         ctx.resource.input.ptr_float4, builder.getInt32(element_info.reg), vec4,
+diff --git a/src/airconv/metallib_writer.cpp b/src/airconv/metallib_writer.cpp
+index 3424b51..e3815b0 100644
+--- a/src/airconv/metallib_writer.cpp
++++ b/src/airconv/metallib_writer.cpp
+@@ -1,6 +1,9 @@
+ #include "metallib_writer.hpp"
+ #include "llvm/Bitcode/BitcodeWriter.h"
++#include "llvm/ADT/Triple.h"
+ #include "llvm/IR/Constants.h"
++#include "llvm/IR/Metadata.h"
++#include "llvm/Support/VersionTuple.h"
+ 
+ using namespace llvm;
+ 
+@@ -26,6 +29,22 @@ void MetallibWriter::Write(const llvm::Module &module, raw_ostream &OS) {
+ 
+   uint32_t fn_count = 0;
+ 
++  // The container says what the code in it says.
++  auto version_of = [&](StringRef name, unsigned first, unsigned i) -> uint16_t {
++    auto versions = module.getNamedMetadata(name);
++    if (!versions || !versions->getNumOperands() || versions->getOperand(0)->getNumOperands() <= first + i)
++      return 0; // whyNotAir has refused such a module by name
++    auto number = mdconst::dyn_extract_or_null<ConstantInt>(versions->getOperand(0)->getOperand(first + i));
++    return number ? number->getZExtValue() : 0;
++  };
++  MTLB_VERS_TAG version{
++    .airVersionMajor = version_of("air.version", 0, 0),
++    .airVersionMinor = version_of("air.version", 0, 1),
++    .languageVersionMajor = version_of("air.language_version", 1, 0),
++    .languageVersionMinor = version_of("air.language_version", 1, 1),
++  };
++  VersionTuple os = Triple(module.getTargetTriple()).getOSVersion();
++
+   raw_svector_ostream bitcode_stream(bitcode);
+   WriteBitcodeToFile(module, bitcode_stream, false, nullptr, true);
+ 
+@@ -60,12 +79,7 @@ void MetallibWriter::Write(const llvm::Module &module, raw_ostream &OS) {
+           .PrivateMetadataOffset = private_metadata_stream.tell(),
+           .BitcodeOffset = 0, // ??
+         });
+-        function_def_stream << value(MTLB_VERS_TAG{
+-          .airVersionMajor = 2,
+-          .airVersionMinor = 6,
+-          .languageVersionMajor = 3,
+-          .languageVersionMinor = 1,
+-        });
++        function_def_stream << value(version);
+         while (fn->getNumOperands() > 3 && isa<MDTuple>(fn->getOperand(3).get())
+         ) {
+           auto maybe_patch_tuple = cast<MDTuple>(fn->getOperand(3).get());
+@@ -179,12 +193,7 @@ void MetallibWriter::Write(const llvm::Module &module, raw_ostream &OS) {
+           .PrivateMetadataOffset = private_metadata_stream.tell(),
+           .BitcodeOffset = 0, // ??
+         });
+-        function_def_stream << value(MTLB_VERS_TAG{
+-          .airVersionMajor = 2,
+-          .airVersionMinor = 6,
+-          .languageVersionMajor = 3,
+-          .languageVersionMinor = 1,
+-        });
++        function_def_stream << value(version);
+         function_def_stream << "ENDT";
+         public_metadata_stream << value(4);
+         public_metadata_stream << "ENDT";
+@@ -213,12 +222,7 @@ void MetallibWriter::Write(const llvm::Module &module, raw_ostream &OS) {
+           .PrivateMetadataOffset = private_metadata_stream.tell(),
+           .BitcodeOffset = 0, // ??
+         });
+-        function_def_stream << value(MTLB_VERS_TAG{
+-          .airVersionMajor = 2,
+-          .airVersionMinor = 6,
+-          .languageVersionMajor = 3,
+-          .languageVersionMinor = 1,
+-        });
++        function_def_stream << value(version);
+         function_def_stream << "ENDT";
+ 
+         std::vector<InputAttribute> attributes;
+@@ -307,12 +311,7 @@ void MetallibWriter::Write(const llvm::Module &module, raw_ostream &OS) {
+           .PrivateMetadataOffset = private_metadata_stream.tell(),
+           .BitcodeOffset = 0, // ??
+         });
+-        function_def_stream << value(MTLB_VERS_TAG{
+-          .airVersionMajor = 2,
+-          .airVersionMinor = 6,
+-          .languageVersionMajor = 3,
+-          .languageVersionMinor = 1,
+-        });
++        function_def_stream << value(version);
+         function_def_stream << "ENDT";
+ 
+         SmallVector<char, 0> fn_public_metadata;
+@@ -348,12 +347,7 @@ void MetallibWriter::Write(const llvm::Module &module, raw_ostream &OS) {
+           .PrivateMetadataOffset = private_metadata_stream.tell(),
+           .BitcodeOffset = 0, // ??
+         });
+-        function_def_stream << value(MTLB_VERS_TAG{
+-          .airVersionMajor = 2,
+-          .airVersionMinor = 6,
+-          .languageVersionMajor = 3,
+-          .languageVersionMinor = 1,
+-        });
++        function_def_stream << value(version);
+         function_def_stream << "ENDT";
+ 
+         SmallVector<char, 0> fn_public_metadata;
+@@ -393,10 +387,10 @@ void MetallibWriter::Write(const llvm::Module &module, raw_ostream &OS) {
+   header.Type = FileType::MTLBType_Executable; // executable
+   header.Platform = Platform::MTLBPlatform_macOS;
+   header.VersionMajor = 2;
+-  header.VersionMinor = 7;
++  header.VersionMinor = version.airVersionMinor >= 8 ? 9 : 8; // as Apple's compiler does
+   header.OS = OS::MTLBOS_macOS;
+-  header.OSVersionMajor = 14;
+-  header.OSVersionMinor = 4;
++  header.OSVersionMajor = os.getMajor();
++  header.OSVersionMinor = os.getMinor().value_or(0);
+ 
+   // write to stream
+   OS << value(header);
+diff --git a/src/airconv/nt/air_builder.cpp b/src/airconv/nt/air_builder.cpp
+index c2693ea..07090d1 100644
+--- a/src/airconv/nt/air_builder.cpp
++++ b/src/airconv/nt/air_builder.cpp
+@@ -1093,7 +1093,8 @@ AIRBuilder::CreateDerivative(Value *Val, bool YAxis) {
+   }
+   auto &Context = getContext();
+   auto Attrs = AttributeList::get(
+-      Context, {{~0U, Attribute::get(Context, Attribute::AttrKind::NoUnwind)},
++      Context, {{~0U, Attribute::get(Context, Attribute::AttrKind::Convergent)},
++                {~0U, Attribute::get(Context, Attribute::AttrKind::NoUnwind)},
+                 {~0U, Attribute::get(Context, Attribute::AttrKind::WillReturn)}}
+   );
+ 

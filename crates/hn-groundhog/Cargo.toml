@@ -1,0 +1,19 @@
+[package]
+name = "hn-groundhog"
+description = "Everything that is true of Halo 2 Anniversary multiplayer only"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+hn-abi = { path = "../hn-abi" }
+hn-coop = { path = "../hn-coop" }
+hn-h4 = { path = "../hn-h4" }
+hn-mcc = { path = "../hn-mcc" }
+hn-win32 = { path = "../hn-win32" }
+
+[dev-dependencies]
+hn-hooks-default = { path = "../hn-hooks-default" }
+hn-image = { path = "../hn-image" }
+hn-math = { path = "../hn-math" }

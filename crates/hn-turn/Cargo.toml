@@ -1,0 +1,23 @@
+[package]
+name = "hn-turn"
+description = "Turns, threads and fibers: one thread at a time runs game code"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[features]
+# Only for this crate's own trials: forced pauses, the two planted faults and the measurements. The app never has it.
+trial = []
+
+[dependencies]
+hn-abi = { path = "../hn-abi" }
+libc = "0.2.192"
+
+# `--cfg hn_tsan` is for builds with ThreadSanitizer only: see src/tsan.rs.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(hn_tsan)"] }
+
+[[example]]
+name = "turn_lab"
+required-features = ["trial"]

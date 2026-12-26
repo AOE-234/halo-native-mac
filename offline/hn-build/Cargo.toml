@@ -1,0 +1,19 @@
+[package]
+name = "hn-build"
+description = "Offline only, never in the app: Direct3D shaders and a pipeline list to a shader package and a Metal 4 archive"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+# This is the only crate that links DXMT's airconv and LLVM 15 (build.rs). Off by default, so that the workspace builds
+# without them. Setting AIRCONV_BUILD and LLVM15, as checks/P1.6.zsh does, turns it on as well.
+[features]
+airconv = []
+
+[dependencies]
+hn-abi = { path = "../../crates/hn-abi", features = ["serde"] }
+hn-metal = { path = "../../crates/hn-metal" }
+hn-shaders = { path = "../../crates/hn-shaders" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"

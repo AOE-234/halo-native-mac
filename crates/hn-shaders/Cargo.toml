@@ -1,0 +1,11 @@
+[package]
+name = "hn-shaders"
+description = "Formats, pipeline keys, checksums, shader-file readers and depth bias: everything about shaders that needs no GPU"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+hn-abi = { path = "../hn-abi" }
+objc2-metal = "0.3.2"

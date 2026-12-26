@@ -1,0 +1,15 @@
+[package]
+name = "hn-image"
+description = "Loads the game's own files at fixed addresses, and turns addresses into functions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+hn-abi.workspace = true
+libc.workspace = true
+
+# `--cfg hn_tsan` is for builds with ThreadSanitizer only: see hn-turn's src/tsan.rs.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(hn_tsan)"] }

@@ -1,0 +1,15 @@
+[package]
+name = "hn-h3"
+description = "Everything that is true of Halo 3 only: its files, its numbers, its maps and its menus"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+hn-abi = { path = "../hn-abi" }
+hn-coop = { path = "../hn-coop" }
+hn-mcc = { path = "../hn-mcc" }
+libc = "0.2.192"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"

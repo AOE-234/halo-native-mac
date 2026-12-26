@@ -1,0 +1,28 @@
+[package]
+name = "hn-input"
+description = "Controllers, keyboard, mouse and rumble for one to four players, and the XInput functions the engines call"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+hn-abi = { path = "../hn-abi" }
+block2 = "0.6.2"
+dispatch2 = { version = "0.3.1", default-features = false, features = ["alloc", "std", "objc2"] }
+objc2 = "0.6.4"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSNotification", "NSObject", "NSOperation", "NSSet", "NSString", "NSUserDefaults",
+    "NSValue",
+] }
+objc2-game-controller = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "dispatch2", "objc2-core-foundation", "GCAxisInput", "GCButtonElement", "GCColor", "GCController",
+    "GCControllerAxisInput", "GCControllerButtonInput", "GCControllerDirectionPad", "GCControllerElement",
+    "GCControllerInput", "GCDevice", "GCDeviceBattery", "GCDeviceHaptics", "GCDeviceLight", "GCDevicePhysicalInput",
+    "GCDevicePhysicalInputState", "GCDevicePhysicalInputStateDiff", "GCDirectionPadElement", "GCExtendedGamepad", "GCInputNames", "GCKeyCodes", "GCKeyboard", "GCKeyboardInput", "GCLinearInput", "GCMouse",
+    "GCMouseInput", "GCPhysicalInputElement", "GCPhysicalInputProfile", "GCPressedStateInput",
+] }
+
+# The example and the tests run the main run loop for a moment.
+[dev-dependencies]
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSDate", "NSRunLoop"] }

@@ -1,0 +1,22 @@
+# A stand-in for the converted game: calls the nine hooks as converted code does. ../../test_hooks.py links it once with
+# hn-hooks-default and once with the referee's library, by the same HN_HOOKS_LIB as crates/hn-app/build.rs.
+[package]
+name = "swap-test"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = ["default-hooks"]
+default-hooks = ["dep:hn-hooks-default"]
+
+[dependencies]
+hn-abi = { path = "../../../crates/hn-abi" }
+hn-hooks-default = { path = "../../../crates/hn-hooks-default", optional = true }
+libc = "0.2.192"
+
+[workspace]
+
+[profile.release]
+panic = "unwind"
+lto = "off"

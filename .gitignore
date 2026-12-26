@@ -1,0 +1,17 @@
+# Never in git: anything that comes from the game, outside code, or a build
+/refs/
+/build/
+/generated/
+/captures/
+/private/
+target/
+*.dll
+*.map
+*.dxbc
+*.metallib
+*.gputrace
+*.trace
+.venv/
+__pycache__/
+.ruff_cache/
+.DS_Store
