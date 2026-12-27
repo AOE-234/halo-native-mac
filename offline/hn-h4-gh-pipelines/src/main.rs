@@ -52,17 +52,21 @@ struct Game {
     starter: &'static str,
     /// Address of the engine's table of vertex layouts.
     layouts: usize,
+    /// Has a campaign with films. See `rules::MENU_AFTER_SCENE`.
+    films: bool,
 }
 const GAMES: [Game; 2] = [
     Game {
         folder: "halo4",
         starter: "wraparound.map",
         layouts: 0xd6_0590,
+        films: true,
     },
     Game {
         folder: "groundhog",
         starter: "ca_lockout.map",
         layouts: 0xd6_2d40,
+        films: false,
     },
 ];
 
@@ -160,7 +164,7 @@ fn sum(bytes: &[u8]) -> u64 {
     })
 }
 
-fn one_map(path: &Path, engine: &Engine) -> Result<OneMap> {
+fn one_map(path: &Path, engine: &Engine, films: bool) -> Result<OneMap> {
     let name = path
         .file_name()
         .ok_or("no file name")?
@@ -202,7 +206,7 @@ fn one_map(path: &Path, engine: &Engine) -> Result<OneMap> {
         }
         let draws = reader
             .as_ref()
-            .map(|r| rules::draws(r, engine))
+            .map(|r| rules::draws(r, engine, films))
             .transpose()
             .map_err(named)?
             .unwrap_or_default();
@@ -533,13 +537,13 @@ fn replace(out: &Path, fill: impl FnOnce(&mut dyn Write) -> Result<()>) -> Resul
 }
 
 /// Every map on its own, several at a time.
-fn read_maps(paths: &[PathBuf], engine: &Engine) -> Result<Vec<OneMap>> {
+fn read_maps(paths: &[PathBuf], engine: &Engine, films: bool) -> Result<Vec<OneMap>> {
     let next = AtomicUsize::new(0);
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     let work = || {
         let mut done = Vec::new();
         while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
-            done.push(one_map(path, engine));
+            done.push(one_map(path, engine, films));
         }
         done
     };
@@ -595,7 +599,7 @@ fn run(game: &Game, collection: &Path, compiled: &Path, out: &Path) -> Result<()
         game.folder
     );
 
-    let done = read_maps(&paths, &engine)?;
+    let done = read_maps(&paths, &engine, game.films)?;
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let texts_of_engine = compiled_texts(compiled, &engine)?;
     if !done.iter().any(|m| m.name == game.starter) {

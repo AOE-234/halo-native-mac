@@ -161,6 +161,12 @@ fn left_over(targets: Targets) -> &'static [Masks] {
     }
 }
 
+/// The menus' own surfaces also get what the scene left: before a menu is drawn, 3f6398 sets alpha choice 3, and then the
+/// mask of the first target to 15 (its mode 1), to 7 (mode 2) or not at all (mode 0). Seen in Halo 4 when a match ends in a
+/// film: the menu shapes come right after the scene, with its masks. Groundhog has the same code but no films, and none of
+/// its maps was seen to draw a menu so; its list stays without them.
+const MENU_AFTER_SCENE: &[Masks] = &[NO_ALPHA];
+
 /// Names of surfaces. The empty name is no surface.
 type Targets = &'static [&'static str];
 const NOTHING: Targets = &[];
@@ -264,6 +270,8 @@ type Fits = std::result::Result<(), &'static str>;
 struct Builder<'r, 'a> {
     reader: &'r Reader<'a>,
     engine: &'r Engine,
+    /// The game has films: menus are also drawn as in [`MENU_AFTER_SCENE`].
+    films: bool,
     list: List,
     /// `mat ` tags that something names.
     named: BTreeSet<TagId>,
@@ -395,11 +403,12 @@ pub fn texts(texts: &Texts<'_>, engine: &Engine) -> Result<List> {
     Ok(list)
 }
 
-/// Lists every draw of one map.
-pub fn draws(reader: &Reader<'_>, engine: &Engine) -> Result<List> {
+/// Lists every draw of one map. `films`: of a game that has them.
+pub fn draws(reader: &Reader<'_>, engine: &Engine, films: bool) -> Result<List> {
     let mut b = Builder {
         reader,
         engine,
+        films,
         list: List::default(),
         named: BTreeSet::new(),
         fits: HashMap::new(),
@@ -1101,28 +1110,7 @@ impl<'r, 'a> Builder<'r, 'a> {
                 continue;
             }
             called.insert((number, entry));
-            let own_masks = Pass {
-                rule: call.rule,
-                targets: call.targets,
-                depth: call.depth,
-                alphas: call.alphas,
-                masks: call.masks,
-            };
-            let left = left_over(call.targets);
-            let mut passes = vec![own_masks];
-            if !left.is_empty() {
-                passes.push(Pass {
-                    alphas: IN_SCENE,
-                    masks: left,
-                    ..own_masks
-                });
-            }
-            // The scene's and the hologram's depth stay bound for most of what is drawn over them.
-            if matches!(call.targets, LIT | HOLOGRAM) && call.depth.is_empty() {
-                passes.extend_from_within(..);
-                let half = passes.len() / 2;
-                passes[half..].iter_mut().for_each(|p| p.depth = DEPTH);
-            }
+            let passes = call.passes(self.films);
             let own = look.map(|l| [l.blend]);
             let modes = match (&own, call.blends) {
                 (Some(own), []) => &own[..],
@@ -1245,6 +1233,41 @@ struct Call {
     blends: &'static [u8],
     alphas: &'static [u8],
     masks: &'static [Masks],
+}
+
+impl Call {
+    /// The passes that these places draw in. `films`: of a game that has them.
+    fn passes(&self, films: bool) -> Vec<Pass> {
+        let own_masks = Pass {
+            rule: self.rule,
+            targets: self.targets,
+            depth: self.depth,
+            alphas: self.alphas,
+            masks: self.masks,
+        };
+        let left = left_over(self.targets);
+        let mut passes = vec![own_masks];
+        if !left.is_empty() {
+            passes.push(Pass {
+                alphas: IN_SCENE,
+                masks: left,
+                ..own_masks
+            });
+        }
+        if films && self.rule == Rule::Menu && self.targets != LIT {
+            passes.push(Pass {
+                masks: MENU_AFTER_SCENE,
+                ..own_masks
+            });
+        }
+        // The scene's and the hologram's depth stay bound for most of what is drawn over them.
+        if matches!(self.targets, LIT | HOLOGRAM) && self.depth.is_empty() {
+            passes.extend_from_within(..);
+            let half = passes.len() / 2;
+            passes[half..].iter_mut().for_each(|p| p.depth = DEPTH);
+        }
+        passes
+    }
 }
 
 const fn call(
@@ -1790,6 +1813,43 @@ mod tests {
                 call.shaders
             );
         }
+    }
+
+    /// A match that ends in a film draws the menus with the mask of the scene: 7 on the first target. Only Halo 4 has films.
+    #[test]
+    fn menus_after_a_film_keep_the_masks_of_the_scene() {
+        let after_scene = |call: &Call, films| {
+            call.passes(films)
+                .iter()
+                .any(|p| p.masks.iter().any(|m| m[0] == 7))
+        };
+        let mut surfaces = BTreeSet::new();
+        for call in CALLS.iter().filter(|c| c.rule == Rule::Menu) {
+            if call.targets == LIT {
+                // The lit scene has that mask in both games, and films add nothing to it.
+                assert!(after_scene(call, true) && after_scene(call, false));
+                assert_eq!(call.passes(true).len(), call.passes(false).len());
+                continue;
+            }
+            surfaces.extend(call.targets);
+            assert!(after_scene(call, true), "{:?}", call.shaders);
+            assert!(!after_scene(call, false), "{:?}", call.shaders);
+            // The same draw but for the mask: every blend, alpha choice and depth of the call.
+            let added = &call.passes(true)[call.passes(false).len()..];
+            assert_eq!(added.len(), 1);
+            assert_eq!(added[0].masks, MENU_AFTER_SCENE);
+            assert_eq!(
+                (added[0].targets, added[0].depth, added[0].alphas),
+                (call.targets, call.depth, call.alphas)
+            );
+        }
+        assert_eq!(surfaces, BTreeSet::from([&"cui_4k", &"dynamic_cui_0"]));
+        // Nothing but the menus changes with films.
+        for call in CALLS.iter().filter(|c| c.rule != Rule::Menu) {
+            assert_eq!(call.passes(true).len(), call.passes(false).len());
+        }
+        let films: Vec<_> = crate::GAMES.iter().map(|g| (g.folder, g.films)).collect();
+        assert_eq!(films, [("halo4", true), ("groundhog", false)]);
     }
 
     #[test]

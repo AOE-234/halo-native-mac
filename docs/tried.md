@@ -214,7 +214,7 @@ One line each, so nobody repeats it. Newest job last.
 - Restoring source files with their original timestamps after a diagnostic build left the compiled Direct3D library with counters in the shared release target. The player still printed C86 and D86. Rebuild every instrumented crate from clean source and verify the player and recorder contain no trace markers before accepting their runs.
 - The screen log's wake column records when the presenter acquired a drawable. Its turn column is always zero in this path. Neither can identify which game thread waited. Trace Map and Present on the producer and the corresponding copy and GPU wait separately.
 
-## The crowded second after the spawn in Lockdown and Haven (26 December 2026, report 87)
+## The crowded second after the spawn in Lockdown and Haven (26 December 2026, report 89)
 
 - **Looking for one wait, lock or function behind steps 605 to 663:** there is none. The one turn is full: about 7.4 ms of the drawing thread and 3 ms of everybody else for a picture of 8.33 ms. Draws go up by 60%, instructions by as much, instructions for one draw stay the same.
 - **The texture readbacks at the spawn:** 5 to 10 ms, once, inside one picture at step 604 or 605, also at 3840 x 2160. Nearly nothing in the 50 steps after it. Not worth a second path through the GPU.

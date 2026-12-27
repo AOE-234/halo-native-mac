@@ -31,6 +31,22 @@ fn halo_couch_and_the_game_are_never_used_as_the_private_folder() {
 }
 
 #[test]
+fn a_halo_couch_link_that_leads_nowhere_still_protects_the_saves() {
+    let s = Scratch::new("broken-link");
+    let game = s.0.join("game");
+    fs::create_dir_all(&game).unwrap();
+    fs::create_dir_all(s.0.join("halo/runtime")).unwrap();
+    let couch = s.0.join("halo/Halo Couch.app");
+    symlink(s.0.join("gone/Halo Couch.app"), &couch).unwrap();
+    assert!(couch.is_symlink() && !couch.exists());
+    for bad in ["halo", "halo/runtime", "halo/runtime/new"] {
+        assert!(Places::open(&s.0.join(bad), &game).is_err(), "{bad}");
+    }
+    assert!(!s.0.join("halo/runtime/new").exists());
+    assert!(Places::open(&s.0.join("ours"), &game).is_ok());
+}
+
+#[test]
 fn forge_maps_are_found_named_and_played() {
     let s = Scratch::new("forge");
     let places = s.places();

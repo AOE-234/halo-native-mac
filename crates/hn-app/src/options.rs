@@ -379,12 +379,14 @@ fn may_write(name: &str, place: &Path, game: &Path) -> Result<(), String> {
         desktop.join("Projects/Halo"),
         game.to_owned(),
     ];
+    // A Halo Couch link counts even when it leads nowhere: the user's saves stay there after the app itself has moved.
+    let couch = |f: &Path| f.join("Halo Couch.app").symlink_metadata().is_ok();
     let taken = theirs
         .iter()
         .filter(|f| f.is_absolute())
         .filter_map(|f| resolve(f).ok())
         .any(|f| small(&real).starts_with(small(&f)))
-        || real.ancestors().any(|f| f.join("Halo Couch.app").exists());
+        || real.ancestors().any(couch);
     match taken {
         true => Err(format!(
             "{name}: {} belongs to Halo Couch or to the games, which are only read",
@@ -442,6 +444,22 @@ mod tests {
         for place in ["copy/a", "link/a"] {
             assert!(words("--log", own.join(place)).is_err(), "{place}");
         }
+        std::fs::remove_dir_all(own).unwrap();
+    }
+
+    #[test]
+    fn a_halo_couch_link_that_leads_nowhere_still_protects_the_saves() {
+        let own = std::env::temp_dir().join(format!("hn-options-broken-{}", std::process::id()));
+        std::fs::create_dir_all(own.join("halo/runtime")).unwrap();
+        let couch = own.join("halo/Halo Couch.app");
+        std::os::unix::fs::symlink(own.join("gone/Halo Couch.app"), &couch).unwrap();
+        assert!(couch.is_symlink() && !couch.exists());
+        let game = Path::new("/g");
+        for place in ["halo/a", "halo/runtime", "halo/runtime/new"] {
+            let refused = may_write("--private", &own.join(place), game).is_err();
+            assert!(refused, "{place}");
+        }
+        assert!(may_write("--private", &own.join("ours"), game).is_ok());
         std::fs::remove_dir_all(own).unwrap();
     }
 

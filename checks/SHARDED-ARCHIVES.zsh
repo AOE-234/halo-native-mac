@@ -30,7 +30,7 @@ room() { (( $(df -g $B | awk 'NR==2 {print $4}') > 100 )) || fail "less than 100
 
 game=${1:-} part=${2:-all}
 [[ $game == (reach|gh|h4) ]] || fail "usage: checks/SHARDED-ARCHIVES.zsh reach|gh|h4"
-typeset -A wanted=(reach 50927 gh 46923 h4 82752)
+typeset -A wanted=(reach 50927 gh 46923 h4 87986)
 logs=$work/logs/$game new=$work/new-$game out=$B/$game-archive
 package=$game.package
 

@@ -11,7 +11,8 @@ use std::{
 pub const DRIVE: &str = r"C:\Couch\";
 /// The largest rule or layout file.
 const LARGEST_ASSET: u64 = 4 << 20;
-/// Whoever has one of these beside or above it is Halo Couch, or a copy of it.
+/// Whoever has one of these beside or above it is Halo Couch, or a copy of it. A link counts even when it leads nowhere:
+/// the user's saves stay there after the app itself has moved.
 const HALO_COUCH: &str = "Halo Couch.app";
 
 #[derive(Clone, Debug)]
@@ -51,7 +52,7 @@ impl Folders {
         }
         if let Some(theirs) = resolved
             .ancestors()
-            .find(|folder| folder.join(HALO_COUCH).exists())
+            .find(|folder| folder.join(HALO_COUCH).symlink_metadata().is_ok())
         {
             return refuse(format!(
                 "{} is inside Halo Couch's folder {}",
@@ -215,6 +216,21 @@ mod tests {
         assert!(Folders::open(&s.0.join("a/../halo/runtime"), &game).is_err());
         assert!(!s.0.join("halo/runtime/new").exists(), "nothing was made");
         assert!(!s.0.join("halo/runtime/new/deeper").exists());
+        s.open();
+    }
+
+    #[test]
+    fn a_halo_couch_link_that_leads_nowhere_still_protects_the_saves() {
+        let s = Scratch::new("broken-link");
+        let game = s.0.join("game");
+        fs::create_dir_all(s.0.join("halo/runtime")).unwrap();
+        let couch = s.0.join("halo/Halo Couch.app");
+        symlink(s.0.join("gone/Halo Couch.app"), &couch).unwrap();
+        assert!(couch.is_symlink() && !couch.exists());
+        for bad in ["halo", "halo/runtime", "halo/runtime/new"] {
+            assert!(Folders::open(&s.0.join(bad), &game).is_err(), "{bad}");
+        }
+        assert!(!s.0.join("halo/runtime/new").exists(), "nothing was made");
         s.open();
     }
 

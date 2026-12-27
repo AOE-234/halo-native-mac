@@ -151,7 +151,11 @@ impl Places {
         if resolved.starts_with(&game) || game.starts_with(&resolved) {
             return Err("The private folder and the game’s folder are inside each other.".into());
         }
-        if resolved.ancestors().any(|f| f.join(HALO_COUCH).exists()) {
+        // A link counts even when it leads nowhere: the user's saves stay there after the app itself has moved.
+        if resolved
+            .ancestors()
+            .any(|f| f.join(HALO_COUCH).symlink_metadata().is_ok())
+        {
             return Err(format!(
                 "{} is inside Halo Couch’s folder.",
                 resolved.display()
