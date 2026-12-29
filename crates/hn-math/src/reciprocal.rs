@@ -1,4 +1,6 @@
-//! `rcpps` and `rsqrtps`: Intel's quick estimates of 1/x and 1/sqrt(x), used in 22 places by Halo 3.
+//! `rcpps` and `rsqrtps`: Intel's quick estimates of 1/x and 1/sqrt(x). The converted games do not use this module:
+//! their code divides (`y0_rcpps` in `convert/include/y0rt.h`). Halo CE has 2,226 such instructions, Halo 3 22
+//! (`docs/measured-facts.md`). Only the check program calls what is here.
 //!
 //! Intel's manual fixes the special cases and allows an error of 1.5 * 2^-12 elsewhere, so the exact bits depend on the
 //! processor. Which ones count is decided by today's app, as recorded by the referee (docs/plan.md 1.7):

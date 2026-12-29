@@ -496,7 +496,7 @@ mod tests {
         // Another report, or one cut short, is not the gamepad's.
         assert!(feed(&mut p, ms(0), &[4, 1, 2, 3]).pad.is_none());
         assert!(feed(&mut p, ms(0), &[]).pad.is_none());
-        survives_anything(|| Box::new(pad()));
+        survives_anything(&[], pad());
     }
 
     #[test]

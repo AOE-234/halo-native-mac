@@ -1,0 +1,124 @@
+# At most so often, what the list leaves out, why it may. Read by checks/left-out.py.
+443	Albedo: the vertex shader reads something the input layout does not give (vertex type 33)	Direct3D makes no input layout for such a pair, so it cannot be drawn
+300	DepthOnly: the vertex shader reads something the input layout does not give (vertex type 28)	Direct3D makes no input layout for such a pair, so it cannot be drawn
+2703	DepthOnly: the vertex shader reads something the input layout does not give (vertex type 33)	Direct3D makes no input layout for such a pair, so it cannot be drawn
+100	DynamicLight: the vertex shader reads something the input layout does not give (vertex type 28)	Direct3D makes no input layout for such a pair, so it cannot be drawn
+901	DynamicLight: the vertex shader reads something the input layout does not give (vertex type 33)	Direct3D makes no input layout for such a pair, so it cannot be drawn
+2880	Forge: a vertex shader without a pixel shader (entry 0)	the material has no pixel shader for this step; not examined further
+1340	Forge: the vertex shader reads something the input layout does not give (vertex type 28)	Direct3D makes no input layout for such a pair, so it cannot be drawn
+1340	Forge: the vertex shader reads something the input layout does not give (vertex type 33)	Direct3D makes no input layout for such a pair, so it cannot be drawn
+280	PostProcess: a vertex shader without a pixel shader (entry 1)	the material has no pixel shader for this step; not examined further
+5640	PostProcess: the vertex shader reads something the input layout does not give (vertex type 13)	Direct3D makes no input layout for such a pair, so it cannot be drawn
+20	SceneHelper: a vertex shader without a pixel shader (entry 13)	the material has no pixel shader for this step; not examined further
+20	SceneHelper: the vertex shader reads something the input layout does not give (vertex type 28)	Direct3D makes no input layout for such a pair, so it cannot be drawn
+20	SceneHelper: the vertex shader reads something the input layout does not give (vertex type 33)	Direct3D makes no input layout for such a pair, so it cannot be drawn
+680	ShieldImpact: the vertex shader reads something the input layout does not give (vertex type 28)	Direct3D makes no input layout for such a pair, so it cannot be drawn
+680	ShieldImpact: the vertex shader reads something the input layout does not give (vertex type 33)	Direct3D makes no input layout for such a pair, so it cannot be drawn
+732	SpecialView: the pixel shader reads data from the register of the vertex shader's position (vertex type 0)	their registers do not match, and no pipeline can be made of them; whether the engine asks is not examined
+6400	SpecialView: the pixel shader reads data from the register of the vertex shader's position (vertex type 1)	their registers do not match, and no pipeline can be made of them; whether the engine asks is not examined
+2658	SpecialView: the pixel shader reads data from the register of the vertex shader's position (vertex type 11)	their registers do not match, and no pipeline can be made of them; whether the engine asks is not examined
+1152	SpecialView: the pixel shader reads data from the register of the vertex shader's position (vertex type 2)	their registers do not match, and no pipeline can be made of them; whether the engine asks is not examined
+600	SpecialView: the pixel shader reads data from the register of the vertex shader's position (vertex type 21)	their registers do not match, and no pipeline can be made of them; whether the engine asks is not examined
+600	SpecialView: the pixel shader reads data from the register of the vertex shader's position (vertex type 29)	their registers do not match, and no pipeline can be made of them; whether the engine asks is not examined
+1152	SpecialView: the pixel shader reads data from the register of the vertex shader's position (vertex type 36)	their registers do not match, and no pipeline can be made of them; whether the engine asks is not examined
+600	SpecialView: the pixel shader reads data from the register of the vertex shader's position (vertex type 42)	their registers do not match, and no pipeline can be made of them; whether the engine asks is not examined
+2679	SpecialView: the pixel shader reads data from the register of the vertex shader's position (vertex type 47)	their registers do not match, and no pipeline can be made of them; whether the engine asks is not examined
+1279	SpecialView: the pixel shader reads data from the register of the vertex shader's position (vertex type 48)	their registers do not match, and no pipeline can be made of them; whether the engine asks is not examined
+600	SpecialView: the pixel shader reads data from the register of the vertex shader's position (vertex type 51)	their registers do not match, and no pipeline can be made of them; whether the engine asks is not examined
+5700	SpecialView: the vertex shader reads something the input layout does not give (vertex type 28)	Direct3D makes no input layout for such a pair, so it cannot be drawn
+50649	SpecialView: the vertex shader reads something the input layout does not give (vertex type 33)	Direct3D makes no input layout for such a pair, so it cannot be drawn
+9746	StaticLighting: the vertex shader reads something the input layout does not give (vertex type 33)	Direct3D makes no input layout for such a pair, so it cannot be drawn
+2200	Transparent: the vertex shader reads something the input layout does not give (vertex type 28)	Direct3D makes no input layout for such a pair, so it cannot be drawn
+10076	Transparent: the vertex shader reads something the input layout does not give (vertex type 33)	Direct3D makes no input layout for such a pair, so it cannot be drawn
+150	Unlit: the vertex shader reads something the input layout does not give (vertex type 28)	Direct3D makes no input layout for such a pair, so it cannot be drawn
+60	Unlit: the vertex shader reads something the input layout does not give (vertex type 33)	Direct3D makes no input layout for such a pair, so it cannot be drawn
+21	a shape without a pixel shader, on the colour formats [24, 24] with depth 20	only the shadow draws listed since 28 December use this place, as beside the scene's second surface; no colour is bound for these shapes by the engine's code; not checked against a recording
+21	a shape without a pixel shader, on the colour formats [24] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+23	a shape without a pixel shader, on the colour formats [26, 24] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+21	a shape without a pixel shader, on the colour formats [26] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+23	a shape without a pixel shader, on the colour formats [28] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+7	a shape without a pixel shader, on the colour formats [29, 24] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+23	a shape without a pixel shader, on the colour formats [29] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+23	a shape without a pixel shader, on the colour formats [34] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+23	a shape without a pixel shader, on the colour formats [93] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+2	a shape without a pixel shader, on the colour formats [] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+30	no rule draws vertex type 4 of a `mat ` that no tag names: shaders\material_shaders\decals\forge_tint	no tag of the map leads to this material
+30	no rule draws vertex type 5 of a `mat ` that no tag names: shaders\material_shaders\decals\forge_tint	no tag of the map leads to this material
+30	no rule draws vertex type 6 of a `mat ` that no tag names: shaders\material_shaders\decals\forge_tint	no tag of the map leads to this material
+10	rasg 120 is a `vtsh` of the old kind, which nothing calls: rasterizer\shaders\render_rain_particles	nothing in the engine calls this number
+10	rasg 122 is a `vtsh` of the old kind, which nothing calls: rasterizer\shaders\update_rain_particles	nothing in the engine calls this number
+10	rasg 123 is a `vtsh` of the old kind, which nothing calls: rasterizer\shaders\initialize_rain_particles	nothing in the engine calls this number
+10	rasg 124 is a `vtsh` of the old kind, which nothing calls: rasterizer\shaders\initialize_splash_particles	nothing in the engine calls this number
+10	rasg 125 is a `vtsh` of the old kind, which nothing calls: rasterizer\shaders\update_splash_particles	nothing in the engine calls this number
+10	rasg 126 is a `vtsh` of the old kind, which nothing calls: rasterizer\shaders\render_splash_particles	nothing in the engine calls this number
+10	rasg 127 is a `vtsh` of the old kind, which nothing calls: rasterizer\shaders\rain_sheet	nothing in the engine calls this number
+10	rasg 151 is a `vtsh` of the old kind, which nothing calls: rasterizer\shaders\rain_light_volume	nothing in the engine calls this number
+10	rasg 153 is a `vtsh` of the old kind, which nothing calls: rasterizer\shaders\render_splash_ripples	nothing in the engine calls this number
+10	rasg 27 is a `vtsh` of the old kind, which nothing calls: rasterizer\shaders\particle_spawn	nothing in the engine calls this number
+10	rasg 57 is a `vtsh` of the old kind, which nothing calls: rasterizer\shaders\light_volume_update	nothing in the engine calls this number
+10	rasg 69 is a `vtsh` of the old kind, which nothing calls: rasterizer\shaders\beam_update	nothing in the engine calls this number
+3364	unused: Pixel shader outside the shader banks	not examined; as it was on 27 December 2026
+1402	unused: Vertex shader outside the shader banks	not examined; as it was on 27 December 2026
+35	unused: materials, pixel shader, entry 1	not examined; as it was on 27 December 2026
+1	unused: materials, pixel shader, entry 27	not examined; as it was on 27 December 2026
+4	unused: materials, vertex shader, entry 0	not examined; as it was on 27 December 2026
+54	unused: materials, vertex shader, entry 1	not examined; as it was on 27 December 2026
+65	unused: materials, vertex shader, entry 10	not examined; as it was on 27 December 2026
+70	unused: materials, vertex shader, entry 11	not examined; as it was on 27 December 2026
+33	unused: materials, vertex shader, entry 13	not examined; as it was on 27 December 2026
+36	unused: materials, vertex shader, entry 15	not examined; as it was on 27 December 2026
+65	unused: materials, vertex shader, entry 2	not examined; as it was on 27 December 2026
+54	unused: materials, vertex shader, entry 21	not examined; as it was on 27 December 2026
+59	unused: materials, vertex shader, entry 22	not examined; as it was on 27 December 2026
+54	unused: materials, vertex shader, entry 23	not examined; as it was on 27 December 2026
+54	unused: materials, vertex shader, entry 24	not examined; as it was on 27 December 2026
+54	unused: materials, vertex shader, entry 25	not examined; as it was on 27 December 2026
+48	unused: materials, vertex shader, entry 27	not examined; as it was on 27 December 2026
+65	unused: materials, vertex shader, entry 3	not examined; as it was on 27 December 2026
+65	unused: materials, vertex shader, entry 31	not examined; as it was on 27 December 2026
+70	unused: materials, vertex shader, entry 32	not examined; as it was on 27 December 2026
+64	unused: materials, vertex shader, entry 33	not examined; as it was on 27 December 2026
+65	unused: materials, vertex shader, entry 34	not examined; as it was on 27 December 2026
+65	unused: materials, vertex shader, entry 35	not examined; as it was on 27 December 2026
+65	unused: materials, vertex shader, entry 36	not examined; as it was on 27 December 2026
+70	unused: materials, vertex shader, entry 37	not examined; as it was on 27 December 2026
+65	unused: materials, vertex shader, entry 4	not examined; as it was on 27 December 2026
+65	unused: materials, vertex shader, entry 5	not examined; as it was on 27 December 2026
+65	unused: materials, vertex shader, entry 6	not examined; as it was on 27 December 2026
+70	unused: materials, vertex shader, entry 7	not examined; as it was on 27 December 2026
+64	unused: materials, vertex shader, entry 8	not examined; as it was on 27 December 2026
+65	unused: materials, vertex shader, entry 9	not examined; as it was on 27 December 2026
+1	unused: rasg 0, pixel shader, entry 0	not examined; as it was on 27 December 2026
+1	unused: rasg 0, vertex shader, entry 0	not examined; as it was on 27 December 2026
+1	unused: rasg 129, pixel shader, entry 0	not examined; as it was on 27 December 2026
+1	unused: rasg 129, vertex shader, entry 0	not examined; as it was on 27 December 2026
+1	unused: rasg 156, pixel shader, entry 0	not examined; as it was on 27 December 2026
+1	unused: rasg 156, vertex shader, entry 0	not examined; as it was on 27 December 2026
+1	unused: rasg 158, pixel shader, entry 0	not examined; as it was on 27 December 2026
+1	unused: rasg 17, pixel shader, entry 0	not examined; as it was on 27 December 2026
+1	unused: rasg 188, vertex shader, entry 2	not examined; as it was on 27 December 2026
+1	unused: rasg 188, vertex shader, entry 37	not examined; as it was on 27 December 2026
+1	unused: rasg 188, vertex shader, entry 7	not examined; as it was on 27 December 2026
+1	unused: rasg 189, vertex shader, entry 2	not examined; as it was on 27 December 2026
+1	unused: rasg 190, vertex shader, entry 0	not examined; as it was on 27 December 2026
+1	unused: rasg 191, vertex shader, entry 2	not examined; as it was on 27 December 2026
+1	unused: rasg 240, pixel shader, entry 0	not examined; as it was on 27 December 2026
+1	unused: rasg 240, vertex shader, entry 0	not examined; as it was on 27 December 2026
+1	unused: rasg 25, pixel shader, entry 28	not examined; as it was on 27 December 2026
+1	unused: rasg 25, pixel shader, entry 29	not examined; as it was on 27 December 2026
+6	unused: rasg 25, vertex shader, entry 28	not examined; as it was on 27 December 2026
+6	unused: rasg 25, vertex shader, entry 29	not examined; as it was on 27 December 2026
+1	unused: rasg 61, vertex shader, entry 0	not examined; as it was on 27 December 2026
+1	unused: rasg 61, vertex shader, entry 1	not examined; as it was on 27 December 2026
+1	unused: rasg 67, pixel shader, entry 2	not examined; as it was on 27 December 2026
+1	unused: rasg 67, pixel shader, entry 37	not examined; as it was on 27 December 2026
+1	unused: rasg 67, pixel shader, entry 7	not examined; as it was on 27 December 2026
+1	unused: rasg 67, pixel shader, entry 9	not examined; as it was on 27 December 2026
+4	unused: rasg 67, vertex shader, entry 2	not examined; as it was on 27 December 2026
+4	unused: rasg 67, vertex shader, entry 37	not examined; as it was on 27 December 2026
+4	unused: rasg 67, vertex shader, entry 7	not examined; as it was on 27 December 2026
+4	unused: rasg 67, vertex shader, entry 9	not examined; as it was on 27 December 2026
+1	unused: rasg 8, pixel shader, entry 0	not examined; as it was on 27 December 2026
+1	unused: rasg 8, pixel shader, entry 16	not examined; as it was on 27 December 2026
+3	unused: rasg 8, vertex shader, entry 0	not examined; as it was on 27 December 2026
+3	unused: rasg 8, vertex shader, entry 16	not examined; as it was on 27 December 2026

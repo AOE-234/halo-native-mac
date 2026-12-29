@@ -7,7 +7,10 @@ mod airconv;
 mod anniversary;
 mod cache;
 mod draw;
+mod first;
 mod fixed;
+#[path = "../../hn-pipelines/src/left_out.rs"]
+mod left_out;
 mod lit;
 mod live;
 mod shards;

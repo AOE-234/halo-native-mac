@@ -21,6 +21,11 @@ objc2-core-graphics = "0.3.2"
 objc2-core-text = "0.3.2"
 objc2-foundation = "0.3.2"
 
+# For the test of saved Forge maps only: the names that the host gives them.
+[dev-dependencies]
+hn-mcc = { path = "../hn-mcc" }
+hn-h3 = { path = "../hn-h3" }
+
 # Draws into bitmaps on the main thread, which the usual test runner does not give.
 [[test]]
 name = "paint"

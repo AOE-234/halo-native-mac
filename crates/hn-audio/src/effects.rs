@@ -336,9 +336,33 @@ impl GameEffect {
             if answer.valid == 0 {
                 sound.fill(0.0);
             }
+            mend(sound);
             (answer.valid == 0, took)
         }
     }
+}
+
+/// A sample that is no number would stay in the reverb, and silence all that goes through it, for the rest of the match.
+/// Only an effect of the game can bring one, through a fault in its conversion: so it is counted for the log.
+fn mend(sound: &mut [f32]) {
+    // 0 for every number there is, and no number as soon as one sample is none.
+    if sound.iter().map(|s| s * 0.0).sum::<f32>() == 0.0 {
+        return;
+    }
+    crate::report::NOT_NUMBERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    for sample in sound.iter_mut().filter(|s| !s.is_finite()) {
+        *sample = 0.0;
+    }
+}
+#[test]
+fn a_sample_that_is_no_number_does_not_leave_an_effect() {
+    let count = || crate::report::NOT_NUMBERS.load(std::sync::atomic::Ordering::Relaxed);
+    let mut sound = [0.5, -2.0, 1e38, 0.0];
+    mend(&mut sound);
+    assert_eq!((sound, count()), ([0.5, -2.0, 1e38, 0.0], 0));
+    let mut sound = [0.5, f32::NAN, f32::INFINITY, -0.25, f32::NEG_INFINITY];
+    mend(&mut sound);
+    assert_eq!((sound, count()), ([0.5, 0.0, 0.0, -0.25, 0.0], 1));
 }
 
 /// `GetEffectParameters` for an effect of the game.

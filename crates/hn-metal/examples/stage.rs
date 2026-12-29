@@ -45,8 +45,8 @@ fn load(package: Package, dir: &str, app: &str) -> Res<()> {
     let archive = confirmed.open(&device()?, package)?;
     let missing: usize = archive.missing().map(|(e, _)| e.names.len()).sum();
     let (total, longest) = (
-        archive.total.as_secs_f64() * 1e3,
-        archive.longest.as_secs_f64() * 1e3,
+        archive.times().0.as_secs_f64() * 1e3,
+        archive.times().1.as_secs_f64() * 1e3,
     );
     println!(
         "loaded {} of {names} pipelines, {total:.1} ms in all, longest {longest:.2} ms",

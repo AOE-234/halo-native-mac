@@ -1,4 +1,4 @@
-//! What the user sees before the menu while pictures are being made ready: the first start, after a macOS update, and the
+//! What the player sees before the menu while pictures are being made ready: the first start, after a macOS update, and the
 //! short warm-up of every start. Rule 4 of `AGENTS.md`: nothing is built once the menu is open, so [`Front`] gives out
 //! no menu before [`Stage::Ready`].
 //!
@@ -7,6 +7,13 @@
 use crate::{MatchPlan, Room};
 use hn_abi::{EXIT_MISSING_PIPELINE, EXIT_UNKNOWN};
 use serde::{Deserialize, Serialize};
+
+/// The helper says this when macOS does not let Halo read the folder with the games. macOS gives an app that right only
+/// after it was closed, so another try would not help.
+pub const NOT_ALLOWED: &str = "Your Mac isn’t letting Halo read your games. Allow it in System Settings > Privacy & Security > Files & Folders, then close Halo and open it again.";
+/// Reading the games' own files takes about a second. After this long without a word macOS may be asking about their
+/// folder: until somebody answers, the read stands still.
+const MAY_ASK: f64 = 5.;
 
 /// Why everything is built again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,11 +48,15 @@ impl Why {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Report {
+    /// The games' own files were read: macOS asks nothing about their folder any more.
+    Read,
     /// Everything has to be built, this many pieces.
     Rebuild {
         why: Why,
         total: usize,
     },
+    /// These games' files are missing or changed. The others get ready without them.
+    Without(Vec<String>),
     /// This many are done.
     Built(usize),
     /// The built files were checked. The warm-up starts.
@@ -82,6 +93,8 @@ pub struct Prepare {
     /// Why it was built in this start, also after it is done.
     built: Option<Why>,
     since: f64,
+    /// Whether the helper has said anything yet.
+    heard: bool,
 }
 impl Prepare {
     /// `now` in seconds, from any clock that only goes forward.
@@ -90,6 +103,7 @@ impl Prepare {
             stage: Stage::Checking,
             built: None,
             since: now,
+            heard: false,
         }
     }
     pub fn stage(&self) -> &Stage {
@@ -124,11 +138,13 @@ impl Prepare {
             (Stage::Building { done, total, .. }, Report::WarmUp) if done == total => {
                 Stage::WarmingUp
             }
+            (Stage::Checking, Report::Read | Report::Without(_)) => Stage::Checking,
             (Stage::Checking, Report::WarmUp) => Stage::WarmingUp,
             (Stage::WarmingUp, Report::Ready) => Stage::Ready,
             (stage, report) => return Err(format!("{report:?} does not follow {stage:?}")),
         };
         self.stage = next;
+        self.heard = true;
         Ok(())
     }
     /// After a failure, when the player presses the button.
@@ -138,6 +154,10 @@ impl Prepare {
             *self = Self::new(now);
         }
         failed
+    }
+
+    pub fn is_refused(&self) -> bool {
+        matches!(&self.stage, Stage::Failed(what) if what == NOT_ALLOWED)
     }
 
     /// 0 to 1, for the bar. `None` while nobody can tell.
@@ -167,8 +187,12 @@ impl Prepare {
             Stage::Failed(_) => "Halo couldn’t get ready",
         }
     }
-    pub fn detail(&self) -> String {
+    pub fn detail(&self, now: f64) -> String {
         match &self.stage {
+            Stage::Checking if !self.heard && now - self.since >= MAY_ASK => {
+                "Checking the graphics for this Mac. Your Mac may be asking a question. Answer it with the mouse or keyboard."
+                    .into()
+            }
             Stage::Checking => "Checking the graphics for this Mac.".into(),
             Stage::Building { why, .. } => match why {
                 Why::FirstStart => "Preparing the graphics for this Mac. This happens only once.",
@@ -182,13 +206,14 @@ impl Prepare {
             .into(),
             Stage::WarmingUp => "Warming up the graphics.".into(),
             Stage::Ready => String::new(),
+            Stage::Failed(what) if what == NOT_ALLOWED => what.clone(),
             Stage::Failed(what) => format!("Your saves are safe. Try again. ({what})"),
         }
     }
     /// Something to read while it takes long. Another one every few seconds.
     pub fn tip(&self, now: f64) -> &'static str {
         const TIPS: [&str; 6] = [
-            "If macOS asks to use files or Bluetooth, click Allow with the mouse. It asks only once.",
+            "If your Mac asks about files or Bluetooth, click Allow with the mouse. It may ask again after a new version.",
             "Everybody needs a controller. A cable always works.",
             "Press Start during a match for volume, your controls and the way back.",
             "Hold the left trigger to look through the scope.",
@@ -241,7 +266,10 @@ impl Front {
     }
 }
 
-/// What to report when a match ended with this exit code. `None`: it ended as it should.
+/// What to tell the player after a match that left out what was not prepared ahead.
+pub const LEFT_OUT: &str = "Part of the picture was missing in that match. Noted for a fix.";
+
+/// What to tell the player when a match ended with this exit code. `None`: it ended as it should.
 pub fn stop_words(code: i32) -> Option<&'static str> {
     Some(match code {
         0 => return None,

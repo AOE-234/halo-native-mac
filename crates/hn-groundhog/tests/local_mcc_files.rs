@@ -1,27 +1,22 @@
-//! The user's own game files, read only.
+//! The player's own files, read only.
 use hn_abi::Win32Host;
 use hn_groundhog::{files, maps};
-use std::path::PathBuf;
+use std::path::Path;
 
-fn halo_dir() -> PathBuf {
-    std::env::var_os("HALO_MCC_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Desktop/Projects/Halo"))
-}
-
-fn collection_path() -> PathBuf {
-    halo_dir().join("Library/Halo The Master Chief Collection")
-}
-
-fn content_path() -> PathBuf {
-    halo_dir().join("work/build/Content.json")
-}
+const COLLECTION: &str = concat!(
+    env!("HOME"),
+    "/Desktop/Projects/Halo/Library/Halo The Master Chief Collection"
+);
+const CONTENT: &str = concat!(
+    env!("HOME"),
+    "/Desktop/Projects/Halo/work/build/Content.json"
+);
 
 #[test]
 fn every_import_is_answered() {
     hn_groundhog::install();
     hn_win32::provide(hn_math::windows::CRT_MATH);
-    let file = std::fs::read(collection_path().join(files::ENGINE.path)).unwrap();
+    let file = std::fs::read(Path::new(COLLECTION).join(files::ENGINE.path)).unwrap();
     let headers = hn_image::pe::Headers::read(hn_image::pe::Bytes(&file)).unwrap();
     let mut image = vec![0; headers.size as usize];
     headers
@@ -41,8 +36,8 @@ fn every_import_is_answered() {
 
 #[test]
 fn the_files_the_maps_and_the_menu() {
-    let collection = collection_path();
-    assert_eq!(files::verify_all(&collection).unwrap().len(), 2);
+    let collection = Path::new(COLLECTION);
+    assert_eq!(files::verify_all(collection).unwrap().len(), 2);
     for map in &maps::MAPS {
         assert!(
             collection.join("groundhog/maps").join(map.file).is_file(),
@@ -50,7 +45,7 @@ fn the_files_the_maps_and_the_menu() {
             map.file
         );
     }
-    let menu = hn_groundhog::menu(&content_path()).unwrap();
+    let menu = hn_groundhog::menu(Path::new(CONTENT)).unwrap();
     let mut choices = 0;
     for mode in &menu.modes {
         for rule in &mode.rules {

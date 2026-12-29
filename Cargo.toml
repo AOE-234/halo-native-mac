@@ -1,12 +1,11 @@
 # Halo Native. One workspace for everything we write that ships or builds what ships.
 # The layout, the owners and the pieces are in docs/plan.md, section 2.
-# Only the integrator edits this file, Cargo.lock, NOTICES.md and crates/hn-abi.
 
 [workspace]
 resolver = "3"
 members = [
     "crates/hn-abi",           # shared types, host functions, hooks, exit codes, traits   P1.0
-    "crates/hn-hooks-default", # the hook library the shipping app gets: it changes nothing       P1.0
+    "crates/hn-hooks-default", # the hook library the player's app gets: it changes nothing       P1.0
     "crates/hn-app",           # the program                                               P1.0
 
     # Milestone 1.
@@ -20,7 +19,7 @@ members = [
     "offline/hn-build",        # shader and archive builder, never in the app              P1.6
     "offline/hn-pipelines",    # pipeline list from the map files, never in the app        P1.7
 
-    # Milestone 2. The integrator adds each line when the piece is merged.
+    # Milestone 2. Each line is added when the piece is merged.
     "crates/hn-d3d11",         # Direct3D 11 and DXGI objects                              P2.1
     "crates/hn-mcc",           # MCC interface shared by all seven engines                 P2.3
     "crates/hn-h3",            # Halo 3 only                                               P2.3

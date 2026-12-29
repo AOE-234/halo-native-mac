@@ -89,8 +89,15 @@ impl Log {
             let _ = writeln!(
                 s,
                 "{i},{:.9},{:.9},{:.9},{:.4},{:.9},{:.9},{:.9},{:.9},{}",
-                f.wake.get(), f.target.get(), f.target_present.get(), f.wait_ms.get(), f.committed.get(),
-                f.gpu_start.get(), f.gpu_end.get(), f.presented.get(), f.drawable.load(Relaxed)
+                f.wake.get(),
+                f.target.get(),
+                f.target_present.get(),
+                f.wait_ms.get(),
+                f.committed.get(),
+                f.gpu_start.get(),
+                f.gpu_end.get(),
+                f.presented.get(),
+                f.drawable.load(Relaxed)
             );
         }
         s
@@ -122,18 +129,32 @@ impl Renderer {
         let device = MTLCreateSystemDefaultDevice().ok_or("no Metal device")?;
         let queue = device.newCommandQueue().ok_or("no command queue")?;
         let library = device
-            .newLibraryWithSource_options_error(&NSString::from_str(include_str!("shader.metal")), None)
+            .newLibraryWithSource_options_error(
+                &NSString::from_str(include_str!("shader.metal")),
+                None,
+            )
             .map_err(|e| format!("shader: {e}"))?;
         let d = MTLRenderPipelineDescriptor::new();
         d.setVertexFunction(library.newFunctionWithName(ns_string!("vs")).as_deref());
         d.setFragmentFunction(library.newFunctionWithName(ns_string!("fs")).as_deref());
         // SAFETY: index 0 always exists.
         unsafe { d.colorAttachments().objectAtIndexedSubscript(0) }.setPixelFormat(FORMAT);
-        let pipeline = device.newRenderPipelineStateWithDescriptor_error(&d).map_err(|e| format!("pipeline: {e}"))?;
-        Ok(Self { device, queue, pipeline, log })
+        let pipeline = device
+            .newRenderPipelineStateWithDescriptor_error(&d)
+            .map_err(|e| format!("pipeline: {e}"))?;
+        Ok(Self {
+            device,
+            queue,
+            pipeline,
+            log,
+        })
     }
 
-    fn encode(&self, target: &Tex, frame: u32) -> Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
+    fn encode(
+        &self,
+        target: &Tex,
+        frame: u32,
+    ) -> Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
         let cb = self.queue.commandBuffer()?;
         let pass = MTLRenderPassDescriptor::renderPassDescriptor();
         // SAFETY: index 0 always exists.
@@ -153,9 +174,18 @@ impl Renderer {
     }
 
     /// Draws the next frame into `drawable` and hands it over. False when the log is full.
-    pub fn frame(&self, drawable: &Drawable, how: Present, wake: f64, targets: Option<(f64, f64)>, wait_ms: f64) -> bool {
+    pub fn frame(
+        &self,
+        drawable: &Drawable,
+        how: Present,
+        wake: f64,
+        targets: Option<(f64, f64)>,
+        wait_ms: f64,
+    ) -> bool {
         let n = self.log.next.load(Relaxed) as usize;
-        let Some(slot) = self.log.slots.get(n) else { return false };
+        let Some(slot) = self.log.slots.get(n) else {
+            return false;
+        };
         let tex = drawable.texture();
         if (tex.width(), tex.height()) != (WIDTH, HEIGHT) {
             self.log.wrong_size.fetch_add(1, Relaxed);
@@ -174,7 +204,9 @@ impl Renderer {
         let log = self.log.clone();
         let shown = RcBlock::new(move |d: NonNull<ProtocolObject<dyn MTLDrawable>>| {
             // SAFETY: Metal passes a live drawable.
-            log.slots[n].presented.set(unsafe { d.as_ref() }.presentedTime());
+            log.slots[n]
+                .presented
+                .set(unsafe { d.as_ref() }.presentedTime());
         });
         let log = self.log.clone();
         let done = RcBlock::new(move |cb: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
@@ -210,10 +242,17 @@ impl Renderer {
     /// Draws `count` frames into an ordinary texture and reads each one's number back out of the picture.
     pub fn offscreen(&self, count: u32) -> Result<(), String> {
         // SAFETY: a plain 2D size.
-        let d = unsafe { MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(FORMAT, WIDTH, HEIGHT, false) };
+        let d = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                FORMAT, WIDTH, HEIGHT, false,
+            )
+        };
         d.setUsage(MTLTextureUsage::RenderTarget);
         d.setStorageMode(MTLStorageMode::Shared);
-        let tex = self.device.newTextureWithDescriptor(&d).ok_or("no texture")?;
+        let tex = self
+            .device
+            .newTextureWithDescriptor(&d)
+            .ok_or("no texture")?;
         let mut pixels = vec![0u8; WIDTH * HEIGHT * 4];
         let mut before = Vec::new();
         for i in 0..count {
@@ -227,13 +266,24 @@ impl Renderer {
             }
             let region = MTLRegion {
                 origin: MTLOrigin { x: 0, y: 0, z: 0 },
-                size: MTLSize { width: WIDTH, height: HEIGHT, depth: 1 },
+                size: MTLSize {
+                    width: WIDTH,
+                    height: HEIGHT,
+                    depth: 1,
+                },
             };
             // SAFETY: the buffer holds the whole picture.
             unsafe {
-                tex.getBytes_bytesPerRow_fromRegion_mipmapLevel(NonNull::new(pixels.as_mut_ptr()).unwrap().cast(), WIDTH * 4, region, 0);
+                tex.getBytes_bytesPerRow_fromRegion_mipmapLevel(
+                    NonNull::new(pixels.as_mut_ptr()).unwrap().cast(),
+                    WIDTH * 4,
+                    region,
+                    0,
+                );
             }
-            let read = (0..32).fold(0u32, |v, bit| v | (u32::from(pixels[(32 * WIDTH + bit * 64 + 32) * 4] > 127) << bit));
+            let read = (0..32).fold(0u32, |v, bit| {
+                v | (u32::from(pixels[(32 * WIDTH + bit * 64 + 32) * 4] > 127) << bit)
+            });
             if read != number {
                 return Err(format!("frame {number:#x} reads back as {read:#x}"));
             }
@@ -248,23 +298,51 @@ impl Renderer {
     /// One picture as a PPM file, to look at.
     pub fn picture(&self, number: u32, path: &str) -> Result<(), String> {
         // SAFETY: a plain 2D size.
-        let d = unsafe { MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(FORMAT, WIDTH, HEIGHT, false) };
+        let d = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                FORMAT, WIDTH, HEIGHT, false,
+            )
+        };
         d.setUsage(MTLTextureUsage::RenderTarget);
         d.setStorageMode(MTLStorageMode::Shared);
-        let tex = self.device.newTextureWithDescriptor(&d).ok_or("no texture")?;
+        let tex = self
+            .device
+            .newTextureWithDescriptor(&d)
+            .ok_or("no texture")?;
         let cb = self.encode(&tex, number).ok_or("no command buffer")?;
         cb.commit();
         cb.waitUntilCompleted();
         let mut px = vec![0u8; WIDTH * HEIGHT * 4];
-        let region = MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: MTLSize { width: WIDTH, height: HEIGHT, depth: 1 } };
+        let region = MTLRegion {
+            origin: MTLOrigin { x: 0, y: 0, z: 0 },
+            size: MTLSize {
+                width: WIDTH,
+                height: HEIGHT,
+                depth: 1,
+            },
+        };
         // SAFETY: the buffer holds the whole picture.
-        unsafe { tex.getBytes_bytesPerRow_fromRegion_mipmapLevel(NonNull::new(px.as_mut_ptr()).unwrap().cast(), WIDTH * 4, region, 0) };
+        unsafe {
+            tex.getBytes_bytesPerRow_fromRegion_mipmapLevel(
+                NonNull::new(px.as_mut_ptr()).unwrap().cast(),
+                WIDTH * 4,
+                region,
+                0,
+            )
+        };
         let mut out = format!("P6\n{WIDTH} {HEIGHT}\n255\n").into_bytes();
-        out.extend(px.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0]]));
+        out.extend(
+            px.as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|p| [p[2], p[1], p[0]]),
+        );
         std::fs::write(path, out).map_err(|e| e.to_string())
     }
 }
 
 pub fn system() -> String {
-    NSProcessInfo::processInfo().operatingSystemVersionString().to_string()
+    NSProcessInfo::processInfo()
+        .operatingSystemVersionString()
+        .to_string()
 }

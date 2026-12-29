@@ -42,13 +42,14 @@ fn shaders(pack: &[u8]) -> Result<Shaders, String> {
     Ok(found)
 }
 
-fn record(request: &Request, source: &[u8], macros: &[String]) -> Vec<u8> {
-    write(request, source, macros).unwrap_or_else(|e| {
+fn record(request: &Request, source: &[u8], macros: &[String]) -> Option<Vec<u8>> {
+    let found = write(request, source, macros).unwrap_or_else(|e| {
         loud_stop(&format!(
             "cannot record shader {} {} {macros:?}: {e}",
             request.entry, request.profile
         ))
-    })
+    });
+    Some(found)
 }
 
 fn write(
@@ -58,18 +59,12 @@ fn write(
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     static ALL: OnceLock<(serde_json::Value, Shaders)> = OnceLock::new();
     let (build, game, shipped) = BUILD.get().ok_or("no build folder")?;
-    let key = request.key().to_string();
-    let dir = build.join("boot-h1-h2/texts").join(game).join(&key);
-    if !dir.join("ask.json").try_exists()? {
-        std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join("source.hlsl"), source)?;
-        let ask = serde_json::json!({"entry":request.entry,"profile":request.profile,
-            "flags1":request.flags1,"flags2":request.flags2,"include":request.has_include,"macros":macros});
-        std::fs::write(dir.join("ask.json"), serde_json::to_vec(&ask)?)?;
-    }
+    let texts = build.join("boot-h1-h2/texts").join(game);
+    super::shader_compiler::write_down(&texts, request, source, macros)?;
     COUNT.fetch_add(1, Relaxed);
     eprintln!(
-        "offline text {key} {} {} {}",
+        "offline text {} {} {} {}",
+        request.key(),
         request.entry,
         request.profile,
         macros.join(" ")

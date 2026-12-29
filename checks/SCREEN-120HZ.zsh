@@ -10,7 +10,7 @@
 #
 # Runs on the 3840 x 2160, 120 Hz screen if it is there, or else on all of the biggest 120 Hz screen (a MacBook's own:
 # 3456 x 2234), and prints which it was for every run. With --quiet-speakers and --yield (stops cleanly if
-# the user touches the Mac). Holds halo-game.lock + build-lock.zsh --exclusive for ONE batched
+# The player touches the Mac). Holds halo-game.lock + build-lock.zsh --exclusive for ONE batched
 # pass so no other builds contend. Zero crash reports allowed.
 set -eu -o pipefail
 source ${0:A:h}/lib/common.zsh
@@ -91,12 +91,12 @@ run_batch() {
       local csv="$logs/${tag}.csv" log="$logs/${tag}.log"
       mkdir -p "$private/$engine"
       rm -f "$csv" "$log"
-      if ! "$program" play --engine "$engine" "${where[@]}" --private "$private/$engine" \
+      if ! "$program" play --strict --engine "$engine" "${where[@]}" --private "$private/$engine" \
           --window --quiet-speakers --yield --smooth \
           "${extra[@]}" --seconds "$run_secs" --input "$script" --log "$csv" \
           > "$log" 2>&1; then
         if grep -qE 'somebody (is using|used) (the|this) Mac' "$log"; then
-          print "STOPPED ${tag}: the user touched the Mac (--yield)"
+          print "STOPPED ${tag}: the player touched the Mac (--yield)"
           bad+=($tag)
           break 2
         fi
@@ -105,7 +105,7 @@ run_batch() {
         continue
       fi
       if grep -qE 'somebody (is using|used) (the|this) Mac' "$log"; then
-        print "STOPPED ${tag}: the user touched the Mac (--yield)"
+        print "STOPPED ${tag}: the player touched the Mac (--yield)"
         bad+=($tag)
         break 2
       fi

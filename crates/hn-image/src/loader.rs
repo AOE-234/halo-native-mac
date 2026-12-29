@@ -8,6 +8,7 @@ use hn_abi::{
     image::{ConvertedFunction, ConvertedImage},
     loud_stop,
     memory::{IMAGE_SLOT, IMAGES, MemoryRange, image_base},
+    services::InFront,
 };
 use std::{
     ffi::c_void,
@@ -371,9 +372,14 @@ impl Loader {
 
     fn bind(&self, import: &Import, windows: &dyn Win32Host) -> HostResult<u64> {
         if let Some(image) = self.image_named(&import.dll) {
+            let name: &str = match windows.in_front_of(&import.dll, &import.name) {
+                Some(InFront::Ours(function)) => return Ok(call::address_of(&function)),
+                Some(InFront::Export(other)) => other,
+                None => &import.name,
+            };
             return self
-                .export(image.base, &import.name)
-                .ok_or_else(|| HostError(format!("{} has no {}", import.dll, import.name)));
+                .export(image.base, name)
+                .ok_or_else(|| HostError(format!("{} has no {name}", import.dll)));
         }
         match windows.function(&import.dll, &import.name) {
             Some(function) => Ok(call::address_of(&function)),

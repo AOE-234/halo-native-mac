@@ -1,7 +1,7 @@
 //! Off-screen painting on the main thread, into bitmaps in memory. No window, no `NSApplication`, no event loop, no
 //! controller, no focus. `HN_MENU_PAGES` names a folder for a picture of every page.
 mod common;
-use common::{SCREEN, Scratch, data, halo};
+use common::{SCREEN, Scratch, data, halo, mode, title};
 use hn_menu::ui::{Artwork, Board, View};
 use hn_menu::*;
 use objc2::{
@@ -177,6 +177,30 @@ fn preparing_view_follows_the_report_lines() {
     assert!(colours(&bitmap) > 50);
     // An ordinary start passes here too: it must not talk of a first launch or an update.
     assert!(!says(&board, "macOS") && !says(&board, "first launch"));
+    // Nothing comes from the helper: macOS may be asking about the games' folder. Its first word ends that.
+    let asks = "Your Mac may be asking a question. Answer it with the mouse or keyboard.";
+    for (read, now, seen) in [(false, 4.9, false), (false, 5., true), (true, 60., false)] {
+        let scratch = Scratch::new("paint-asking");
+        let mut desk = self::desk(&scratch);
+        desk.pads(&[], now);
+        if read {
+            desk.line(&Report::Read.to_line(), now).unwrap();
+        }
+        let board = shoot(&desk, &mut art, &format!("preparing-asking-{seen}"));
+        assert_eq!(says(&board, asks), seen, "{now}");
+        assert!(says(&board, "Checking the graphics"));
+        desk.line(&Report::Failed(NOT_ALLOWED.into()).to_line(), now)
+            .unwrap();
+        let board = shoot(&desk, &mut art, "preparing-refused");
+        assert!(says(
+            &board,
+            "Files & Folders, then close Halo and open it again."
+        ));
+        assert!(has(&board, Zone::Quit) && !has(&board, Zone::TryAgain));
+        for wrong in ["missing", "Your saves are safe", "ry again"] {
+            assert!(!says(&board, wrong), "{wrong}");
+        }
+    }
     // No menu, and no launch, before everything is prepared.
     desk.pads(&pads(2, Control::SOUTH), 0.5);
     desk.key(36, false, "\r");
@@ -554,6 +578,122 @@ fn the_pages_of_a_match_paint() {
     desk.pads(&unknown(0), 11.);
     desk.front.menu().unwrap().keys = false;
     shoot(&desk, &mut art, "loading-unknown-controller");
+    // A film has its own map and rules. The page must not name those that are chosen for the next match.
+    let room = desk.front.menu().unwrap();
+    let chosen = [
+        room.plan.level().name.clone(),
+        room.plan.mode().name.clone(),
+    ];
+    let names_them = |board: &Board| chosen.iter().any(|name| says(board, name));
+    assert!(names_them(&paint(&desk, &mut art).0));
+    desk.front.menu().unwrap().film = true;
+    assert!(!names_them(&shoot(&desk, &mut art, "loading-film")));
+    let room = desk.front.menu().unwrap();
+    (room.show_menu, room.busy_text) = (true, String::new());
+    room.open(ScreenPage::Match);
+    assert!(!names_them(&shoot(&desk, &mut art, "pause-film")));
+}
+
+/// A message lies over nothing that can be chosen, and so not over the line it is about.
+fn a_message_covers_no_line() {
+    let scratch = Scratch::new("paint-message");
+    let (mut desk, mut art) = (desk(&scratch), art());
+    ready(&mut desk);
+    join(&mut desk, 2);
+    for page in [
+        ScreenPage::Settings,
+        ScreenPage::Controls,
+        ScreenPage::Guide,
+        ScreenPage::Connect,
+        ScreenPage::More,
+        ScreenPage::Opponents,
+        ScreenPage::Map,
+        ScreenPage::ChangePlaces,
+        ScreenPage::Films,
+        ScreenPage::Chooser(MatchField::Mode),
+        ScreenPage::Chooser(MatchField::Rule),
+        ScreenPage::Chooser(MatchField::Map),
+    ] {
+        let room = desk.front.menu().unwrap();
+        room.open(page);
+        room.flash("Keep the button down to do that.", 5.);
+        let board = shoot(&desk, &mut art, &format!("message-{page:?}"));
+        let said = board
+            .reading
+            .iter()
+            .find(|(_, t)| t.starts_with("Keep the"));
+        let bar = said.unwrap().0;
+        for hit in &board.hits {
+            let b = hit.bounds;
+            let apart = b.max_x() <= bar.x
+                || bar.max_x() <= b.x
+                || b.max_y() <= bar.y
+                || bar.max_y() <= b.y;
+            assert!(apart, "{page:?}: the message covers {:?}", hit.label);
+        }
+    }
+}
+
+/// The longest messages, on the one line that the lobby has for them, and over the page that they come up on.
+fn the_long_messages_fit() {
+    let scratch = Scratch::new("paint-words");
+    let (mut desk, mut art) = (desk(&scratch), art());
+    let full = "Not enough space on your Mac. Halo needs 118 GB free, and you have 104 GB.";
+    desk.line(&Report::Failed(full.into()).to_line(), 0.)
+        .unwrap();
+    shoot(&desk, &mut art, "words-full");
+    desk.press(Zone::TryAgain);
+    ready(&mut desk);
+    join(&mut desk, 1);
+    for (i, words) in [
+        "The settings were not saved. Another part of Halo was saving just then. Your next change will save this too.",
+        "The last match wouldn’t close, so Halo stopped it. What was saved before is still there.",
+        "Your Mac is asking about Bluetooth. Click Allow or Don’t Allow, then press Play again.",
+        "Unavailable right now (files missing or changed): Halo: Combat Evolved, Halo 2, Halo 3, Halo 3: ODST.",
+        "It is connected. Press the bottom button on it to join.",
+        "Press A or × on your controller to join first.",
+        "Player 1’s controller is gone. Turn it on, or press A or × on another one.",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for page in [ScreenPage::Lobby, ScreenPage::Known] {
+            let room = desk.front.menu().unwrap();
+            room.open(page);
+            room.flash(words, 9.);
+            let board = shoot(&desk, &mut art, &format!("words-{i}-{page:?}"));
+            assert!(says(&board, words));
+        }
+    }
+    let room = desk.front.menu().unwrap();
+    room.open(ScreenPage::Lobby);
+    (room.in_game, room.show_menu, room.busy_text) = (true, false, "Loading…".into());
+    desk.question_over_loading(true);
+    assert!(desk.front.room().busy_text.contains("mouse or keyboard"));
+    shoot(&desk, &mut art, "words-question");
+}
+
+/// Whoever presses while player 1's controller is gone becomes player 1, so only that place asks for a press.
+fn only_the_lost_players_place_asks_for_a_press() {
+    let scratch = Scratch::new("paint-lost");
+    let (mut desk, mut art) = (desk(&scratch), art());
+    ready(&mut desk);
+    join(&mut desk, 2);
+    let mut there = pads(3, 0);
+    let place = |board: &Board, i| {
+        let hit = board.hits.iter().find(|h| h.zone == Zone::Seat(i));
+        hit.unwrap().label.clone()
+    };
+    desk.pads(&there, 3.);
+    assert!(place(&paint(&desk, &mut art).0, 2).contains("to join"));
+    there.remove(0);
+    desk.pads(&there, 4.);
+    let board = shoot(&desk, &mut art, "lobby-lost");
+    assert!(
+        !place(&board, 2).contains("to join"),
+        "{}",
+        place(&board, 2)
+    );
 }
 
 fn the_lobby_paints_in_every_state() {
@@ -625,9 +765,113 @@ fn the_lobby_paints_in_every_state() {
             room.open(ScreenPage::Match);
             shoot(&playing, &mut art, "pause-4");
         }
+        if n == 1 {
+            // The mission itself is chosen: "Play" says that it does not go on from the checkpoint.
+            assert!(!says(&board, "from the beginning"));
+            choose_mode(&mut desk, "campaign");
+            assert!(says(
+                &shoot(&desk, &mut art, "lobby-anew"),
+                "from the beginning"
+            ));
+            // The longest words there can be: an older one has much more play in it.
+            let room = desk.front.menu().unwrap();
+            room.focus = Zone::Continue;
+            let saved = &mut room.progress[0];
+            (saved.difficulty, saved.played) = (3, Some(200 * 60));
+            saved.instead = Some("Dec 28, 20:15".into());
+            let board = shoot(&desk, &mut art, "lobby-instead");
+            assert!(says(&board, "Dec 28, 20:15, after 200 minutes of play"));
+            // Its note is damaged: nobody goes on in Normal without knowing it.
+            let saved = &mut desk.front.menu().unwrap().progress[0];
+            (saved.difficulty, saved.skulls, saved.guessed) = (1, 0, true);
+            let board = shoot(&desk, &mut art, "lobby-guessed");
+            assert!(says(&board, "It goes on in Normal, without skulls."));
+        }
         let gone = there.split_off(1);
         desk.pads(&gone, 21.);
         shoot(&desk, &mut art, &format!("lobby-{n}-gone"));
+    }
+}
+
+/// No page names a button that the controller in hand does not have, and all name the one that is in use.
+fn the_signs_are_those_of_the_controller_in_hand() {
+    use hn_input::Kind;
+    let scratch = Scratch::new("paint-signs");
+    let (mut desk, mut art) = (desk(&scratch), art());
+    ready(&mut desk);
+    let mut both = pads(2, 0);
+    both[1].kind = Some(Kind::DualSense);
+    let mut now = 1.;
+    let mut press = |desk: &mut Desk, both: &mut Vec<Device>, i: usize, button| {
+        for buttons in [0, button, 0] {
+            both[i].pad.buttons = buttons;
+            now += 0.4;
+            desk.pads(both, now);
+        }
+    };
+    for i in 0..2 {
+        press(&mut desk, &mut both, i, Control::SOUTH);
+    }
+    let room = desk.front.menu().unwrap();
+    (room.in_game, room.last_input_pad) = (true, None);
+    press(&mut desk, &mut both, 1, Control::START);
+    let board = shoot(&desk, &mut art, "signs-second-player");
+    assert!(says(&board, "✕: Select") && says(&board, "○: Resume"));
+    // Nobody is offered to go on without a player at one press.
+    desk.pads(&both[1..], 20.);
+    desk.pads(&both[..1], 21.);
+    let board = shoot(&desk, &mut art, "signs-missing-player");
+    assert!(says(&board, "Select") && !says(&board, "Resume"));
+
+    for kind in [
+        Kind::GameCube,
+        Kind::JoyConLeft,
+        Kind::JoyCon2Right,
+        Kind::Generic,
+        Kind::Steam,
+    ] {
+        let scratch = Scratch::new("paint-signs");
+        let mut desk = self::desk(&scratch);
+        ready(&mut desk);
+        let mut one = pads(1, 0);
+        one[0].kind = Some(kind);
+        press(&mut desk, &mut one, 0, Control::SOUTH);
+        // What an Xbox controller has in its place.
+        let foreign = ["LS", "RS", "LT", "RT", "LB", "RB", "View", "?:"];
+        let own: Vec<_> = hn_input::Control::ALL
+            .iter()
+            .filter_map(|c| kind.glyph(*c))
+            .map(|g| g.label)
+            .collect();
+        for page in [ScreenPage::Lobby, ScreenPage::Guide, ScreenPage::Controls] {
+            for classic in [false, true] {
+                let room = desk.front.menu().unwrap();
+                room.open(page);
+                room.plan.options.pads[0].classic_scope = classic;
+                let board = shoot(
+                    &desk,
+                    &mut art,
+                    &format!("signs-{kind:?}-{page:?}-{classic}"),
+                );
+                for word in foreign.iter().filter(|w| !own.contains(w)) {
+                    let named = board
+                        .reading
+                        .iter()
+                        .find(|(_, t)| t.split([' ', ',', '.']).any(|part| part == *word));
+                    assert!(named.is_none(), "{kind:?} {page:?}: {word} in {named:?}");
+                }
+                if kind == Kind::GameCube {
+                    let right = board
+                        .reading
+                        .iter()
+                        .find(|(_, t)| t.contains("ight stick click"));
+                    assert!(right.is_none(), "{page:?}: {right:?}");
+                }
+                if kind == Kind::GameCube && page == ScreenPage::Guide {
+                    assert!(says(&board, "Grenade.") && says(&board, "Scope."));
+                }
+            }
+        }
     }
 }
 
@@ -664,9 +908,14 @@ fn every_name_fits() {
                     players: 1,
                     difficulty: 3,
                     skulls: 0,
-                    finished: false,
+                    ..Progress::default()
                 }];
                 assert!(has(&paint(&desk, &mut art).0, Zone::Continue));
+                // The two things there can be to say after a match, in one line.
+                let next = format!("Mission complete. Next: {}. {LEFT_OUT}", level.name);
+                desk.front.menu().unwrap().flash(next.as_str(), 8.);
+                assert!(says(&paint(&desk, &mut art).0, &next));
+                desk.front.menu().unwrap().notice.clear();
             }
         }
         // The picker, page by page.
@@ -682,6 +931,39 @@ fn every_name_fits() {
         }
         desk.front.menu().unwrap().open(ScreenPage::Lobby);
     }
+}
+
+fn what_the_game_refuses_fits_below_the_buttons() {
+    let scratch = Scratch::new("paint-refused");
+    let (mut desk, mut art) = (desk(&scratch), art());
+    ready(&mut desk);
+    join(&mut desk, 2);
+    // The longest names there are together: the sentence must not lose its end, which says what helps.
+    let names = |o: &Offer| o.rule_name.chars().count();
+    let all = offers(&data());
+    let megalo = |o: &&Offer| ["haloreach", "halo4", "groundhog"].contains(&&*o.game);
+    let longest = all.iter().filter(megalo).max_by_key(|o| names(o)).unwrap();
+    let room = desk.front.menu().unwrap();
+    room.plan.expanded(true);
+    title(&mut room.plan, &longest.game);
+    mode(&mut room.plan, &longest.mode);
+    let rule = room.plan.rules.iter().position(|r| r.file == longest.rule);
+    room.plan.change_rule(rule.unwrap());
+    let long = |m: &Level| m.layouts.iter().map(|l| l.name.chars().count()).max();
+    let maps = room.plan.maps.iter().enumerate();
+    let map = maps.max_by_key(|(_, m)| long(m)).unwrap().0;
+    room.plan.change_map(map);
+    let layouts = room.plan.layouts.iter().enumerate();
+    let layout = layouts
+        .max_by_key(|(_, l)| l.name.chars().count())
+        .unwrap()
+        .0;
+    room.plan.change_layout(layout);
+    let choice = room.plan.saved();
+    desk.refused(20.);
+    let room = desk.front.room();
+    assert_eq!(room.plan.saved(), choice);
+    paint(&desk, &mut art);
 }
 
 fn the_view_paints_without_a_window() {
@@ -711,9 +993,219 @@ fn the_view_paints_without_a_window() {
     assert!(desk.borrow_mut().take_outcomes().is_empty());
 }
 
+/// Every sentence that the page for connecting can show, with this app pairing all kinds itself and without, and the list
+/// of the known ones.
+fn connecting_paints_in_every_state() {
+    use hn_input::{
+        DeviceId, DeviceStatus, Kind,
+        finding::{Caller, Heard, Listed, Pair, Spot},
+        pairing::{Bluetooth, Method},
+    };
+    let scratch = Scratch::new("paint-connecting");
+    let (mut desk, mut art) = (desk(&scratch), art());
+    ready(&mut desk);
+    // The longest name of all.
+    let long = Kind::ALL
+        .into_iter()
+        .max_by_key(|k| k.name().len())
+        .unwrap();
+    let call = |n, kind, known| Caller {
+        spot: Spot::new(n),
+        kind,
+        known,
+    };
+    let mut now = 1.;
+    for classic in [false, true] {
+        let mut shot = |desk: &mut Desk, name: &str| {
+            shoot(desk, &mut art, &format!("connect-{classic}-{name}"))
+        };
+        let mut wait = |desk: &mut Desk, heard: &Heard, state, seconds: f64| {
+            let end = now + seconds;
+            while now < end {
+                now += 0.25;
+                desk.pads(&[], now);
+                desk.air(heard.clone());
+                desk.controllers(vec![], state);
+            }
+        };
+        let open = |desk: &mut Desk| {
+            let room = desk.front.menu().unwrap();
+            room.open(ScreenPage::Lobby);
+            room.connecting = Connecting::new(classic);
+            desk.press(Zone::Connect);
+        };
+        let quiet = Heard::default();
+        let states = [
+            Bluetooth::Unknown,
+            Bluetooth::Asking,
+            Bluetooth::On,
+            Bluetooth::Off,
+            Bluetooth::Denied,
+            Bluetooth::NotPossible,
+        ];
+        for (i, state) in states.into_iter().enumerate() {
+            open(&mut desk);
+            wait(&mut desk, &quiet, state, 0.5);
+            let board = shot(&mut desk, &format!("kinds-{i}"));
+            assert!(has(&board, Zone::KnownPads));
+            for (m, method) in Method::ALL.into_iter().enumerate() {
+                desk.press(Zone::Method(m));
+                wait(&mut desk, &quiet, state, 0.5);
+                shot(&mut desk, &format!("steps-{}-{i}", method.guide().tab));
+                // And after a long wait.
+                wait(&mut desk, &quiet, state, 46.);
+                shot(&mut desk, &format!("steps-{}-{i}-late", method.guide().tab));
+            }
+        }
+        for kind in [Kind::Switch2Pro, Kind::JoyCon2Right, Kind::DualSense, long] {
+            let mut heard = Heard {
+                callers: vec![call(7, kind, false)],
+                ..Heard::default()
+            };
+            open(&mut desk);
+            wait(&mut desk, &heard, Bluetooth::On, 2.);
+            shot(&mut desk, &format!("soon-{kind:?}"));
+            wait(&mut desk, &heard, Bluetooth::On, 8.);
+            shot(&mut desk, &format!("pairing-{kind:?}"));
+            heard.pair = Pair::Failed;
+            wait(&mut desk, &heard, Bluetooth::On, 6.);
+            let board = shot(&mut desk, &format!("failed-{kind:?}"));
+            let ours = classic || Method::of(kind) == Method::Switch2;
+            assert_eq!(has(&board, Zone::Caller(Spot::new(7))), ours);
+            heard.callers = vec![call(8, kind, true)];
+            open(&mut desk);
+            wait(&mut desk, &heard, Bluetooth::On, 2.);
+            shot(&mut desk, &format!("known-{kind:?}"));
+        }
+        let heard = Heard {
+            callers: [Kind::Switch2Pro, Kind::JoyCon2Left, Kind::GameCube, long]
+                .into_iter()
+                .enumerate()
+                .map(|(n, kind)| call(n as u64 + 1, kind, false))
+                .collect(),
+            ..Heard::default()
+        };
+        open(&mut desk);
+        wait(&mut desk, &heard, Bluetooth::On, 2.);
+        let board = shot(&mut desk, "several");
+        assert!(
+            has(&board, Zone::Caller(Spot::new(3))) && !has(&board, Zone::Caller(Spot::new(4)))
+        );
+    }
+    // The list, with all there can be to say, and empty.
+    let mut there = vec![];
+    for (n, kind) in Kind::ALL.into_iter().enumerate() {
+        there.push(DeviceStatus {
+            id: DeviceId::made_up(n as u64),
+            name: kind.name().into(),
+            kind,
+            player: (n < 3).then_some(n),
+            battery: (n % 2 == 0).then_some(hn_input::Battery {
+                level: 0.08 * n as f32,
+                charging: n % 4 == 0,
+            }),
+            ..DeviceStatus::made_up()
+        });
+    }
+    let listed = Kind::ALL.into_iter().enumerate().map(|(n, kind)| Listed {
+        spot: Spot::new(n as u64 + 100),
+        name: "Some gamepad with a long name of its own".into(),
+        kind,
+        connected: n % 5 == 0,
+    });
+    let heard = Heard {
+        listed: listed.collect(),
+        ..Heard::default()
+    };
+    desk.press(Zone::Connect);
+    desk.press(Zone::KnownPads);
+    for (name, there, heard) in [
+        ("empty", vec![], Heard::default()),
+        ("away", vec![], heard.clone()),
+        ("all", there, heard),
+    ] {
+        now += 1.;
+        desk.pads(&pads(2, 0), now);
+        desk.air(heard);
+        desk.controllers(there, Bluetooth::On);
+        let count = desk.front.room().actions().len();
+        for i in (0..count).step_by(5) {
+            desk.front.menu().unwrap().cursor = i;
+            shoot(&desk, &mut art, &format!("known-{name}-{i}"));
+        }
+    }
+    // The page about macOS's questions, and the lobby behind another app.
+    for (i, state) in [
+        Bluetooth::Unknown,
+        Bluetooth::Asking,
+        Bluetooth::On,
+        Bluetooth::Off,
+        Bluetooth::Denied,
+        Bluetooth::NotPossible,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let room = desk.front.menu().unwrap();
+        room.open(ScreenPage::Setup);
+        room.connecting.bluetooth = state;
+        shoot(&desk, &mut art, &format!("setup-{i}"));
+    }
+    desk.front.menu().unwrap().open(ScreenPage::Lobby);
+    desk.set_away(true);
+    let board = shoot(&desk, &mut art, "lobby-behind");
+    assert!(says(&board, "ANOTHER APP IS IN FRONT"));
+}
+
+/// Quitting while the graphics are being prepared.
+fn getting_ready_can_be_left_by_controller() {
+    let scratch = Scratch::new("paint-early-quit");
+    let (mut desk, mut art) = (desk(&scratch), art());
+    desk.line(
+        &Report::Rebuild {
+            why: Why::FirstStart,
+            total: 9,
+        }
+        .to_line(),
+        0.,
+    )
+    .unwrap();
+    let board = shoot(&desk, &mut art, "preparing");
+    assert!(!says(&board, "Hold to quit"), "nobody has a controller");
+    desk.pads(&pads(1, 0), 1.);
+    let board = shoot(&desk, &mut art, "preparing-pad");
+    assert!(says(&board, "Hold to quit"));
+    desk.pads(&pads(1, Control::EAST), 2.);
+    desk.pads(&pads(1, Control::EAST), 2.4);
+    assert!(desk.is_moving());
+    shoot(&desk, &mut art, "preparing-quitting");
+}
+
 fn main() {
-    let tests: [(&str, fn()); 8] = [
+    let tests: [(&str, fn()); 15] = [
+        ("the_long_messages_fit", the_long_messages_fit),
+        (
+            "connecting_paints_in_every_state",
+            connecting_paints_in_every_state,
+        ),
+        (
+            "getting_ready_can_be_left_by_controller",
+            getting_ready_can_be_left_by_controller,
+        ),
+        ("a_message_covers_no_line", a_message_covers_no_line),
+        (
+            "only_the_lost_players_place_asks_for_a_press",
+            only_the_lost_players_place_asks_for_a_press,
+        ),
+        (
+            "the_signs_are_those_of_the_controller_in_hand",
+            the_signs_are_those_of_the_controller_in_hand,
+        ),
         ("every_name_fits", every_name_fits),
+        (
+            "what_the_game_refuses_fits_below_the_buttons",
+            what_the_game_refuses_fits_below_the_buttons,
+        ),
         (
             "preparing_view_follows_the_report_lines",
             preparing_view_follows_the_report_lines,

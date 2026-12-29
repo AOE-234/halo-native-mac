@@ -119,7 +119,7 @@ impl Rule {
         (Self::PatchyFog, "rasg 56 with blend 7, 29/29"),
         (
             Self::LensFlare,
-            "rasg 46 with any blend a `lens` tag can name, 29/29",
+            "rasg 46 with any blend a `lens` tag can name, 29/29, also without depth",
         ),
         (
             Self::SceneHelper,
@@ -894,7 +894,12 @@ fn own_rules(index: usize, entry: u8) -> Vec<Screen> {
         }
         18 | 33 | 75 | 93 => full_size(SCREEN, OFF),
         42 | 95 | 97 => full_size(&[RGBA8], OFF),
-        54 | 59 => full_size(SCREEN, &[OPAQUE, ADD]),
+        // Also with both targets of the scene, behind a value that starts at 0 and that no code was seen to change.
+        54 | 59 => {
+            let mut all = full_size(SCREEN, &[OPAQUE, ADD]);
+            all.extend(full_size(LIT, &[OPAQUE, ADD, 5]));
+            all
+        }
         94 => full_size(SCREEN, &[OPAQUE, ADD, ALPHA]),
         60 => {
             let mut all = full_size(SCREEN, &[OPAQUE, ADD, ALPHA]);
@@ -963,9 +968,15 @@ fn own_rules(index: usize, entry: u8) -> Vec<Screen> {
         101 => [ALL, NO_ALPHA]
             .map(|masks| with(helper(&[], masks, OFF), &[Always], &[None]))
             .into(),
-        46 => LEFT_OVER
-            .map(|masks| screen(Rule::LensFlare, LIT, DEPTH32, masks, const { &all_modes() }))
-            .into(),
+        // After an effect that bent the scene, the depth is off (2841b6). The player's own weapon would turn it on again
+        // (283613), but through a scope it is not drawn.
+        46 => [DEPTH32, 0]
+            .into_iter()
+            .flat_map(|depth| {
+                LEFT_OVER
+                    .map(|masks| screen(Rule::LensFlare, LIT, depth, masks, const { &all_modes() }))
+            })
+            .collect(),
         47 | 70..=73 | 82 | 90 => [(Rule::Decorator, OFF), (Rule::MotionBlur, &[MOTION_BLUR])]
             .map(|(rule, modes)| {
                 let s = screen(rule, GEOMETRY, DEPTH32, ALL, modes);
@@ -991,13 +1002,20 @@ fn own_rules(index: usize, entry: u8) -> Vec<Screen> {
                 list_only(with(fog, &[Test], &[None]))
             })
             .into(),
-        58 if entry == 11 => vec![strip_and_list(screen(
-            Rule::WaterRipple,
-            LIT,
-            DEPTH32,
-            ALL,
-            OFF,
-        ))],
+        // Water from below. It sets neither blend nor mask, and the step before it only if asked (279094), so it gets
+        // what the last thing one can see through left behind.
+        58 if entry == 11 => LEFT_OVER
+            .map(|masks| {
+                let below = screen(
+                    Rule::WaterRipple,
+                    LIT,
+                    DEPTH32,
+                    masks,
+                    const { &all_modes() },
+                );
+                strip_and_list(below)
+            })
+            .into(),
         // The format of the two ripple buffers (surfaces 57 and 58) was not found: every format the engine gives a
         // colour buffer of its own.
         58 => [
@@ -1087,6 +1105,42 @@ mod tests {
     fn every_engine_shader_has_a_rule() {
         for index in (0..ENGINE_SHADERS).filter(|&i| i != 64) {
             assert!(!engine_rules(index, 0).is_empty(), "rasg {index}");
+        }
+    }
+
+    /// Through a scope, with something on the screen that bends the scene, a flare comes without a depth buffer.
+    #[test]
+    fn a_lens_flare_is_listed_with_and_without_depth() {
+        let steps = engine_rules(46, 0);
+        for depth in [DEPTH32, 0] {
+            for masks in LEFT_OVER {
+                assert!(steps.iter().any(|s| {
+                    (s.pass.targets, s.pass.depth, s.pass.masks) == (LIT, depth, masks)
+                        && s.modes.contains(&ADD)
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn water_from_below_gets_the_blend_that_was_left() {
+        let steps = engine_rules(58, 11);
+        for mode in MODES {
+            for masks in LEFT_OVER {
+                assert!(steps.iter().any(|s| {
+                    (s.pass.targets, s.pass.masks) == (LIT, masks) && s.modes.contains(&mode)
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn fog_and_depth_of_field_also_go_to_both_targets() {
+        for index in [54, 59] {
+            for targets in [SCREEN, LIT] {
+                let steps = engine_rules(index, 0);
+                assert!(steps.iter().any(|s| s.pass.targets == targets), "{index}");
+            }
         }
     }
 

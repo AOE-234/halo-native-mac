@@ -1,4 +1,5 @@
-//! What the game's imports from `api-ms-win-crt-math-l1-1-0.dll` lead to. The list is Halo 3's, all 23 of it.
+//! What the games' imports from `api-ms-win-crt-math-l1-1-0.dll` lead to. The list is Halo 3's, all 23 of it; the other
+//! games use the same table.
 //!
 //! Windows also sets `errno` for a result that is out of range or undefined. These do not.
 use crate::{double, single};

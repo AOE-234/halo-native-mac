@@ -5,8 +5,8 @@
 #        or only maps FIRST to LAST of `checks/BOOT-H4-GH.zsh WORK_DIR list`
 # needs, in the main project's build folder: h4-objs, gh-objs (tools/relift-coop-engines.zsh), shared-objs, h4-archive,
 #        gh-archive (more_shards.zsh there), step0-reference; and the player's collection, which is only read
-# leaves: WORK_DIR/checks/DATE with the logs, the pictures and the app of this run. It deletes nothing: the last line names
-#         that folder and the app's Metal cache, which can go afterwards.
+# leaves: WORK_DIR/checks/DATE with the logs, the pictures and the app of this run. The app's Metal cache goes at the end,
+#         except with HN_KEEP_METAL_CACHE=1.
 #
 # Every match is unseen and silent. Nothing here is expected to crash. As in P2.6, Apple's driver may compile its own small
 # programs in an app's first launch; a map is played with the compiler, the network and Rosetta out of reach only after a
@@ -84,6 +84,8 @@ print "commit $(git rev-parse HEAD), $(git status --porcelain | wc -l | tr -d ' 
 "$lock" --slot --max 3 --wait 3600 -- cargo build --release --locked -p hn-app --bin boot_h4_gh > $runs/build.log 2>&1 || fail "$(tail -20 $runs/build.log)"
 program=$CARGO_TARGET_DIR/release/boot_h4_gh
 app=$($fresh make $runs $program)
+made=("$app")
+trap 'for one in $made; do clean_metal_cache $one; done' EXIT
 # This app's own Metal cache, with the driver's small programs, stays readable (P2.6).
 grep -v 'com\\.apple\\.metal(fe)' tools/step0-shaders/no-compile.sb > $runs/blocked.sb
 print '(deny process-exec* file-read-data (subpath "/Library/Apple/usr/libexec/oah") (subpath "/usr/libexec/rosetta"))' >> $runs/blocked.sb
@@ -139,7 +141,7 @@ for (( i = 1; i <= $#jobs_of; i++ )); do wait $jobs_of[i] || bad+=($names[i]); c
 sleep 2 # a report is written a moment later
 new_reports=$(comm -13 <(print -r -- $before) <(reports) | our_reports)
 [[ -z $new_reports ]] || bad+=("new reports: $new_reports")
-print "left: $runs and $(getconf DARWIN_USER_CACHE_DIR)${${app:t}:r}"
+print "left: $runs"
 (( $#bad == 0 )) || fail "${(u)bad}"
 pass "0 crash reports, 0 GPU restarts"
 print "PASSED BOOT-H4-GH ($what${3:+, maps $3 to $4})"

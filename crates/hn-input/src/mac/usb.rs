@@ -214,12 +214,49 @@ impl Writer {
     }
 }
 
+/// What a reader does after a read has ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum After {
+    Read,
+    /// The pipe has to be cleared first.
+    Clear,
+    End,
+}
+/// What went wrong since the last good read.
+#[derive(Default)]
+struct Trouble {
+    errors: u8,
+    aborts: u8,
+}
+impl Trouble {
+    /// Clearing a pipe ends every other read that waits on it with "aborted". The controller is still there then.
+    fn after(&mut self, status: cf::IOReturn) -> After {
+        match status {
+            0 => {
+                *self = Self::default();
+                After::Read
+            }
+            cf::NO_DEVICE | cf::NOT_ATTACHED => After::End,
+            cf::ABORTED if self.aborts < 20 => {
+                self.aborts += 1;
+                After::Read
+            }
+            cf::ABORTED => After::End,
+            _ if self.errors < 5 => {
+                self.errors += 1;
+                After::Clear
+            }
+            _ => After::End,
+        }
+    }
+}
+
 struct Reader {
     pipe: Pipe,
     link: u64,
     inbox: Arc<Inbox>,
     closed: Arc<AtomicBool>,
-    stalls: Mutex<u8>,
+    trouble: Mutex<Trouble>,
 }
 struct Buffer(Retained<NSMutableData>);
 // SAFETY: only one read uses it at a time, and it is looked at only between two reads.
@@ -243,19 +280,17 @@ impl Reader {
             if this.closed.load(Acquire) {
                 return;
             }
-            let mut stalls = this.stalls.lock().unwrap_or_else(PoisonError::into_inner);
             if status == 0 {
-                *stalls = 0;
                 let data = own.start(length);
                 this.inbox.post(Msg::Usb(this.link, Some(data)));
-            } else {
-                *stalls += 1;
-                if is_gone(status) || *stalls > 5 || !this.pipe.clear() {
-                    this.inbox.post(Msg::Usb(this.link, None));
-                    return;
-                }
             }
-            drop(stalls);
+            let mut trouble = this.trouble.lock().unwrap_or_else(PoisonError::into_inner);
+            let after = trouble.after(status);
+            drop(trouble);
+            if after == After::End || after == After::Clear && !this.pipe.clear() {
+                this.inbox.post(Msg::Usb(this.link, None));
+                return;
+            }
             this.listen(own.clone());
         });
         if !self.pipe.enqueue(&buffer.0, &done) && !self.closed.load(Acquire) {
@@ -300,7 +335,7 @@ impl Conn {
                 link,
                 inbox: inbox.clone(),
                 closed: closed.clone(),
-                stalls: Mutex::default(),
+                trouble: Mutex::default(),
             });
             this.writer = output.and_then(|(address, _)| pipe(address)).map(|pipe| {
                 Arc::new(Writer {
@@ -510,6 +545,29 @@ mod tests {
             odd[cut] = 0;
             endpoints(&odd, 0, 0, Wire::Interrupt);
             has_gamepad(&odd);
+        }
+    }
+
+    /// Three reads wait on a gamepad's pipe. One that fails has the pipe cleared, and that ends the other two.
+    #[test]
+    fn one_error_does_not_end_a_controller() {
+        const STALLED: cf::IOReturn = 0xe000_404f_u32 as i32;
+        let mut trouble = Trouble::default();
+        for _ in 0..5 {
+            assert_eq!(trouble.after(STALLED), After::Clear);
+            assert_eq!(trouble.after(cf::ABORTED), After::Read);
+            assert_eq!(trouble.after(cf::ABORTED), After::Read);
+        }
+        // Reports come again, and all is forgotten.
+        assert_eq!(trouble.after(0), After::Read);
+        assert_eq!([0; 5].map(|_| trouble.after(STALLED)), [After::Clear; 5]);
+        assert_eq!(trouble.after(STALLED), After::End);
+        // One that does nothing but abort is not asked for ever.
+        let mut trouble = Trouble::default();
+        assert!((0..20).all(|_| trouble.after(cf::ABORTED) == After::Read));
+        assert_eq!(trouble.after(cf::ABORTED), After::End);
+        for unplugged in [cf::NO_DEVICE, cf::NOT_ATTACHED] {
+            assert_eq!(Trouble::default().after(unplugged), After::End);
         }
     }
 

@@ -3,6 +3,7 @@
 pub mod audio;
 mod crt;
 pub mod imports;
+pub mod loaded;
 pub mod local;
 pub mod mcc_host;
 pub use mcc_host::launch_spec;

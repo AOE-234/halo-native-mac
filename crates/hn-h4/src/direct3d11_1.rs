@@ -3,8 +3,9 @@
 //! Both engines ask the device and its context for their 11.1 interfaces by name and draw nothing without them; Halo 3
 //! never asks. The 11.1 interfaces are the 11.0 ones with more methods at the end, so the two objects get a longer
 //! method table: `hn-d3d11`'s own methods, then the new ones, which stop by name. No call to a new one is known.
-//! Some of the old ones do more: four look for a GPU timer first ([`crate::timers`]), one writes down which textures there
-//! are ([`textures_made`]), and one copies into compressed textures ([`crate::block_copies`]).
+//! Some of the old ones do more: four look for a GPU timer first ([`crate::timers`]), one remembers the textures that
+//! block copies need (and, only while [`record_textures_made`] is on, writes down which kinds there are,
+//! [`textures_made`]), and one copies into compressed textures ([`crate::block_copies`]).
 use crate::{block_copies, depth_views, timers};
 use hn_abi::{
     GuestCtx, GuestFn, HostFunction, HostResult, ImageLoader, Win32Host, call_guest, host_fn,

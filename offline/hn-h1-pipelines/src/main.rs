@@ -2,8 +2,12 @@
 mod anniversary;
 #[path = "../../hn-h2-pipelines/src/asked.rs"]
 mod asked;
+#[path = "../../hn-h2-pipelines/src/first.rs"]
+mod first;
 mod fixed;
 mod generic;
+#[path = "../../hn-pipelines/src/left_out.rs"]
+mod left_out;
 mod list;
 mod live;
 mod rules;

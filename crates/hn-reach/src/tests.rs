@@ -1,12 +1,10 @@
 use super::*;
-use std::path::PathBuf;
+use std::path::Path;
 
-fn content_path() -> PathBuf {
-    let base = std::env::var_os("HALO_MCC_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Desktop/Projects/Halo"));
-    base.join("work/build/Content.json")
-}
+const CONTENT: &str = concat!(
+    env!("HOME"),
+    "/Desktop/Projects/Halo/work/build/Content.json"
+);
 
 fn campaign(map: i32, players: u32) -> MatchOptions {
     MatchOptions {
@@ -42,7 +40,7 @@ fn a_campaign_start_names_the_campaign() {
 /// Reads today's menu (never written): every choice in it gives start options.
 #[test]
 fn every_choice_of_the_menu_starts() {
-    let menu = read_menu(&std::fs::read(content_path()).unwrap()).unwrap();
+    let menu = read_menu(&std::fs::read(Path::new(CONTENT)).unwrap()).unwrap();
     let mut choices = 0;
     for mode in &menu.modes {
         for rule in &mode.rules {

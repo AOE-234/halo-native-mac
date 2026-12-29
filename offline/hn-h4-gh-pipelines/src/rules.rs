@@ -8,6 +8,7 @@ use crate::blend::{
     PRE_MULTIPLIED, SHADOW_MASK, UNBLENDED, blend, plain,
 };
 use crate::engine::Engine;
+use crate::left_out::LeftOut;
 use crate::map::TagId;
 use crate::tags::{Explicit, LIST, Look, Part, Reader};
 use hn_abi::pipeline::{DepthOutput, RenderDesc, ShaderId};
@@ -164,7 +165,9 @@ fn left_over(targets: Targets) -> &'static [Masks] {
 /// The menus' own surfaces also get what the scene left: before a menu is drawn, 3f6398 sets alpha choice 3, and then the
 /// mask of the first target to 15 (its mode 1), to 7 (mode 2) or not at all (mode 0). Seen in Halo 4 when a match ends in a
 /// film: the menu shapes come right after the scene, with its masks. Groundhog has the same code but no films, and none of
-/// its maps was seen to draw a menu so; its list stays without them.
+/// its maps was seen to draw a menu so; its list stays without them. Mask 7 is also set by the menu code itself (mode 2 of
+/// `3f6398`; `3f858d` in `groundhog.dll`), for a menu part (`42cb54`) that only Halo 4 campaign and Spartan Ops menus
+/// contain. No Groundhog map has it, which is why the list is right.
 const MENU_AFTER_SCENE: &[Masks] = &[NO_ALPHA];
 
 /// Names of surfaces. The empty name is no surface.
@@ -225,6 +228,13 @@ pub struct Draw {
 }
 
 impl Draw {
+    /// As `left_out::bare_shapes` looks at it.
+    pub fn bound(&self) -> (ShaderId, bool, &[u32], u32) {
+        let s = &self.state;
+        let colors = &s.targets[..usize::from(s.count)];
+        (self.vs, self.ps.is_some(), colors, s.depth)
+    }
+
     pub fn desc(&self, engine: &Engine) -> Result<RenderDesc> {
         let s = &self.state;
         Ok(RenderDesc {
@@ -252,7 +262,7 @@ pub type Uses = BTreeSet<(Rule, [u8; 4])>;
 pub struct List {
     pub draws: HashMap<Draw, Uses>,
     /// What a rule tried and the engine cannot draw, by reason.
-    pub skipped: BTreeMap<String, u64>,
+    pub skipped: LeftOut,
 }
 
 struct Shaders<'r, 'a> {
@@ -272,6 +282,8 @@ struct Builder<'r, 'a> {
     engine: &'r Engine,
     /// The game has films: menus are also drawn as in [`MENU_AFTER_SCENE`].
     films: bool,
+    /// The map has the tag of Promethean Vision (`vmdx`). No map of Groundhog does.
+    sees_through_walls: bool,
     list: List,
     /// `mat ` tags that something names.
     named: BTreeSet<TagId>,
@@ -409,6 +421,7 @@ pub fn draws(reader: &Reader<'_>, engine: &Engine, films: bool) -> Result<List> 
         reader,
         engine,
         films,
+        sees_through_walls: reader.map.of_kind(b"vmdx").next().is_some(),
         list: List::default(),
         named: BTreeSet::new(),
         fits: HashMap::new(),
@@ -454,8 +467,8 @@ impl<'r, 'a> Builder<'r, 'a> {
     fn add(&mut self, kind: [u8; 4], s: &Shaders<'_, '_>, pass: &Pass, mode: u8) -> Result<()> {
         if let Err(why) = self.fits(s) {
             self.skip(format!(
-                "{:?}: {why} (entry {}, vertex type {})",
-                pass.rule, s.layout.1, s.layout.0
+                "{:?}: {why} (vertex type {})",
+                pass.rule, s.layout.0
             ));
             return Ok(());
         }
@@ -473,13 +486,17 @@ impl<'r, 'a> Builder<'r, 'a> {
             &[false]
         };
         let formats = |name: &str| engine.formats(name).map(<[u32]>::to_vec);
-        // Only surfaces that a game has. `main` prints the names that a game has not.
+        // Only surfaces that a game has. `main` stops if one is missing that `Game::without` does not name.
         let Some(targets) = pass
             .targets
             .iter()
             .map(|t| formats(t))
             .collect::<Option<Vec<_>>>()
         else {
+            self.skip(format!(
+                "{:?}: this game has no {:?}",
+                pass.rule, pass.targets
+            ));
             return Ok(());
         };
         let depth = if pass.depth.is_empty() {
@@ -592,7 +609,7 @@ impl<'r, 'a> Builder<'r, 'a> {
                 let (materials, meshes) =
                     (map.block(tag.at + materials)?, map.block(tag.at + meshes)?);
                 let found = reader
-                    .parts(materials, meshes, &mut self.named)
+                    .parts(materials, meshes, &mut self.named, &mut self.list.skipped)
                     .map_err(|e| format!("{}: {e}", tag.name))?;
                 parts.extend(found.into_iter().map(|p| (place, *kind, p)));
             }
@@ -688,6 +705,16 @@ impl<'r, 'a> Builder<'r, 'a> {
             OPAQUE,
             &pass(Rule::DepthOnly, GEOMETRY, DEPTH, PLAIN, &[[0; 4]]),
         )?;
+        // Promethean Vision marks what stands out in the depth alone, while the lit scene stays bound (32aea4, 32af3c).
+        if self.sees_through_walls {
+            self.material(
+                kind,
+                part,
+                &[13],
+                OPAQUE,
+                &pass(Rule::DepthOnly, LIT, DEPTH, PLAIN, &[[0; 4]]),
+            )?;
+        }
         let special = |targets, masks| pass(Rule::SpecialView, targets, DEPTH, PLAIN, masks);
         // Each entry's pixel shaders write one target, but for 24, which writes two.
         // The blend is the material's; ALPHA only for "no blend" (386cfc). For the others it is more than is needed.
@@ -986,7 +1013,7 @@ impl<'r, 'a> Builder<'r, 'a> {
                 continue;
             };
             let types: BTreeSet<u8> = m.pairs().map(|(_, vertex)| vertex).collect();
-            for vertex in types {
+            for &vertex in &types {
                 match vertex {
                     vertex::SCREEN => self.screen_effect(kind, look)?,
                     0 | 1 | 2 | 11 | 21 | 28 | 29 | 47 | 48 => {
@@ -1000,7 +1027,13 @@ impl<'r, 'a> Builder<'r, 'a> {
                             },
                         )?;
                     }
-                    _ => {}
+                    // Comes with the shape that it blends: `mesh_part`.
+                    _ if types.iter().any(|&t| blended(t).contains(&vertex)) => {}
+                    _ => self.skip(format!(
+                        "no rule draws vertex type {vertex} of a `{}` that no tag names: {}",
+                        String::from_utf8_lossy(&kind),
+                        reader.map.tag(look.shaders)?.name
+                    )),
                 }
             }
         }
@@ -1331,6 +1364,8 @@ const MENU: &[u8] = &[
     2, 132, 133, 134, 135, 136, 141, 155, 199, 200, 208, 210, 213, 214, 215, 216, 217, 218, 219,
     221, 222, 223, 224, 225, 226, 227, 228, 229, 235,
 ];
+/// Copy, blur, and the copy that a glow begins with.
+const BEHIND_MENUS: &[u8] = &[2, 34, 220];
 const SHADOW_FILTERS: &[u8] = &[53, 76, 77, 78, 79, 84, 86, 87, 161, 162, 181, 182];
 const DECORATORS: &[u8] = &[47, 70, 71, 72, 73, 82, 203];
 
@@ -1476,7 +1511,38 @@ const CALLS: &[Call] = &[
             &[SHADOW_MASK, OPAQUE],
         )
     },
-    call(Rule::ShadowApply, &[85], &["shadow_variance"], "", OFF),
+    // The blur of a light's shadow sets no blending (361d41, 37f9b9). A hologram drawn before leaves its own (394d51) when
+    // nothing that casts the shadow has a solid part.
+    call(
+        Rule::ShadowApply,
+        &[85],
+        &["shadow_variance"],
+        "",
+        &[OPAQUE, ADD, PRE_MULTIPLIED],
+    ),
+    // The pass for shadows sets the first surface alone (34e90c, 361d6b, 361e50). The scene's second one stays bound if
+    // nothing between them took it away. Seen in Forge on Nebula.
+    Call {
+        rule: Rule::ShadowApply,
+        ..bare(&[52], &[16], &["shadow_mask", "normal"], DEPTH)
+    },
+    Call {
+        masks: &[NO_ALPHA, [6, 15, 15, 15], [1, 15, 15, 15]],
+        ..call(
+            Rule::ShadowApply,
+            SHADOW_FILTERS,
+            &["shadow_mask", "normal"],
+            DEPTH,
+            &[SHADOW_MASK, OPAQUE],
+        )
+    },
+    call(
+        Rule::ShadowApply,
+        &[85],
+        &["shadow_variance", "normal"],
+        "",
+        &[OPAQUE, ADD],
+    ),
     Call {
         alphas: IN_SCENE,
         masks: &[NO_ALPHA],
@@ -1528,7 +1594,8 @@ const CALLS: &[Call] = &[
         pixel: Some(157),
         ..call(Rule::SceneHelper, &[20], LIT, DEPTH, &[ADD])
     },
-    call(Rule::SceneHelper, &[1], SCREEN, "", OFF),
+    // It sets no blend (38b3b0), and what comes before it takes one from the game's data.
+    call(Rule::SceneHelper, &[1], SCREEN, "", NAMED_BLENDS),
     call(Rule::SceneHelper, &[55], LIT, DEPTH, OFF),
     call(Rule::SceneHelper, &[116, 117], GEOMETRY, DEPTH, OFF),
     Call {
@@ -1556,7 +1623,13 @@ const CALLS: &[Call] = &[
     call(Rule::SceneHelper, &[118], HOLOGRAM, "", OFF),
     call(Rule::SceneHelper, &[118], &["normal"], "", OFF),
     call(Rule::SceneHelper, &[118], &["aux_small"], "", OFF),
-    call(Rule::SceneHelper, &[118], &["shadow_variance"], "", OFF),
+    call(
+        Rule::SceneHelper,
+        &[118],
+        &["shadow_variance"],
+        "",
+        &[OPAQUE, ADD, PRE_MULTIPLIED],
+    ),
     call(
         Rule::SceneHelper,
         &[128],
@@ -1738,10 +1811,19 @@ const CALLS: &[Call] = &[
         alphas: &[0, 3],
         ..call(Rule::Menu, MENU, &["dynamic_cui_0"], "", MENU_BLENDS)
     },
-    // The blur behind a menu goes through two surfaces of its own (3f6278).
+    // The blur and the glow behind a menu go through surfaces of its own (3f3785, 3f6278, 3f73e0, 4c71e9). Their copies
+    // (3f7928) set no state at all, so they get what the menu's last shape or the scene left. Seen in Forge with four
+    // players: the first copy of the glow, with a blend of the shapes.
     Call {
-        alphas: &[0, 3],
-        ..call(Rule::Menu, &[34], &["dynamic_cui_0"], "", OFF)
+        alphas: &[0, 1, 3],
+        masks: &[ALL, NO_ALPHA],
+        ..call(
+            Rule::PostProcess,
+            BEHIND_MENUS,
+            &["dynamic_cui_0"],
+            "",
+            NAMED_BLENDS,
+        )
     },
     call(Rule::Menu, &[2], &["cui_4k"], "", OFF),
     Call {
@@ -1850,6 +1932,55 @@ mod tests {
         }
         let films: Vec<_> = crate::GAMES.iter().map(|g| (g.folder, g.films)).collect();
         assert_eq!(films, [("halo4", true), ("groundhog", false)]);
+    }
+
+    /// The two kinds that random play found on 28 December 2026: state that stays from the draw before.
+    #[test]
+    fn draws_that_set_no_state_get_what_was_left() {
+        let calls = |shader: u8, targets: &[&str]| {
+            CALLS
+                .iter()
+                .filter(|c| c.shaders.contains(&shader) && c.targets == targets)
+                .flat_map(|c| c.passes(false).into_iter().map(move |p| (c, p)))
+                .collect::<Vec<_>>()
+        };
+        for &shader in BEHIND_MENUS {
+            let passes = calls(shader, &["dynamic_cui_0"]);
+            for &mode in NAMED_BLENDS {
+                for alpha in [0, 1, 3] {
+                    for mask in [ALL, NO_ALPHA] {
+                        assert!(
+                            passes.iter().any(|(c, p)| c.blends.contains(&mode)
+                                && p.alphas.contains(&alpha)
+                                && p.masks.contains(&mask)),
+                            "{shader}: {mode}, {alpha}, {mask:?}"
+                        );
+                    }
+                }
+            }
+        }
+        // A light's shadow behind a hologram.
+        for shader in [85, 118] {
+            for mode in [OPAQUE, ADD, PRE_MULTIPLIED] {
+                let blurs = calls(shader, &["shadow_variance"]);
+                assert!(
+                    blurs.iter().any(|(c, _)| c.blends.contains(&mode)),
+                    "{shader}: {mode}"
+                );
+            }
+        }
+        // Whatever goes to a shadow surface alone also goes there with the scene's second surface.
+        for call in CALLS.iter().filter(|c| c.rule == Rule::ShadowApply) {
+            let &[first] = call.targets else { continue };
+            for &shader in call.shaders {
+                let both = calls(shader, &[first, "normal"]);
+                assert!(
+                    both.iter()
+                        .any(|(c, p)| c.no_pixel == call.no_pixel && p.depth == call.depth),
+                    "{shader} on {first}"
+                );
+            }
+        }
     }
 
     #[test]

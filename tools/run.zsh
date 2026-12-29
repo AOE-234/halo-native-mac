@@ -23,13 +23,16 @@ quick() {
   esac
 }
 locks_itself() {
-  local script=$1
-  [[ ${script:t} != (zsh|sh) ]] || script=${2:-}
-  [[ -f $script && $script == *.(zsh|sh) ]] && grep -q 'build-lock\.zsh\|halo-game\.lock' "$script"
+  local words=("$@")
+  while [[ ${words[1]:t} == (env|zsh|sh) || ${words[1]} == [A-Za-z_]*=* ]]; do shift words; done
+  local script=${words[1]:-}
+  # Not in a comment: "run it through build-lock.zsh" says the opposite.
+  [[ -f $script && $script == *.(zsh|sh) ]] && grep -v '^[[:space:]]*#' "$script" | grep 'build-lock\.zsh\|halo-game\.lock' > /dev/null
 }
 
 if [[ -z $how ]]; then
   if quick "$@" || locks_itself "$@"; then how=quick; else how=heavy; fi
 fi
 [[ $how == heavy ]] || exec "$@"
-exec nice -n 10 "$lock" --slot --max 3 --wait 3600 -- "$@"
+# HN_HAS_SLOT: a script that this one starts, or this one itself behind `env`, does not ask for a second place.
+exec nice -n 10 "$lock" --slot --max 3 --wait 3600 -- env HN_HAS_SLOT=1 "$@"

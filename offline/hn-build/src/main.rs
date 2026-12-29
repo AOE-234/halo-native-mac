@@ -6,6 +6,7 @@
 //!                                                           converts, has Apple's tools check every file, packs
 //! hn-build archive PACKAGE DIR APP [--leave-out NAME,NAME]  compiles for this GPU, as the app's prepare step does
 //! hn-build contains PACKAGE LIST.json                       every pipeline of the list is in the package
+//! hn-build shorten | manifest | finds | same | asked        a game's folder without what no draw can be given: shorten.rs
 //!
 //! `convert` needs a build with the feature `airconv`; see build.rs.
 //! Exit 0: everything asked for was made. 1: something failed and is named. 70: hull or domain shader.
@@ -14,6 +15,7 @@ mod airconv;
 mod captures;
 mod convert;
 mod list;
+mod shorten;
 mod workers;
 
 use hn_metal::prepare;
@@ -132,7 +134,12 @@ fn main() -> ExitCode {
         "convert" => convert::run(rest),
         "archive" => archive(rest),
         "contains" => contains(rest),
-        _ => Err("captures, texts, convert, archive or contains: see src/main.rs".into()),
+        "shorten" => shorten::shorten(rest),
+        "manifest" => shorten::manifest(rest),
+        "finds" => shorten::finds(rest),
+        "same" => shorten::same(rest),
+        "asked" => shorten::asked(rest),
+        _ => Err("captures, texts, convert, archive, contains, shorten, manifest, finds, same or asked: see src/main.rs".into()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

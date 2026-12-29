@@ -15,9 +15,6 @@ name = "h3-convert"
 required-features = ["airconv"]
 
 [[bin]]
-name = "h3-synth"
-
-[[bin]]
 name = "h3-import"
 
 [[bin]]
@@ -28,9 +25,6 @@ name = "h3-load"
 
 [[bin]]
 name = "h3-probe"
-
-[[bin]]
-name = "h3-replay"
 
 [dependencies]
 block2 = "0.6.2"

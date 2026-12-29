@@ -1,8 +1,7 @@
 //! A package's recipes as Metal 4 descriptors. The loader and the prepare step use the same ones, or the archive would
 //! not recognise them. Every format and blend state is filled in: Metal can also take pipelines with those left open,
 //! but aborts on them without its compiler (work/reports/05), so [`describe`] has no way to say so.
-use crate::{Device, Res, say};
-use dispatch2::DispatchData;
+use crate::{Device, Res, open_library};
 use hn_shaders::package::{Entry, Package, Recipe};
 use objc2::{rc::Retained, runtime::ProtocolObject as Obj};
 use objc2_foundation::NSString;
@@ -13,21 +12,27 @@ pub(crate) enum Descriptor {
     Render(Retained<MTL4RenderPipelineDescriptor>),
 }
 
-/// The converted shaders, opened. That compiles nothing.
-pub(crate) struct Libraries(Vec<Retained<MTL4LibraryFunctionDescriptor>>);
+/// A function's description. It belongs to no thread, but no two may use it at once.
+pub(crate) fn function(
+    name: &str,
+    library: &Obj<dyn MTLLibrary>,
+) -> Retained<MTL4FunctionDescriptor> {
+    let d = MTL4LibraryFunctionDescriptor::new();
+    d.setName(Some(&NSString::from_str(name)));
+    d.setLibrary(Some(library));
+    d.into_super()
+}
+
+/// All converted shaders of a package, for those who need every one.
+pub(crate) struct Libraries(Vec<Retained<MTL4FunctionDescriptor>>);
 
 impl Libraries {
-    /// The package's own checksum was confirmed when it was read, so Metal gets the bytes that hn-build made.
     pub fn open(device: &Device, package: &Package) -> Res<Self> {
         let one = |f: &hn_shaders::package::Function| {
-            let named = |e: String| format!("{}: {e}", f.name);
-            let library: Retained<Obj<dyn MTLLibrary>> = device
-                .newLibraryWithData_error(&DispatchData::from_bytes(&f.library))
-                .map_err(|e| named(say(&e)))?;
-            let d = MTL4LibraryFunctionDescriptor::new();
-            d.setName(Some(&NSString::from_str(&f.name)));
-            d.setLibrary(Some(&library));
-            Ok(d)
+            Ok(function(
+                &f.name,
+                &*open_library(device, &f.name, &f.library)?,
+            ))
         };
         package
             .functions
@@ -37,9 +42,9 @@ impl Libraries {
             .map(Self)
     }
 
-    fn get(&self, index: u32) -> &MTL4FunctionDescriptor {
-        // `Package` accepts no entry that points past its functions.
-        &self.0[index as usize]
+    pub fn get(&self, index: u32) -> Res<Retained<MTL4FunctionDescriptor>> {
+        let found = self.0.get(index as usize).cloned();
+        found.ok_or_else(|| "a shader that is not in the package".into())
     }
 }
 
@@ -54,7 +59,11 @@ fn plain() -> Retained<MTL4PipelineOptions> {
     o
 }
 
-pub(crate) fn describe(entry: &Entry, libraries: &Libraries) -> Descriptor {
+/// `shader` gives the function with this number in the entry's package.
+pub(crate) fn describe(
+    entry: &Entry,
+    shader: impl Fn(u32) -> Res<Retained<MTL4FunctionDescriptor>>,
+) -> Res<Descriptor> {
     let Recipe::Render {
         vertex,
         fragment,
@@ -68,15 +77,15 @@ pub(crate) fn describe(entry: &Entry, libraries: &Libraries) -> Descriptor {
             unreachable!()
         };
         let d = MTL4ComputePipelineDescriptor::new();
-        d.setComputeFunctionDescriptor(Some(libraries.get(function)));
+        d.setComputeFunctionDescriptor(Some(&*shader(function)?));
         d.setOptions(Some(&plain()));
-        return Descriptor::Compute(d);
+        return Ok(Descriptor::Compute(d));
     };
     let d = MTL4RenderPipelineDescriptor::new();
     d.setOptions(Some(&plain()));
-    d.setVertexFunctionDescriptor(Some(libraries.get(*vertex)));
+    d.setVertexFunctionDescriptor(Some(&*shader(*vertex)?));
     if let Some(f) = fragment {
-        d.setFragmentFunctionDescriptor(Some(libraries.get(*f)));
+        d.setFragmentFunctionDescriptor(Some(&*shader(*f)?));
     }
     d.setInputPrimitiveTopology(MTLPrimitiveTopologyClass(*topology as usize));
     // SAFETY: Metal checks the count and reports a bad one as an error.
@@ -104,7 +113,7 @@ pub(crate) fn describe(entry: &Entry, libraries: &Libraries) -> Descriptor {
             a.setBlendingState(MTL4BlendState::Disabled);
         }
     }
-    Descriptor::Render(d)
+    Ok(Descriptor::Render(d))
 }
 
 #[cfg(test)]

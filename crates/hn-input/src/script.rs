@@ -9,7 +9,7 @@
 //! Numbers are XInput's. A row holds until that seat's next row. Before its first row a seat is there and at rest.
 //! `off` unplugs the controller; the next ordinary row plugs it in again. Ticks are the engine's own game ticks, so what
 //! the game gets does not depend on real time.
-use crate::{Input, MotorSink, Motors, PLAYERS};
+use crate::{Input, PLAYERS};
 use hn_abi::{InputHost, services::PadState};
 use std::{fmt, str::FromStr, sync::Arc};
 
@@ -145,7 +145,7 @@ impl Script {
 
 /// Plays a [`Script`] into an [`Input`]. Do not start [`Native`](crate::Native) on the same one.
 ///
-/// Rumble works as with controllers that have motors: read it with [`Input::running_motors`] or a [`MotorSink`].
+/// Rumble works as with controllers that have motors: read it with [`Input::running_motors`] or a [`MotorSink`](crate::MotorSink).
 pub struct Playback {
     input: Arc<Input>,
     script: Script,
@@ -196,88 +196,10 @@ impl Playback {
     }
 }
 
-/// Writes down what is played, so that a [`Playback`] gives the game exactly the same again.
-///
-/// The game must read [`game`](Self::game), not the live input: it changes only in [`set_tick`](Self::set_tick), so the
-/// game sees what is written and nothing else. That makes input up to one tick older while recording. Rumble goes back
-/// to the live controllers.
-pub struct Recorder {
-    live: Arc<Input>,
-    game: Arc<Input>,
-    rows: Vec<Row>,
-    seen: [bool; PLAYERS],
-}
-
-struct Forward(Arc<Input>);
-impl MotorSink for Forward {
-    fn set(&self, player: usize, motors: Motors) {
-        self.0.rumble(player, motors.low, motors.high);
-    }
-}
-
-impl Recorder {
-    pub fn new(live: Arc<Input>) -> Self {
-        let game = Arc::new(Input::new());
-        game.set_motor_sink(Some(Box::new(Forward(live.clone()))));
-        Self {
-            live,
-            game,
-            rows: vec![],
-            seen: [false; PLAYERS],
-        }
-    }
-    pub fn game(&self) -> &Arc<Input> {
-        &self.game
-    }
-    /// Call before the game runs `tick`, on the thread that runs it. Ticks must not go back.
-    pub fn set_tick(&mut self, tick: u32) {
-        assert!(
-            self.rows.last().is_none_or(|r| r.tick <= tick),
-            "input recording: tick {tick} is in the past"
-        );
-        for seat in 0..PLAYERS {
-            let (old, pad) = (self.game.pad(seat), self.live.pad(seat));
-            if old == pad && (self.seen[seat] || pad.is_none()) {
-                continue;
-            }
-            if !self.seen[seat] && tick > 0 {
-                self.absent_at_first(seat);
-            }
-            self.seen[seat] = true;
-            self.rows.push(Row { tick, seat, pad });
-            self.game.publish(seat, pad);
-            if old.is_none() {
-                self.game.set_can_rumble(seat, self.live.can_rumble(seat));
-            }
-        }
-    }
-    /// Without this row the seat would count as there and at rest.
-    fn absent_at_first(&mut self, seat: usize) {
-        self.rows.insert(
-            0,
-            Row {
-                tick: 0,
-                seat,
-                pad: None,
-            },
-        );
-    }
-    pub fn finish(mut self) -> Script {
-        let used = self.seen.iter().rposition(|&seen| seen).unwrap_or(0);
-        for seat in (0..used)
-            .filter(|&seat| !self.seen[seat])
-            .collect::<Vec<_>>()
-        {
-            self.absent_at_first(seat);
-        }
-        Script { rows: self.rows }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{input::tests::four_players, xinput};
+    use crate::{Motors, xinput};
 
     fn pad(buttons: u16) -> Option<PadState> {
         Some(PadState {
@@ -398,43 +320,6 @@ mod tests {
         playback.set_tick(10);
         input.rumble(0, 3, 4);
         assert_eq!(input.running_motors(0), Motors { low: 3, high: 4 });
-    }
-
-    #[test]
-    fn a_recording_plays_back_as_the_game_saw_it() {
-        let live = Arc::new(Input::new());
-        let mut recorder = Recorder::new(live.clone());
-        let game = recorder.game().clone();
-        let mut seen = vec![];
-        for tick in 0..100 {
-            match tick {
-                0 => live.publish(0, pad(0)),
-                10 => live.publish(0, pad(1)),
-                20 => live.publish(3, pad(2)), // joins later; seats 1 and 2 never do
-                50 => live.publish(0, None),
-                60 => live.publish(0, pad(0)),
-                _ => {}
-            }
-            recorder.set_tick(tick);
-            live.publish(3, live.pad(3).and(pad(tick as u16))); // moves between ticks: not seen until the next
-            seen.push([0, 1, 2, 3].map(|p| game.pad(p)));
-        }
-        let script: Script = recorder.finish().to_string().parse().unwrap();
-        let input = Arc::new(Input::new());
-        let mut playback = Playback::new(input.clone(), script, 0);
-        for (tick, seen) in seen.iter().enumerate() {
-            playback.set_tick(tick as u32);
-            assert_eq!([0, 1, 2, 3].map(|p| input.pad(p)), *seen, "tick {tick}");
-        }
-    }
-
-    #[test]
-    fn rumble_reaches_the_live_controller_while_recording() {
-        let (live, told) = four_players();
-        let mut recorder = Recorder::new(Arc::new(live));
-        recorder.set_tick(0);
-        recorder.game().rumble(2, 8, 9);
-        assert_eq!(told.take(), [(2, 8, 9)]);
     }
 
     #[test]

@@ -1,9 +1,11 @@
 //! The real controllers and the real screen, as the menu and a live match see them.
 use hn_abi::{InputHost, services::PadState};
-use hn_input::{DeviceId, DeviceStatus, Input, Native, PLAYERS};
-use hn_menu::{Charge, Device, Holder, PadStyle, Screen, Seat, SeatRequest};
+use hn_input::{DeviceId, DeviceStatus, Input, Kind, Native, PLAYERS};
+use hn_menu::{Charge, Device, Holder, PadStyle, Party, Screen, Seat, SeatRequest};
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSEventMask};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSEventMask, NSRunningApplication, NSWorkspace,
+};
 use objc2_core_graphics::{
     CGDisplayCopyDisplayMode, CGDisplayMode, CGEventSource, CGEventSourceStateID, CGEventType,
     CGMainDisplayID,
@@ -15,7 +17,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-/// Current wall-clock timestamp in milliseconds since the Unix epoch.
+/// Milliseconds since 1970.
 pub fn unix_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -30,7 +32,7 @@ struct PadEvent {
     buttons: u16,
 }
 
-/// Test-only scripted controller events (`epoch,ms,seat,buttons`) for automated lobby & pause-menu checks.
+/// Buttons from a file, for checks only.
 pub struct PadScript {
     events: Vec<PadEvent>,
     fallback_to_zero: bool,
@@ -151,14 +153,42 @@ impl PadScript {
     }
 }
 
-/// The main screen as it is set now, in real dots.
-pub fn display() -> Screen {
-    let mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
+/// This screen, or else the main one, as set now, in real dots.
+pub fn display(id: Option<u32>) -> Screen {
+    let mode = id.and_then(|id| CGDisplayCopyDisplayMode(id));
+    let mode = mode.or_else(|| CGDisplayCopyDisplayMode(CGMainDisplayID()));
     let mode = mode.as_deref();
     Screen {
         width: CGDisplayMode::pixel_width(mode),
         height: CGDisplayMode::pixel_height(mode),
         hz: CGDisplayMode::refresh_rate(mode).round() as usize,
+    }
+}
+
+/// Whoever started this program may take the screen.
+pub fn give_way_to_parent() {
+    give_way_to(std::os::unix::process::parent_id());
+}
+/// This program may take the front: since macOS 14 the app in front has to agree. False when it is no app, or not yet.
+pub fn give_way_to(program: u32) -> bool {
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(program as i32);
+    let (Some(main), Some(app)) = (MainThreadMarker::new(), app) else {
+        return false;
+    };
+    NSApplication::sharedApplication(main).yieldActivationToApplication(&app);
+    true
+}
+
+/// Another app has the front. False when macOS names nobody.
+pub fn is_other_in_front() -> bool {
+    let front = NSWorkspace::sharedWorkspace().frontmostApplication();
+    front.is_some_and(|app| app.processIdentifier() != std::process::id() as i32)
+}
+/// Out of the Dock and the switcher. Main thread only.
+pub fn leave_the_dock() {
+    if let Some(main) = MainThreadMarker::new() {
+        NSApplication::sharedApplication(main)
+            .setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     }
 }
 
@@ -251,8 +281,15 @@ impl Reseat {
     /// `wanted` in player order. `patience`: a controller that has not come by then is off. Its player can still turn it
     /// on, or take another.
     pub fn new(wanted: impl IntoIterator<Item = (usize, Holder)>, patience: Duration) -> Self {
+        let mut waiting: Vec<_> = wanted.into_iter().collect();
+        // A number that two of the players have says nothing, also while only one of their controllers is there.
+        let all: Vec<_> = waiting.iter().map(|(_, h)| h.ids.clone()).collect();
+        for (_, holder) in &mut waiting {
+            let own = |id: &String| all.iter().filter(|ids| ids.contains(id)).count() == 1;
+            holder.ids.retain(own);
+        }
         Self {
-            waiting: wanted.into_iter().collect(),
+            waiting,
             given: vec![],
             began: Instant::now(),
             patience,
@@ -264,6 +301,10 @@ impl Reseat {
         self.waiting.is_empty()
             || self.began.elapsed() > self.patience
             || self.pressed.is_some_and(|at| at.elapsed() > PRESSED)
+    }
+    /// Somebody's controller is not there. After the wait here the lobby still asks for it.
+    pub fn is_awaiting(&self, party: &Party) -> bool {
+        !self.is_done() || party.missing().is_some()
     }
     /// Who has to get which place now, `age` after the start.
     fn next(&mut self, all: &[DeviceStatus], age: Duration) -> Vec<(DeviceId, usize)> {
@@ -334,8 +375,12 @@ pub struct Seats {
 impl Seats {
     pub fn new(request: &[SeatRequest]) -> Self {
         let seat = |s: &SeatRequest| {
+            // A controller of a kind that nobody knows may lack stick clicks, and then D-pad left with the left trigger
+            // is a grenade.
             let device = Device {
                 place: s.controller.into(),
+                name: s.name.clone(),
+                kind: s.kind,
                 ..Device::default()
             };
             Mutex::new((Seat::new(device), s.style.clone()))
@@ -343,6 +388,13 @@ impl Seats {
         Self {
             began: Instant::now(),
             seats: request.iter().map(seat).collect(),
+        }
+    }
+    /// Somebody has pressed Play: these are the ones who play, as many as before.
+    pub fn sit_down(&self, request: &[SeatRequest]) {
+        for (place, new) in self.seats.iter().zip(Self::new(request).seats.iter()) {
+            let new = new.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            *place.lock().unwrap_or_else(PoisonError::into_inner) = new;
         }
     }
     fn seat(&self, player: usize) -> Option<MutexGuard<'_, (Seat, PadStyle)>> {
@@ -358,6 +410,13 @@ impl Seats {
     pub fn set_style(&self, player: usize, style: PadStyle) {
         if let Some(mut seat) = self.seat(player) {
             seat.1 = style;
+        }
+    }
+
+    /// Somebody has gone on with another controller.
+    pub fn set_kind(&self, player: usize, kind: Kind) {
+        if let Some(mut seat) = self.seat(player) {
+            seat.0.device.kind = Some(kind);
         }
     }
 
@@ -414,6 +473,7 @@ mod tests {
             name: name.into(),
             twin,
             ids: ids.iter().map(|id| id.to_string()).collect(),
+            kind: None,
         }
     }
     fn look(reseat: &mut Reseat, hub: &Hub, age: Duration) {
@@ -520,6 +580,23 @@ mod tests {
     }
 
     #[test]
+    fn two_cheap_controllers_with_one_number_do_not_swap_players() {
+        let hub = Hub::new(Arc::new(Input::new()));
+        let wanted = [
+            (0, holder("Pad", 0, &["12345678"])),
+            (1, holder("Pad", 1, &["12345678"])),
+        ];
+        let mut reseat = Reseat::new(wanted, MINUTE);
+        let first = come(&hub, "Pad", &["12345678"]);
+        look(&mut reseat, &hub, SOON);
+        let second = come(&hub, "Pad", &["12345678"]);
+        look(&mut reseat, &hub, SOON);
+        assert!(reseat.is_done());
+        let places = (hub.player_of(first), hub.player_of(second));
+        assert_eq!(places, (Some(0), Some(1)));
+    }
+
+    #[test]
     fn a_press_ends_the_wait_and_latecomers_push_nobody_out() {
         let hub = Hub::new(Arc::new(Input::new()));
         let wanted = [
@@ -549,6 +626,19 @@ mod tests {
         assert_ne!(hub.player_of(c), Some(0));
     }
 
+    /// Back in the lobby one player presses a button, and the other one's wireless controller still sleeps.
+    #[test]
+    fn a_controller_the_lobby_asks_for_stays_awaited() {
+        let mut party = Party::new();
+        party.seats = vec![Seat::new(Device::default()), Seat::new(Device::default())];
+        let mut reseat = Reseat::new([(1, holder("Pro Controller 2", 0, &["b"]))], MINUTE);
+        assert!(reseat.is_awaiting(&party));
+        reseat.pressed = Instant::now().checked_sub(PRESSED * 2);
+        assert!(!reseat.is_awaiting(&party));
+        party.seats[1].online = false;
+        assert!(reseat.is_awaiting(&party));
+    }
+
     #[test]
     fn a_style_changed_in_the_match_counts_at_once() {
         let seats = Seats::new(&seats_of(2));
@@ -576,6 +666,84 @@ mod tests {
         // A player who is not there is no reason to stop.
         seats.set_style(7, PadStyle::default());
     }
+    /// In a match every controller once counted as an unknown one, because its seat did not get the name.
+    #[test]
+    fn the_left_trigger_scopes_with_the_dpad_held_left() {
+        let mut request = seats_of(3);
+        request[0].name = "Xbox Wireless Controller".into();
+        request[1].name = "DualSense Wireless Controller".into();
+        request[2].name = "Some USB Gamepad".into();
+        let seats = Seats::new(&request);
+        let input = Input::new();
+        let pull = PadState {
+            buttons: hn_menu::Control::LEFT,
+            left_trigger: 255,
+            ..PadState::default()
+        };
+        for place in 0..3 {
+            input.publish(place, Some(PadState::default()));
+            seats.pad(&input, place).unwrap();
+            input.publish(place, Some(pull));
+        }
+        for player in 0..2 {
+            let p = seats.pad(&input, player).unwrap();
+            assert_eq!(p.buttons, pull.buttons | hn_menu::Control::RIGHT_CLICK);
+            assert_eq!(p.left_trigger, 0);
+        }
+        let p = seats.pad(&input, 2).unwrap();
+        assert_eq!((p.buttons, p.left_trigger), (0, 255));
+    }
+
+    /// One seat as the lobby writes it into the request.
+    fn asked(name: &str, kind: Option<&str>) -> SeatRequest {
+        let mut seat = serde_json::to_value(&seats_of(1)[0]).unwrap();
+        seat["name"] = name.into();
+        if let Some(kind) = kind {
+            seat["kind"] = kind.into();
+        }
+        serde_json::from_value(seat).unwrap()
+    }
+    /// The names are those of hn-input's own tests (`glyphs.rs`), and what it calls each kind.
+    #[test]
+    fn no_known_controller_throws_a_grenade_with_the_dpad_held_left() {
+        let grenade = |seat: SeatRequest| {
+            let (seats, input) = (Seats::new(&[seat]), Input::new());
+            input.publish(0, Some(PadState::default()));
+            seats.pad(&input, 0).unwrap();
+            let pull = PadState {
+                buttons: hn_menu::Control::LEFT,
+                left_trigger: 255,
+                ..PadState::default()
+            };
+            input.publish(0, Some(pull));
+            seats.pad(&input, 0).unwrap().left_trigger != 0
+        };
+        for (name, kind) in [
+            ("Xbox Wireless Controller", "Xbox controller"),
+            ("GamePad-1", "Xbox 360 controller"),
+            ("DualSense Wireless Controller", "DualSense"),
+            ("Wireless Controller", "DualSense"),
+            ("Wireless Controller", "DualShock 4"),
+            ("PLAYSTATION(R)3 Controller", "DualShock 3"),
+            ("Pro Controller", "Switch Pro Controller"),
+            ("HORIPAD S", "Switch Pro Controller"),
+            ("Joy-Con (L/R)", "Joy-Con"),
+            ("Switch 2 Pro Controller", "Switch 2 Pro Controller"),
+            ("Joy-Con 2 (L/R)", "Joy-Con 2"),
+            ("Steam Controller", "Steam Controller"),
+        ] {
+            assert!(!grenade(asked(name, Some(kind))), "{name}, {kind}");
+        }
+        // One that nobody knows may lack stick clicks, and a kind that is not known here says nothing.
+        for name in ["8BitDo Ultimate 2C Wireless", "SteelSeries Nimbus"] {
+            assert!(grenade(asked(name, Some("Controller"))), "{name}");
+            assert!(grenade(asked(name, Some("From next year"))), "{name}");
+        }
+        // A request from before has no kind. Then the name tells.
+        assert!(!grenade(asked("Xbox Wireless Controller", None)));
+        assert!(grenade(asked("Wireless Controller", None)));
+    }
+
     fn seats_of(n: usize) -> Vec<SeatRequest> {
         hn_menu::split_screen(n)
             .into_iter()
@@ -584,6 +752,7 @@ mod tests {
                 controller: i as u8,
                 name: String::new(),
                 twin: 0,
+                kind: None,
                 ids: vec![],
                 team: None,
                 view,

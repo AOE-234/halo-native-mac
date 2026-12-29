@@ -1,21 +1,16 @@
-//! The user's own game files, read only: the right versions, and every function their imports name is answered.
+//! The player's own files, read only: the right versions, and every function their imports name is answered.
 use hn_abi::Win32Host;
 use hn_h4::{files, maps, menu::Menu};
-use std::path::PathBuf;
+use std::path::Path;
 
-fn halo_dir() -> PathBuf {
-    std::env::var_os("HALO_MCC_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Desktop/Projects/Halo"))
-}
-
-fn collection_path() -> PathBuf {
-    halo_dir().join("Library/Halo The Master Chief Collection")
-}
-
-fn content_path() -> PathBuf {
-    halo_dir().join("work/build/Content.json")
-}
+pub const COLLECTION: &str = concat!(
+    env!("HOME"),
+    "/Desktop/Projects/Halo/Library/Halo The Master Chief Collection"
+);
+pub const CONTENT: &str = concat!(
+    env!("HOME"),
+    "/Desktop/Projects/Halo/work/build/Content.json"
+);
 
 /// Imports that are answered only by stopping, and why that is right for now.
 const STOPS: [&str; 2] = ["__intrinsic_setjmp", "longjmp"];
@@ -24,7 +19,7 @@ const STOPS: [&str; 2] = ["__intrinsic_setjmp", "longjmp"];
 fn every_import_is_answered() {
     hn_h4::shims::install();
     hn_win32::provide(hn_math::windows::CRT_MATH);
-    let file = std::fs::read(collection_path().join(files::ENGINE.path)).unwrap();
+    let file = std::fs::read(Path::new(COLLECTION).join(files::ENGINE.path)).unwrap();
     let headers = hn_image::pe::Headers::read(hn_image::pe::Bytes(&file)).unwrap();
     // Sound, graphics, controllers, exceptions and shader tools come from other parts of the app, which stop by name in
     // `hn-win32` until those are handed in; `bink2w64.dll` is converted.
@@ -52,8 +47,8 @@ fn every_import_is_answered() {
 
 #[test]
 fn the_files_the_maps_and_the_menu() {
-    let collection = collection_path();
-    assert_eq!(files::verify_all(&collection).unwrap().len(), 2);
+    let collection = Path::new(COLLECTION);
+    assert_eq!(files::verify_all(collection).unwrap().len(), 2);
     for map in &maps::MAPS {
         assert!(
             collection.join("halo4/maps").join(map.file).is_file(),
@@ -61,7 +56,7 @@ fn the_files_the_maps_and_the_menu() {
             map.file
         );
     }
-    let menu = Menu::read(&content_path(), &hn_h4::RULES, &maps::MAPS).unwrap();
+    let menu = Menu::read(Path::new(CONTENT), &hn_h4::RULES, &maps::MAPS).unwrap();
     let mut choices = 0;
     for mode in &menu.modes {
         for rule in &mode.rules {

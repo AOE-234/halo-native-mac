@@ -1,9 +1,10 @@
 //! What the mixer costs. Every pass is one entry: how long the turn was held, and how much of that was the game's own
-//! effects (the converted Waves files).
+//! effects (the converted Waves files). And what the game gave to be heard, for each way into the speakers.
 use std::{
+    fmt,
     sync::{
-        Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU64, Ordering::*},
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU32, AtomicU64, Ordering::*},
     },
     time::Duration,
 };
@@ -23,6 +24,9 @@ pub struct Stats {
     pub gaps: AtomicU64,
     /// Nanoseconds in all passes ever.
     pub mixed: AtomicU64,
+    /// Frames that the game wrote, and the bits of the loudest sample in them. Counted before anything is muted.
+    frames: AtomicU64,
+    loudest: AtomicU32,
     kept: Mutex<Kept>,
 }
 
@@ -95,7 +99,65 @@ impl TurnReport {
     }
 }
 
+/// What the game gave to one way into the speakers. The same in a muted run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Heard {
+    pub way: &'static str,
+    pub frames: u64,
+    /// 1 is full level. 0: every sample was silence.
+    pub loudest: f32,
+    pub gaps: u64,
+}
+/// `checks/lib/common.zsh` reads this.
+impl fmt::Display for Heard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            way,
+            frames,
+            loudest,
+            gaps,
+        } = self;
+        write!(
+            f,
+            "{way}: {frames} frames, loudest {loudest:.4}, {gaps} gaps"
+        )
+    }
+}
+/// Pieces of sound in which an effect of the game left a sample that is no number.
+pub static NOT_NUMBERS: AtomicU64 = AtomicU64::new(0);
+static WAYS: Mutex<Vec<(&'static str, Arc<Stats>)>> = Mutex::new(Vec::new());
+/// The counters of the way with this name, which is new or was there before.
+pub fn way(name: &'static str) -> Arc<Stats> {
+    let mut ways = lock(&WAYS);
+    if let Some((_, stats)) = ways.iter().find(|(n, _)| *n == name) {
+        return stats.clone();
+    }
+    let stats = Arc::<Stats>::default();
+    ways.push((name, stats.clone()));
+    stats
+}
+/// Every way there was, in the order in which the game opened them.
+pub fn heard() -> Vec<Heard> {
+    let ways = lock(&WAYS);
+    ways.iter().map(|(way, stats)| stats.heard(way)).collect()
+}
+
 impl Stats {
+    pub(crate) fn wrote(&self, count: u64, frames: &[f32]) {
+        let loudest = frames.iter().fold(0.0f32, |most, s| most.max(s.abs()));
+        self.frames.fetch_add(count, Relaxed);
+        // The bits of positive numbers are in the order of the numbers.
+        self.loudest.fetch_max(loudest.to_bits(), Relaxed);
+    }
+    fn heard(&self, way: &'static str) -> Heard {
+        Heard {
+            way,
+            frames: self.frames.load(Relaxed),
+            loudest: f32::from_bits(self.loudest.load(Relaxed)),
+            gaps: self.gaps.load(Relaxed),
+        }
+    }
+
     pub(crate) fn pass(&self, turn: u64, effects: u64) {
         self.mixed.fetch_add(turn, Relaxed);
         let mut kept = lock(&self.kept);
@@ -136,6 +198,24 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_way_counts_what_the_game_gave_it() {
+        let (silent, loud) = (way("a silent way"), way("a loud way"));
+        let ring = |stats| crate::ring::Ring::new(2, 48_000, 0, stats);
+        assert!(ring(silent).push(&[0.0; 960]));
+        let loud = ring(loud);
+        assert!(loud.push(&[0.25, -0.75, f32::NAN, 0.5]));
+        assert!(loud.push(&[0.1; 2]));
+        assert!(
+            !loud.push(&vec![1.0; 1 << 17]),
+            "no room, so nothing was given"
+        );
+        let heard: Vec<String> = heard().iter().map(Heard::to_string).collect();
+        assert!(heard.contains(&"a silent way: 480 frames, loudest 0.0000, 0 gaps".into()));
+        assert!(heard.contains(&"a loud way: 3 frames, loudest 0.7500, 0 gaps".into()));
+        assert!(Arc::ptr_eq(&way("a loud way"), &way("a loud way")));
+    }
 
     #[test]
     fn a_report_counts_every_pass_once() {

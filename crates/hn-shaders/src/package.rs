@@ -15,12 +15,12 @@ use std::collections::{HashMap, HashSet};
 const MAGIC: [u8; 8] = *b"HNSHADE1";
 
 /// Magic, SHA-256 of the contents, contents.
-pub(crate) fn seal(magic: [u8; 8], body: &[u8]) -> Vec<u8> {
+pub fn seal(magic: [u8; 8], body: &[u8]) -> Vec<u8> {
     [&magic, &sha256(body).0[..], body].concat()
 }
 
 /// The contents and their checksum, or an error if a byte of the file is not as it was written.
-pub(crate) fn unseal(magic: [u8; 8], file: &[u8]) -> Res<(Digest, &[u8])> {
+pub fn unseal(magic: [u8; 8], file: &[u8]) -> Res<(Digest, &[u8])> {
     let Some((head, body)) = file.split_at_checked(40).filter(|(h, _)| h[..8] == magic) else {
         return Err("not a file of this kind".into());
     };
@@ -239,7 +239,14 @@ pub fn write_function(w: &mut Writer, f: &Function) {
 }
 
 pub fn read_function(r: &mut Reader) -> Res<Function> {
-    Ok(Function {
+    let (mut f, library) = read_apart(r)?;
+    f.library = library.to_vec();
+    Ok(f)
+}
+
+/// The same without copying the converted shader, which stays where it is.
+fn read_apart<'a>(r: &mut Reader<'a>) -> Res<(Function, &'a [u8])> {
+    let f = Function {
         name: r.text()?,
         shader: ShaderId(r.id()?),
         constant_table_index: r.u32()?,
@@ -256,7 +263,16 @@ pub fn read_function(r: &mut Reader) -> Res<Function> {
                 offset: r.u32()?,
             })
         })?,
-        library: r.bytes()?.to_vec(),
+        library: vec![],
+    };
+    Ok((f, r.bytes()?))
+}
+
+fn read_entry(r: &mut Reader) -> Res<Entry> {
+    Ok(Entry {
+        names: r.list(Reader::text)?,
+        desc: read_desc(r)?,
+        recipe: read_recipe(r)?,
     })
 }
 
@@ -399,15 +415,12 @@ impl Package {
     /// Reads a package. A changed byte anywhere is refused by its checksum before anything is looked at.
     pub fn read(file: &[u8]) -> Res<Self> {
         let (digest, body) = unseal(MAGIC, file)?;
+        Self::contents(digest, body)
+    }
+    fn contents(digest: Digest, body: &[u8]) -> Res<Self> {
         let mut r = Reader::new(body);
         let functions = r.list(read_function)?;
-        let entries = r.list(|r| {
-            Ok(Entry {
-                names: r.list(Reader::text)?,
-                desc: read_desc(r)?,
-                recipe: read_recipe(r)?,
-            })
-        })?;
+        let entries = r.list(read_entry)?;
         r.end()?;
         let p = Self {
             digest,
@@ -431,6 +444,58 @@ impl Package {
             .map(|(i, e)| (&e.desc, i))
             .collect()
     }
+}
+
+/// The sum that a package's file names at its beginning, and its contents. They are not summed up here.
+pub fn head(file: &[u8]) -> Res<(Digest, &[u8])> {
+    match file.split_at_checked(HEAD) {
+        Some((head, body)) if head[..8] == MAGIC => {
+            let mut sum = Digest([0; 32]);
+            sum.0.copy_from_slice(&head[8..]);
+            Ok((sum, body))
+        }
+        _ => Err("not a file of this kind".into()),
+    }
+}
+const HEAD: usize = 40;
+
+/// Goes through a package's file once and copies no shader: `function` gets each one's place, what is said of it, and the
+/// converted shader; `entry` each pipeline's place and the pipeline. What is wrong inside a package was found when it was
+/// [read](Package::read) in full; here only its end is watched.
+pub fn walk<'a>(
+    file: &'a [u8],
+    mut function: impl FnMut(u32, Function, &'a [u8]),
+    mut entry: impl FnMut(u32, Entry),
+) -> Res<()> {
+    let (_, body) = head(file)?;
+    let mut r = Reader::new(body);
+    let at = |r: &Reader| {
+        u32::try_from(file.len() - r.left()).map_err(|_| "a package of over 4 GB".to_owned())
+    };
+    for _ in 0..r.u32()? {
+        let place = at(&r)?;
+        let (f, library) = read_apart(&mut r)?;
+        function(place, f, library);
+    }
+    for _ in 0..r.u32()? {
+        let place = at(&r)?;
+        entry(place, read_entry(&mut r)?);
+    }
+    r.end()
+}
+
+fn from(file: &[u8], place: u32) -> Res<Reader<'_>> {
+    let rest = file.get(place as usize..);
+    rest.map(Reader::new)
+        .ok_or_else(|| format!("nothing at byte {place}"))
+}
+/// The function at a place that [`walk`] gave, and its converted shader.
+pub fn function_at(file: &[u8], place: u32) -> Res<(Function, &[u8])> {
+    read_apart(&mut from(file, place)?)
+}
+/// The pipeline at a place that [`walk`] gave.
+pub fn entry_at(file: &[u8], place: u32) -> Res<Entry> {
+    read_entry(&mut from(file, place)?)
 }
 
 #[cfg(test)]
@@ -492,6 +557,37 @@ pub(crate) mod tests {
         let back = Package::read(&p.write()).unwrap();
         assert_eq!(back, p);
         assert_eq!((back.names(), back.index().len()), (3, 2));
+    }
+
+    #[test]
+    fn a_package_is_found_piece_by_piece_as_it_was_written() {
+        let p = small();
+        let file = p.write();
+        let (mut functions, mut entries) = (vec![], vec![]);
+        let mut see = |place, mut f: Function, library: &[u8]| {
+            let (again, same) = function_at(&file, place).unwrap();
+            assert_eq!((&again, same), (&f, library));
+            f.library = library.to_vec();
+            functions.push(f);
+        };
+        walk(&file, &mut see, |place, e| {
+            assert_eq!(entry_at(&file, place).unwrap(), e);
+            entries.push(e);
+        })
+        .unwrap();
+        assert_eq!((functions, entries), (p.functions, p.entries));
+        assert_eq!(head(&file).unwrap().0, p.digest);
+        // Never past the end, whatever a place or the file says.
+        for end in 0..file.len() {
+            assert!(
+                walk(&file[..end], |_, _, _| (), |_, _| ()).is_err(),
+                "{end}"
+            );
+        }
+        for place in 0..file.len() as u32 + 9 {
+            let _ = (function_at(&file, place), entry_at(&file, place));
+        }
+        assert!(entry_at(&file, u32::MAX).is_err());
     }
 
     #[test]

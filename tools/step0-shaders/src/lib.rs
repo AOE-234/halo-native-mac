@@ -2,10 +2,7 @@
 pub mod capture;
 pub mod d3d11;
 pub mod dxbc;
-pub mod gpu;
 pub mod metal;
-pub mod ops;
-pub mod replay;
 pub mod resolved;
 pub mod sha256;
 

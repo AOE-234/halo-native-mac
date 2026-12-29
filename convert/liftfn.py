@@ -15,6 +15,7 @@ from typing import Any
 import eh
 import facts
 import hooks
+import idle
 import lift
 import slots
 from capstone import x86_const as X
@@ -47,6 +48,7 @@ class FnLifter:
         self.known: set[int] = set()  # offsets of all functions
         self.keep_flags = False  # the referee's snippets are asked for every flag at the end; Windows' rules promise none
         self.eh = eh.Survey()  # functions with handlers, from engine.py
+        self.idle = idle.places(img)  # jumps of a loop that has nothing to do
         self.twins: dict[int, Any] = {}  # functions with a second form for large groups, from coop.py
         self.by_start: dict[int, Any] = {}
         self.listed(img.functions()[0])
@@ -300,6 +302,8 @@ class FnLifter:
         if m in ("loop", "loope", "loopne"):
             also = {"loop": "", "loope": "&&(c->rflags&Y0_ZF)", "loopne": "&&!(c->rflags&Y0_ZF)"}[m]
             return f"c->rcx--;if(c->rcx{also}){{{to}}}"
+        if i.address - self.img.base in self.idle:
+            to = f"WAIT_AGAIN;{to}"
         return f"{{uint64_t F=c->rflags;if({CC[JCC[m]]}){{{to}}}}}"
 
     def call(self, i: Any, prune_ret: bool = True) -> str:

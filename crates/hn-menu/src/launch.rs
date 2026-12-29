@@ -13,6 +13,25 @@ pub enum Kind {
     Film,
 }
 
+/// Where the menu is seen and heard. The match goes to the same place.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Output {
+    /// macOS' number of the screen. It holds for as long as the screen is connected.
+    pub screen: Option<u32>,
+    /// `None`: wherever the Mac plays.
+    pub sound: Option<Sound>,
+}
+/// hn-audio's `device::State`, for the match to go on with.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sound {
+    pub screen: Option<String>,
+    #[serde(default)]
+    pub speakers: bool,
+    pub free: bool,
+    pub mac: String,
+}
+
 /// The screen the match will be on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Screen {
@@ -33,6 +52,24 @@ pub struct Picture {
     pub quality: u8,
     /// Degrees.
     pub field_of_view: u32,
+}
+
+/// A controller's kind in a file, by [`hn_input::Kind::name`].
+mod pad_kind {
+    use hn_input::Kind;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(kind: &Option<Kind>, to: S) -> Result<S::Ok, S::Error> {
+        match kind {
+            Some(kind) => to.serialize_str(kind.name()),
+            None => to.serialize_none(),
+        }
+    }
+    /// One that is not known here counts as not told.
+    pub fn deserialize<'a, D: Deserializer<'a>>(from: D) -> Result<Option<Kind>, D::Error> {
+        let name = Option::<String>::deserialize(from)?;
+        Ok(name.and_then(|name| Kind::ALL.into_iter().find(|k| k.name() == name)))
+    }
 }
 
 /// One player's part of the picture, in quarters: 2 is the whole width or height.
@@ -77,6 +114,9 @@ pub struct SeatRequest {
     pub name: String,
     #[serde(default)]
     pub twin: usize,
+    /// What it is, as hn-input knows it: many names do not say so. `None`: the name has to tell.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "pad_kind")]
+    pub kind: Option<hn_input::Kind>,
     /// Its serial number or address, where it tells one: [`hn_input::DeviceInfo::ids`]. Surer than its name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ids: Vec<String>,
@@ -120,6 +160,8 @@ pub struct LaunchRequest {
     /// The saved game to go on with, inside `private`. Only for campaigns.
     #[serde(default)]
     pub resume: Option<PathBuf>,
+    #[serde(default)]
+    pub output: Output,
 }
 
 /// A controller, as another program can find it again.
@@ -129,6 +171,8 @@ pub struct Holder {
     pub name: String,
     pub twin: usize,
     pub ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none", with = "pad_kind")]
+    pub kind: Option<hn_input::Kind>,
 }
 
 /// What a match leaves for the lobby: [`Places::leave`] and [`Places::take_left`].
@@ -263,6 +307,7 @@ impl LaunchRequest {
                     controller: controller as u8,
                     name: String::new(),
                     twin: 0,
+                    kind: None,
                     ids: vec![],
                     team: None,
                     view,
@@ -275,6 +320,7 @@ impl LaunchRequest {
             private: places.private().into(),
             film: None,
             resume: None,
+            output: Output::default(),
         }
     }
 
@@ -292,7 +338,7 @@ impl LaunchRequest {
         self.mission = saved.mission;
         self.difficulty = saved.difficulty;
         self.skulls = saved.skulls;
-        self.resume = Some(places.saved_game(&saved.name()));
+        self.resume = Some(places.saved_game(&saved.file()));
         self.check()?;
         self.check_files(places)?;
         Ok(self)
@@ -423,13 +469,6 @@ impl LaunchRequest {
             }
         }
         Ok(())
-    }
-
-    /// A name for a copy of this Forge map. `token` is one number for the whole match, `copy` counts from 1.
-    pub fn new_creation(&self, token: u32, copy: u32) -> Option<String> {
-        let map = self.map.filter(|_| self.kind == Kind::Forge)?;
-        let file = format!("{}-{map}-{token}-{copy}.mvar", self.game);
-        creation_key(&file).map(|_| format!("Creations/{file}"))
     }
 
     /// The part that `hn-abi`'s start options have room for. They have none for skulls, films, teams and the picture:

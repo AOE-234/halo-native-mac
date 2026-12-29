@@ -13,9 +13,12 @@ pub const USAGE: &str = "\
 usage: hn-app [--version | --self-test | --test-loud-stop]
        hn-app [lobby OPTIONS]       the menu; --seconds N closes it again
        hn-app play OPTIONS          a match, unseen and silent unless --window
-       hn-app warm OPTIONS          the warm-up of one game
+       hn-app warm GAME,... OPTIONS the warm-up of these games
+       hn-app look-up GAME:PART,... OPTIONS  finds every pipeline of these archives, or names what is missing
+       hn-app offers OPTIONS        everything the lobby offers, as JSON
        hn-app files LISTING OPTIONS the engine reads its own 716 files; compared with today's LISTING
        hn-app prepare [--part N] OPTIONS  builds the pipelines for this Mac (the app does this itself when it has to)
+       hn-app index FOLDER          writes the table of one game's pipelines into its folder; bundle.zsh does it
        hn-app get-ready OPTIONS     that, if it is needed, and the warm-up; tells the menu how far it is
 Folders: --game DIR (the collection), --private DIR (all that is written), --archive DIR (pipelines), --fonts DIR, --menu DIR
 Game:    --engine halo1|halo2|groundhog|halo3|halo3odst|haloreach|halo4, before the match options; without it halo3
@@ -25,8 +28,15 @@ Picture: --width N --height N --quality N --fov N --smooth
          --graphics-thread auto|on|off (Direct3D without the game's turn; auto: Halo 3, Reach, Halo 4 and Groundhog. Never Halo CE and 2)
 Unseen:  --mute (always needed), --input SCRIPT, --end-tick N, --seconds N, --shots N,N,... --frames DIR
 On screen: --window [--screen-mode NAME] at 3840 x 2160, or else all of the biggest screen, 120 Hz, with sound unless --mute; live controllers
+Checking: --strict (what was not built ahead ends the match, as every check wants it; without it, it is left out of the
+         picture and written down)
 Measuring: --log FILE (every picture), --quiet-speakers (the whole sound, but nothing is heard), --yield (ends as soon as
-         somebody touches the Mac), --menu-at STEP (with --request: opens the menu for 4 seconds, as Escape does)";
+         somebody touches the Mac), --menu-at STEP (with --request: opens the menu for 4 seconds, as Escape does)
+Tests:   --lobby-script FILE, --pause-script FILE (scripted controller presses, `epoch,ms,seat,buttons`), --script-epoch N
+         --over-at EPOCH:STEP (that match ends at this step, as if by itself)
+         --ahead (loads and waits; a line on the input lets it go: `play`, or the request in one line)
+Helpers: --report (prepare says how far it is, in lines that the menu reads), --verify-part SUM/DIGEST (with --part:
+         checks a pack that was just built; prepare starts itself with it)";
 
 /// Where everything lies.
 #[derive(Clone, Debug)]
@@ -84,6 +94,8 @@ pub struct Options {
     pub shots: Vec<u32>,
     pub frames: PathBuf,
     pub window: bool,
+    /// A missing piece of the picture ends the match. For every check, never for a match that somebody plays.
+    pub strict: bool,
     /// The size was given in words, so no other will do.
     pub exact_size: bool,
     pub screen_mode: Mode,
@@ -93,6 +105,8 @@ pub struct Options {
     pub give_way: bool,
     /// For `prepare`: tells the menu how far it is.
     pub report: bool,
+    /// Nobody has pressed Play yet: [`crate::ahead`].
+    pub ahead: bool,
     pub part: Option<usize>,
     pub verify_part: Option<String>,
     /// Test-only scripted controller CSV for the lobby (`epoch,ms,seat,buttons`).
@@ -101,6 +115,8 @@ pub struct Options {
     pub pause_script: Option<PathBuf>,
     /// Epoch index forwarded to `--pause-script` across lobby-launched matches.
     pub script_epoch: usize,
+    /// For checks: the match with this epoch counts as over by itself at this step.
+    pub over_at: Option<(usize, u32)>,
 }
 
 /// Inside `Halo Native.app` the pipelines and fonts lie in its own Resources.
@@ -140,6 +156,15 @@ impl Options {
         Ok(())
     }
 
+    /// The same options with what the menu says now. For a match that was loaded ahead.
+    pub fn with(&self, request: &LaunchRequest) -> Result<Self, String> {
+        let mut o = self.clone();
+        o.take(request)?;
+        o.mute = o.silent || request.volume.is_none();
+        o.table.settings.volume = Some(o.volume);
+        Ok(o)
+    }
+
     pub fn read(args: &[String]) -> Result<Self, String> {
         let (start, table) = presets::guardian_2p();
         let resources = resources();
@@ -173,17 +198,20 @@ impl Options {
             shots: vec![],
             frames: PathBuf::new(),
             window: false,
+            strict: false,
             exact_size: false,
             screen_mode: Mode::default(),
             log: None,
             graphics_thread: None,
             give_way: false,
             report: false,
+            ahead: false,
             part: None,
             verify_part: None,
             lobby_script: None,
             pause_script: None,
             script_epoch: 0,
+            over_at: None,
         };
         let mut size = None;
         let mut args = args.iter();
@@ -192,9 +220,11 @@ impl Options {
                 "--mute" => Some(&mut o.silent),
                 "--quiet-speakers" => Some(&mut o.quiet_speakers),
                 "--window" => Some(&mut o.window),
+                "--strict" => Some(&mut o.strict),
                 "--smooth" => Some(&mut o.table.settings.smooth),
                 "--yield" => Some(&mut o.give_way),
                 "--report" => Some(&mut o.report),
+                "--ahead" => Some(&mut o.ahead),
                 _ => None,
             };
             if let Some(switch) = switch {
@@ -231,6 +261,12 @@ impl Options {
                 "--lobby-script" => o.lobby_script = Some(value.into()),
                 "--pause-script" => o.pause_script = Some(value.into()),
                 "--script-epoch" => o.script_epoch = number!(),
+                "--over-at" => {
+                    let (epoch, step) =
+                        value.split_once(':').ok_or("--over-at needs EPOCH:STEP")?;
+                    let number = |n: &str| n.parse().map_err(|_| format!("--over-at: {n}"));
+                    o.over_at = Some((number(epoch)? as usize, number(step)?));
+                }
                 "--skulls" => o.skulls = number!(),
                 "--resume" => o.resume = Some(value.into()),
                 "--film" => o.film = Some(value.into()),
@@ -303,7 +339,9 @@ impl Options {
             return Err("--shots needs --frames".into());
         }
         o.mute = o.silent || o.request.as_ref().is_some_and(|r| r.volume.is_none());
-        settings.volume = (!o.mute).then_some(o.volume);
+        // Also when muted: the speakers are off then (`uses_silent_audio`), or `hn_audio` turns the sound down. An engine
+        // that is told 0 mixes nothing, and no muted run could show that a game has sound.
+        settings.volume = Some(o.volume);
         for (name, folder) in o.folders.all() {
             if !folder.is_absolute() {
                 return Err(format!("{name} needs a full path"));
@@ -352,7 +390,7 @@ fn first(engine: &str) -> Result<MatchOptions, String> {
     })
 }
 
-/// Refuses a place to write in that belongs to somebody else: the collection, Halo Couch's folders with the user's saves, and
+/// Refuses a place to write in that belongs to somebody else: the collection, Halo Couch's folders with the player's saves, and
 /// his other games. Links are followed, and parts that are not there yet are kept as they are.
 fn may_write(name: &str, place: &Path, game: &Path) -> Result<(), String> {
     fn resolve(path: &Path) -> Result<PathBuf, String> {
@@ -379,7 +417,7 @@ fn may_write(name: &str, place: &Path, game: &Path) -> Result<(), String> {
         desktop.join("Projects/Halo"),
         game.to_owned(),
     ];
-    // A Halo Couch link counts even when it leads nowhere: the user's saves stay there after the app itself has moved.
+    // A Halo Couch link counts even when it leads nowhere: the player's saves stay there after the app itself has moved.
     let couch = |f: &Path| f.join("Halo Couch.app").symlink_metadata().is_ok();
     let taken = theirs
         .iter()
@@ -429,7 +467,7 @@ mod tests {
                 couch.join("not there/a.csv"),
                 home.join("Desktop/Games/a.csv"),
                 home.join("desktop/GAMES/a.csv"),
-                home.join("Desktop/Projects/other-tool/../Halo/a.csv"),
+                home.join("Desktop/Projects/prev Pan Fix/../Halo/a.csv"),
                 PathBuf::from("/g/a.csv"),
             ] {
                 let why = words(name, place.clone()).unwrap_err();
@@ -469,7 +507,8 @@ mod tests {
             read("--game /g --mute --players 4 --width 1920 --height 1080 --shots 5,9 --frames /f")
                 .unwrap();
         assert_eq!((o.start.players, o.table.settings.width), (4, 1920));
-        assert_eq!((o.shots, o.table.settings.volume), (vec![5, 9], None));
+        assert_eq!((&o.shots, o.table.settings.volume), (&vec![5, 9], Some(80)));
+        assert!(o.mute && o.uses_silent_audio());
         let o = read("--game /g --window").unwrap();
         assert_eq!(
             (o.table.settings.width, o.table.settings.height),
@@ -505,8 +544,15 @@ mod tests {
     }
 
     #[test]
+    fn a_match_is_strict_only_when_told_so() {
+        assert!(!read("--game /g").unwrap().strict, "a double click");
+        assert!(!read("--game /g --window").unwrap().strict);
+        assert!(read("--game /g --mute --strict").unwrap().strict);
+    }
+
+    #[test]
     fn cli_mute_silences_windowed_request_in_either_order() {
-        let dir = std::env::temp_dir().join(format!("hn-opt-mute-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hn-mute-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let req_path = dir.join("match.json");
         let base = LaunchRequest {
@@ -524,6 +570,7 @@ mod tests {
                 controller: 0,
                 name: "Pad".into(),
                 twin: 0,
+                kind: None,
                 ids: vec![],
                 team: None,
                 view: hn_menu::View {
@@ -546,6 +593,7 @@ mod tests {
             private: "/p".into(),
             film: None,
             resume: None,
+            output: Default::default(),
         };
         std::fs::write(&req_path, base.to_json().unwrap()).unwrap();
         let p = req_path.display();
@@ -558,13 +606,13 @@ mod tests {
         }
         let o = read(&format!("--request {p} --window")).unwrap();
         assert!(!o.silent && !o.mute && !o.uses_silent_audio() && o.volume == 80);
-        let req_zero = req_path.with_file_name("match-zero.json");
+        let none = dir.join("0.json");
         let zero = LaunchRequest {
             volume: None,
             ..base
         };
-        std::fs::write(&req_zero, zero.to_json().unwrap()).unwrap();
-        let o = read(&format!("--request {} --window", req_zero.display())).unwrap();
+        std::fs::write(&none, zero.to_json().unwrap()).unwrap();
+        let o = read(&format!("--request {} --window", none.display())).unwrap();
         assert!(!o.silent && o.mute && !o.uses_silent_audio() && o.volume == 0);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -118,6 +118,37 @@ fn direct_input_is_there_and_empty() {
     });
 }
 
+/// Five engines hold FMOD only to unpack sound files. With a device they would open a second sound output.
+#[test]
+fn the_list_of_sound_devices_is_empty_for_games_that_do_not_ask() {
+    game(|g| {
+        let create = import(g, "ole32.dll", "CoCreateInstance");
+        g.call_at(import(g, "ole32.dll", "CoInitializeEx"), &[0, 2]);
+        let (ids, out) = (g.call("calloc", &[4, 8]), g.call("calloc", &[1, 8]));
+        // MMDeviceEnumerator, then IMMDeviceEnumerator.
+        for (n, half) in [
+            0x467c_e52f_bcde_0395u64,
+            0x2e69_9192_57c4_3d8e,
+            0x4f35_9614_a956_64d2,
+            0xe617_36b6_8dde_46a7,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            put(ids + 8 * n as u64, half);
+        }
+        assert_eq!(g.call_at(create, &[ids, 0, 0x17, ids + 16, out]), 0);
+        let list = word(out);
+        assert_eq!(g.method(list, 4, &[0, 0, out]), 0x8007_0490, "to play");
+        assert_eq!(word(out), 0);
+        assert_eq!(g.method(list, 5, &[ids, out]), 0x8007_0490, "by its text");
+        assert_eq!(g.method(list, 3, &[2, 1, out]), 0);
+        let all = word(out);
+        put(out, 9);
+        assert_eq!((g.method(all, 3, &[out]), word(out) as u32), (0, 0));
+    });
+}
+
 #[test]
 fn parts_the_app_hands_in_are_found() {
     game(|g| {

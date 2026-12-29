@@ -152,7 +152,9 @@ impl TurnScheduler for Turns {
     }
 }
 
-// --- the C names, as Step 0's converter writes them ---
+// --- the C names. Today's converter writes only `solo_wanted`, `solo_waiting`, `solo_give_way` and
+// `solo_wait_again` (`convert/include/converted.h`); `solo_enter`, `solo_enter_after` and `solo_leave` are what
+// Step 0's converter wrote, as its programs in `tools/step0-tso-6b` still do ---
 
 #[unsafe(no_mangle)]
 extern "C" fn solo_enter() {

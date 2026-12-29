@@ -228,10 +228,13 @@ impl ShapeList {
                 .map(|c| (c.format != 0).then_some(Format(c.format)))
                 .collect();
             let (depth, _) = formats::depth_format(desc.dsv_format)?;
-            // A list names one depth format, and the game may draw with the other one: they have the same pipelines
-            // (`archive::other_depth`).
+            // A list names one depth format, and the game may draw with the other one, or without a depth buffer: they
+            // have the same pipelines (`archive::other_depths`).
             let depths: &[_] = match Format::from(depth) {
                 _ if depth == MTLPixelFormat::Invalid => &[None],
+                DEPTH | DEPTH_ALONE if formats.iter().any(Option::is_some) => {
+                    &[Some(DEPTH), Some(DEPTH_ALONE), None]
+                }
                 DEPTH | DEPTH_ALONE => &[Some(DEPTH), Some(DEPTH_ALONE)],
                 _ => {
                     return Err(format!(
@@ -345,7 +348,8 @@ mod tests {
         }
     }
 
-    /// Both depth formats, for a list that names only one of them, and alone.
+    /// Both depth formats, for a list that names only one of them, and alone. And two colours without any depth buffer: one
+    /// colour alone is in every list anyway.
     #[test]
     fn depth_with_and_without_a_stencil() {
         let list = ShapeList::for_package(&crate::archive::tests::package(&[20])).unwrap();
@@ -360,6 +364,18 @@ mod tests {
                 assert!(list.find(&shape).is_some(), "{shape:?}");
             }
         }
+        let mut two = crate::archive::tests::package(&[20]);
+        let Recipe::Render { colors, .. } = &mut two.entries[0].recipe else {
+            unreachable!()
+        };
+        colors.push(colors[0]);
+        let flat = Shape::Render {
+            colors: vec![Some((color, KEEP)); 2],
+            depth: None,
+            samples: 1,
+        };
+        let list = ShapeList::for_package(&two).unwrap();
+        assert!(list.find(&flat).is_some(), "{flat:?}");
         let sixteen = crate::archive::tests::package(&[55]);
         assert!(ShapeList::for_package(&sixteen).is_err());
     }

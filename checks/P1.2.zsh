@@ -3,7 +3,7 @@
 # usage: checks/P1.2.zsh [WORK_DIR]      WORK_DIR/target is the Cargo target
 #        HN_PARTS="rules lab": only these parts, which is never a pass
 # About a minute. Nothing here is expected to crash: a throw that nobody may catch ends with a sentence and exit code 70.
-# Not done here, on project policy: 100,000 throws (10,000 instead) and the speed of 24 functions.
+# Not done here, on the player's 7:24 PM order of 24 December 2026: 100,000 throws (10,000 instead) and the speed of 24 functions.
 set -eu -o pipefail
 source ${0:A:h}/lib/common.zsh
 here=${0:A:h:h}

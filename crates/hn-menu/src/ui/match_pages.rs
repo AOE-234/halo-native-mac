@@ -1,6 +1,18 @@
 //! What is painted over a match: its menu, and the picture while it loads.
 use super::{Rect, draw::*, lobby::mode_name, native::*};
-use crate::{Zone, room::volume_words};
+use crate::{Zone, volume_words};
+
+/// What the settings say about the volume.
+pub(super) fn about_volume(sound: &str) -> String {
+    let mut text = String::from("How loud the games are. ");
+    if !sound.is_empty() {
+        text += &format!("Sound: {sound}. ");
+    }
+    text + "Your Mac’s own volume stays as it is. You can change this in a match too: press Start."
+}
+
+/// In place of a map's name.
+const FILM: &str = "Saved film";
 
 impl Canvas<'_> {
     pub(super) fn match_menu(&mut self) {
@@ -38,7 +50,11 @@ impl Canvas<'_> {
             bold(23).spaced(1.5).min(22),
             ink,
         );
-        let name = &room.plan.level().name;
+        let name = if room.film {
+            FILM
+        } else {
+            &room.plan.level().name
+        };
         label(
             name,
             r(x, card.y + 54., wide, 54),
@@ -53,7 +69,10 @@ impl Canvas<'_> {
         };
         let players = room.party.seats.len();
         let s = if players == 1 { "" } else { "s" };
-        let about = format!("{mode}  ·  {players} player{s}");
+        let about = match room.film {
+            true => format!("{players} player{s}"),
+            false => format!("{mode}  ·  {players} player{s}"),
+        };
         label(
             &about,
             r(x, card.y + 108., wide, 34),
@@ -73,7 +92,10 @@ impl Canvas<'_> {
         }
         let tip = match missing {
             _ if room.away => Some("Press any button to come back to the match.".into()),
-            Some(_) => Some("Turn it on, or press A on another controller to take over.".into()),
+            Some(_) => Some(
+                "Turn it on, plug it in, or press A or × on another controller to take over."
+                    .into(),
+            ),
             None => room.mission_tip().map(str::to_owned),
         };
         if let Some(tip) = tip {
@@ -85,11 +107,12 @@ impl Canvas<'_> {
             label(&tip, area.inset_by(18., 0.), style, GOLD);
             self.describe(area, tip);
         }
-        self.hints(&[
-            (Press::Yes, "Return", "Select"),
-            (Press::Back, "Esc", "Resume"),
-            (Press::Start, "", "Resume"),
-        ]);
+        let mut hints = vec![(Press::Yes, "Return", "Select")];
+        // Without somebody the match goes on only with the line that is held, or from the keyboard.
+        if missing.is_none() || room.keys {
+            hints.extend([(Press::Back, "Esc", "Resume"), (Press::Start, "", "Resume")])
+        }
+        self.hints(&hints);
         if room.party.hold_fraction(room.now) > 0. {
             self.moves(self.frame)
         }
@@ -135,10 +158,15 @@ impl Canvas<'_> {
         let room = self.room;
         let p = &room.plan;
         let f = self.frame;
+        // Behind a film there is no map's picture.
+        let picture = match room.film {
+            true => "backdrop".into(),
+            false => format!("loading-{}", p.key()),
+        };
         self.art
-            .paint_backdrop(&format!("loading {}", p.key()), f, || {
+            .paint_backdrop(&format!("loading {picture}"), f, || {
                 fill(f, INK, 0.);
-                self.image(&format!("loading-{}", p.key()), f, false);
+                self.image(&picture, f, false);
                 gradient(f, INK.alpha(0.1), INK.alpha(0.75));
                 // Under the writing.
                 gradient(
@@ -154,7 +182,7 @@ impl Canvas<'_> {
             });
         self.image("logo", r(LEFT, 40, 230, 56), true);
         let players = room.party.seats.len();
-        if players > 1 && !room.stopping {
+        if players > 1 && !room.stopping && !room.film {
             let area = r(1120, 40, 368, 207);
             self.screen_shares(area);
         }
@@ -168,7 +196,7 @@ impl Canvas<'_> {
             self.describe(band, tip);
         }
         eyebrow(&p.game().name, LEFT, 588., 840.);
-        let name = &p.level().name;
+        let name = if room.film { FILM } else { &p.level().name };
         label(name, r(LEFT, 620, WIDE, 84), heading(72).min(36), TEXT);
         let mode = if p.mode().mode == 1 {
             mode_name(p)
@@ -176,9 +204,14 @@ impl Canvas<'_> {
             p.match_name()
         };
         let s = if players == 1 { "" } else { "s" };
-        let about = format!("{mode}  ·  {players} player{s}");
+        let (about, goal) = match room.film {
+            true => ("Player 1 steers".into(), ""),
+            false => (
+                format!("{mode}  ·  {players} player{s}"),
+                crate::Objective::objective(p),
+            ),
+        };
         label(&about, r(LEFT, 706, WIDE, 40), bright(27).min(22), BLUE);
-        let goal = crate::Objective::objective(p);
         label(goal, r(LEFT, 748, WIDE, 36), small(24).min(22), SECONDARY);
         self.describe(r(LEFT, 588, WIDE, 196), format!("{name}. {about}. {goal}"));
         let track = r(LEFT, 806, WIDE, 6);
@@ -211,4 +244,11 @@ impl Canvas<'_> {
         }
         self.moves(r(LEFT, 800, WIDE, 84));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn the_settings_name_the_sound_device_if_there_is_one() {
+    assert!(about_volume("LG TV").contains("Sound: LG TV. "));
+    assert!(!about_volume("").contains("Sound"));
 }

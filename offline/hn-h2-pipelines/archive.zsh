@@ -2,7 +2,8 @@
 # The parent check holds a build slot. Use --exclusive for a timed load.
 set -eu -o pipefail
 cd ${0:A:h:h:h}
-B=${HN_BUILD:-./build}
+source checks/lib/common.zsh
+B=${HN_BUILD:-$HOME/Desktop/Projects/halo-native/build}
 H=$B/h2 T=$B/h2-3 A=$B/h2-archive
 bin=$T/target/release
 tool=$bin/hn-h2-pipelines
@@ -57,6 +58,9 @@ for shard in $parts; do
     "$bin/hn-build" contains "$shard/halo2.package" "$shard/pipelines.json"
 done
 [[ $1 == load ]] || exit 0
+# The app copies of this run. Their Metal caches go again, however it ends.
+made=()
+trap 'for one in $made; do clean_metal_cache $one; done' EXIT
 for shard in $parts; do
     n=$(jq -er '.pipelines|length|select(.>0 and .<=10000)' "$shard/pipelines.json")
     out=$T/${shard:t}
@@ -65,6 +69,7 @@ for shard in $parts; do
     grep -qx 'checksum confirmed' "$out.preflight.log"
     grep -q "^loaded $n of $n pipelines," "$out.preflight.log"
     app=$("$fresh" make "$T" "$stage")
+    made+=("$app")
     "$fresh" run "$app" "$out" "$blocked" $args
     cat "$out.log" "$out.compiler.txt"
     grep -qx 'checksum confirmed' "$out.log"

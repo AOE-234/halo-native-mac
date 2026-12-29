@@ -1697,8 +1697,9 @@ fn run(ring: &'static Ring) {
 
 static RING: OnceLock<&'static Ring> = OnceLock::new();
 
-/// Before the program ends: what is noted is done. An engine that does not end in time may go on noting, so this waits
-/// for a while only.
+/// Before the program ends: what is published is done. Up to 511 words noted after the last publish (a `Present` is one)
+/// are not waited for, which is harmless at the end of a match. An engine that does not end in time may go on noting, so
+/// this waits for a while only.
 pub fn finish_notes() {
     let Some(ring) = RING.get() else { return };
     let (end, began) = (ring.head.0.load(Acquire), Instant::now());

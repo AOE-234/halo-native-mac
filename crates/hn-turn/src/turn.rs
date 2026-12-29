@@ -352,6 +352,20 @@ fn enter_with(me: &Me, again: Again) {
     me.holds.set(true);
 }
 
+/// While a match loads: how long the thread inside is left alone by one that comes back with work.
+const HURRY: u64 = 2_000;
+
+/// While a match loads, one thread shows the loading page again and again, and the others read and unpack. Each of those
+/// comes back many thousand times and waited 100 µs for the page each time: up to half of all loading.
+fn patience_now(patience: u64, loads: bool) -> u64 {
+    // A shorter patience than a turn is a looking thread's own.
+    if loads && patience >= TURN {
+        HURRY
+    } else {
+        patience
+    }
+}
+
 /// Waits for the turn, and leaves the thread inside alone until its turn has lasted `patience` nanoseconds.
 pub fn enter_after(patience: u64) {
     let me = me();
@@ -359,6 +373,7 @@ pub fn enter_after(patience: u64) {
         loud_stop("hn-turn: a thread asked for the turn it already has");
     }
     let looks = patience < TURN;
+    let patience = patience_now(patience, hn_abi::loading::now());
     enter_with(me, Again { patience, looks });
 }
 

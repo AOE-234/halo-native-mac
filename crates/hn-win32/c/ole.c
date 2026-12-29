@@ -26,7 +26,7 @@ static void h_CoCreateInstance(y0_ctx* c) {
     // MMDeviceEnumerator, bcde0395-e52f-467c-8e3d-c4579291692e.
     static const uint8_t sound_devices[16] = { 0x95, 0x03, 0xde, 0xbc, 0x2f, 0xe5, 0x7c, 0x46, 0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e };
     if (!memcmp(g, sound_devices, 16)) { RET(c, hn_w32_sound_devices(c, c->r9, out)); return; }
-    // hn-audio and hn-input will bring their own classes. "Not registered" would be a made-up answer until then.
+    // The sound devices above are the only class there is. For any other, "not registered" would be a made-up answer.
     y0_fatal("unfinished function ole32.dll!CoCreateInstance for class {%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x}", *(const uint32_t*)g,
              *(const uint16_t*)(g + 4), *(const uint16_t*)(g + 6), g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]);
 }

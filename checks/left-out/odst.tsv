@@ -1,0 +1,139 @@
+# At most so often, what the list leaves out, why it may. Read by checks/left-out.py.
+4	a shape without a pixel shader, on the colour formats [10] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+4	a shape without a pixel shader, on the colour formats [28] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+3	a shape without a pixel shader, on the colour formats [29, 24] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+1	a shape without a pixel shader, on the colour formats [29] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+4	a shape without a pixel shader, on the colour formats [] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+13	tried: ActiveCamo: rmbk has no shaders for entry 12 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+4	tried: ActiveCamo: rmbk has no shaders for entry 12 on vertex type 2	the maps hold no shaders for this step, so the engine has nothing to draw with
+6	tried: ActiveCamo: rmcs has no shaders for entry 12 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+211	tried: ActiveCamo: rmhg has no shaders for entry 12 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+88	tried: ActiveCamo: rmhg has no shaders for entry 12 on vertex type 2	the maps hold no shaders for this step, so the engine has nothing to draw with
+9	tried: ActiveCamo: rmsh has no shaders for entry 12 on vertex type 16	the maps hold no shaders for this step, so the engine has nothing to draw with
+4	tried: ActiveCamo: rmtr has no shaders for entry 12 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+9	tried: Albedo: rmsh has no shaders for entry 1 on vertex type 16	the maps hold no shaders for this step, so the engine has nothing to draw with
+10	tried: DynamicLight: rmbk has no shaders for entry 17 on vertex type 0	the maps hold no shaders for this step, so the engine has nothing to draw with
+28	tried: DynamicLight: rmbk has no shaders for entry 17 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+4	tried: DynamicLight: rmbk has no shaders for entry 17 on vertex type 2	the maps hold no shaders for this step, so the engine has nothing to draw with
+10	tried: DynamicLight: rmbk has no shaders for entry 9 on vertex type 0	the maps hold no shaders for this step, so the engine has nothing to draw with
+28	tried: DynamicLight: rmbk has no shaders for entry 9 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+4	tried: DynamicLight: rmbk has no shaders for entry 9 on vertex type 2	the maps hold no shaders for this step, so the engine has nothing to draw with
+6	tried: DynamicLight: rmfl has no shaders for entry 17 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+6	tried: DynamicLight: rmfl has no shaders for entry 9 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+9	tried: DynamicLight: rmsh has no shaders for entry 17 on vertex type 16	the maps hold no shaders for this step, so the engine has nothing to draw with
+9	tried: DynamicLight: rmsh has no shaders for entry 9 on vertex type 16	the maps hold no shaders for this step, so the engine has nothing to draw with
+27	tried: Fading: rmsh has no shaders for entry 18 on vertex type 16	the maps hold no shaders for this step, so the engine has nothing to draw with
+10	tried: HudCamera: rmbk has no shaders for entry 10 on vertex type 0	the maps hold no shaders for this step, so the engine has nothing to draw with
+28	tried: HudCamera: rmbk has no shaders for entry 10 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+4	tried: HudCamera: rmbk has no shaders for entry 10 on vertex type 2	the maps hold no shaders for this step, so the engine has nothing to draw with
+9	tried: HudCamera: rmsh has no shaders for entry 10 on vertex type 16	the maps hold no shaders for this step, so the engine has nothing to draw with
+10	tried: MotionBlur: rmbk has no shaders for entry 3 on vertex type 0	the maps hold no shaders for this step, so the engine has nothing to draw with
+15	tried: MotionBlur: rmbk has no shaders for entry 3 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+10	tried: MotionBlur: rmbk has no shaders for entry 4 on vertex type 0	the maps hold no shaders for this step, so the engine has nothing to draw with
+15	tried: MotionBlur: rmbk has no shaders for entry 4 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+10	tried: MotionBlur: rmbk has no shaders for entry 5 on vertex type 0	the maps hold no shaders for this step, so the engine has nothing to draw with
+28	tried: MotionBlur: rmbk has no shaders for entry 5 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+4	tried: MotionBlur: rmbk has no shaders for entry 5 on vertex type 2	the maps hold no shaders for this step, so the engine has nothing to draw with
+11	tried: MotionBlur: rmbk has no shaders for entry 6 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+4	tried: MotionBlur: rmbk has no shaders for entry 6 on vertex type 2	the maps hold no shaders for this step, so the engine has nothing to draw with
+9	tried: MotionBlur: rmsh has no shaders for entry 1 on vertex type 16	the maps hold no shaders for this step, so the engine has nothing to draw with
+9	tried: MotionBlur: rmsh has no shaders for entry 5 on vertex type 16	the maps hold no shaders for this step, so the engine has nothing to draw with
+20	tried: ShadowGenerate: rmbk has no shaders for entry 10 on vertex type 0	the maps hold no shaders for this step, so the engine has nothing to draw with
+56	tried: ShadowGenerate: rmbk has no shaders for entry 10 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+8	tried: ShadowGenerate: rmbk has no shaders for entry 10 on vertex type 2	the maps hold no shaders for this step, so the engine has nothing to draw with
+18	tried: ShadowGenerate: rmsh has no shaders for entry 10 on vertex type 16	the maps hold no shaders for this step, so the engine has nothing to draw with
+10	tried: StaticLighting: rmbk has no shaders for entry 3 on vertex type 0	the maps hold no shaders for this step, so the engine has nothing to draw with
+15	tried: StaticLighting: rmbk has no shaders for entry 3 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+10	tried: StaticLighting: rmbk has no shaders for entry 4 on vertex type 0	the maps hold no shaders for this step, so the engine has nothing to draw with
+15	tried: StaticLighting: rmbk has no shaders for entry 4 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+10	tried: StaticLighting: rmbk has no shaders for entry 5 on vertex type 0	the maps hold no shaders for this step, so the engine has nothing to draw with
+28	tried: StaticLighting: rmbk has no shaders for entry 5 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+4	tried: StaticLighting: rmbk has no shaders for entry 5 on vertex type 2	the maps hold no shaders for this step, so the engine has nothing to draw with
+11	tried: StaticLighting: rmbk has no shaders for entry 6 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+4	tried: StaticLighting: rmbk has no shaders for entry 6 on vertex type 2	the maps hold no shaders for this step, so the engine has nothing to draw with
+9	tried: StaticLighting: rmsh has no shaders for entry 5 on vertex type 16	the maps hold no shaders for this step, so the engine has nothing to draw with
+10	tried: Water: rmw  has no shaders for entry 10 on vertex type 18	the maps hold no shaders for this step, so the engine has nothing to draw with
+1	unused: custom shared pixel, entry 10	not examined; as it was on 27 December 2026
+1	unused: custom vertex, entry 14, type 0; halogram vertex, entry 14, type 0; shader vertex, entry 14, type 0	not examined; as it was on 27 December 2026
+1	unused: custom vertex, entry 3, type 2; halogram vertex, entry 3, type 2; shader vertex, entry 3, type 2	not examined; as it was on 27 December 2026
+1	unused: custom vertex, entry 4, type 2; halogram vertex, entry 4, type 2; shader vertex, entry 4, type 2	not examined; as it was on 27 December 2026
+1	unused: custom vertex, entry 6, type 0; halogram vertex, entry 6, type 0; shader vertex, entry 6, type 0	not examined; as it was on 27 December 2026
+1	unused: custom vertex, entry 7, type 0; halogram vertex, entry 7, type 0; shader vertex, entry 7, type 0	not examined; as it was on 27 December 2026
+1	unused: custom vertex, entry 8, type 0; halogram vertex, entry 8, type 0; shader vertex, entry 8, type 0	not examined; as it was on 27 December 2026
+1	unused: custom_templates pixel, entry 1	not examined; as it was on 27 December 2026
+4	unused: custom_templates pixel, entry 14	not examined; as it was on 27 December 2026
+1	unused: custom_templates pixel, entry 14; shader_templates pixel, entry 14	not examined; as it was on 27 December 2026
+1	unused: custom_templates pixel, entry 17	not examined; as it was on 27 December 2026
+1	unused: custom_templates pixel, entry 17; halogram_templates pixel, entry 17; shader_templates pixel, entry 17	not examined; as it was on 27 December 2026
+3	unused: custom_templates pixel, entry 17; shader_templates pixel, entry 17	not examined; as it was on 27 December 2026
+4	unused: custom_templates pixel, entry 3	not examined; as it was on 27 December 2026
+4	unused: custom_templates pixel, entry 4	not examined; as it was on 27 December 2026
+9	unused: custom_templates pixel, entry 6; custom_templates pixel, entry 7; custom_templates pixel, entry 8	not examined; as it was on 27 December 2026
+1	unused: custom_templates pixel, entry 9	not examined; as it was on 27 December 2026
+1	unused: custom_templates pixel, entry 9; halogram_templates pixel, entry 9; shader_templates pixel, entry 9	not examined; as it was on 27 December 2026
+3	unused: custom_templates pixel, entry 9; shader_templates pixel, entry 9	not examined; as it was on 27 December 2026
+1	unused: decal vertex, entry 0, type 5	not examined; as it was on 27 December 2026
+1	unused: decal vertex, entry 0, type 6	not examined; as it was on 27 December 2026
+1	unused: engine 52 shadow_geometry pixel, entry 0	not examined; as it was on 27 December 2026
+1	unused: engine 63 player_emblem_screen pixel, entry 0	not examined; as it was on 27 December 2026
+1	unused: engine 64 implicit_hill pixel, entry 0	not examined; as it was on 27 December 2026
+1	unused: engine 64 implicit_hill vertex, entry 0, type 20	not examined; as it was on 27 December 2026
+1	unused: foliage vertex, entry 1, type 0	not examined; as it was on 27 December 2026
+1	unused: foliage vertex, entry 1, type 2	not examined; as it was on 27 December 2026
+1	unused: foliage vertex, entry 18, type 0	not examined; as it was on 27 December 2026
+1	unused: foliage vertex, entry 18, type 2	not examined; as it was on 27 December 2026
+1	unused: foliage vertex, entry 3, type 0	not examined; as it was on 27 December 2026
+1	unused: foliage vertex, entry 3, type 2	not examined; as it was on 27 December 2026
+1	unused: foliage vertex, entry 4, type 0	not examined; as it was on 27 December 2026
+1	unused: foliage vertex, entry 4, type 2	not examined; as it was on 27 December 2026
+1	unused: foliage vertex, entry 5, type 0	not examined; as it was on 27 December 2026
+1	unused: foliage vertex, entry 5, type 2	not examined; as it was on 27 December 2026
+1	unused: foliage vertex, entry 6, type 0	not examined; as it was on 27 December 2026
+1	unused: foliage vertex, entry 6, type 2	not examined; as it was on 27 December 2026
+1	unused: foliage vertex, entry 7, type 0	not examined; as it was on 27 December 2026
+1	unused: foliage vertex, entry 7, type 1	not examined; as it was on 27 December 2026
+1	unused: foliage vertex, entry 7, type 2	not examined; as it was on 27 December 2026
+1	unused: foliage vertex, entry 8, type 0	not examined; as it was on 27 December 2026
+1	unused: foliage vertex, entry 8, type 1	not examined; as it was on 27 December 2026
+1	unused: foliage vertex, entry 8, type 2	not examined; as it was on 27 December 2026
+8	unused: halogram_templates pixel, entry 14	not examined; as it was on 27 December 2026
+3	unused: halogram_templates pixel, entry 14; shader_templates pixel, entry 14	not examined; as it was on 27 December 2026
+2	unused: halogram_templates pixel, entry 17	not examined; as it was on 27 December 2026
+3	unused: halogram_templates pixel, entry 17; shader_templates pixel, entry 17	not examined; as it was on 27 December 2026
+36	unused: halogram_templates pixel, entry 3	not examined; as it was on 27 December 2026
+2	unused: halogram_templates pixel, entry 3; shader_templates pixel, entry 3	not examined; as it was on 27 December 2026
+36	unused: halogram_templates pixel, entry 4	not examined; as it was on 27 December 2026
+2	unused: halogram_templates pixel, entry 4; shader_templates pixel, entry 4	not examined; as it was on 27 December 2026
+1	unused: halogram_templates pixel, entry 5	not examined; as it was on 27 December 2026
+20	unused: halogram_templates pixel, entry 6; halogram_templates pixel, entry 7; halogram_templates pixel, entry 8	not examined; as it was on 27 December 2026
+1	unused: halogram_templates pixel, entry 6; halogram_templates pixel, entry 7; halogram_templates pixel, entry 8; shader_templates pixel, entry 6; shader_templates pixel, entry 7; shader_templates pixel, entry 8	not examined; as it was on 27 December 2026
+2	unused: halogram_templates pixel, entry 9	not examined; as it was on 27 December 2026
+3	unused: halogram_templates pixel, entry 9; shader_templates pixel, entry 9	not examined; as it was on 27 December 2026
+1	unused: particle_templates pixel, entry 0	not examined; as it was on 27 December 2026
+43	unused: particle_templates pixel, entry 2	not examined; as it was on 27 December 2026
+1	unused: shader vertex, entry 13, type 0; terrain vertex, entry 13, type 0	not examined; as it was on 27 December 2026
+1	unused: shader vertex, entry 13, type 1; terrain vertex, entry 13, type 1	not examined; as it was on 27 December 2026
+1	unused: shader vertex, entry 13, type 2; terrain vertex, entry 13, type 2	not examined; as it was on 27 December 2026
+5	unused: shader_templates pixel, entry 1	not examined; as it was on 27 December 2026
+5	unused: shader_templates pixel, entry 13	not examined; as it was on 27 December 2026
+51	unused: shader_templates pixel, entry 14	not examined; as it was on 27 December 2026
+50	unused: shader_templates pixel, entry 17	not examined; as it was on 27 December 2026
+189	unused: shader_templates pixel, entry 3	not examined; as it was on 27 December 2026
+189	unused: shader_templates pixel, entry 4	not examined; as it was on 27 December 2026
+8	unused: shader_templates pixel, entry 5	not examined; as it was on 27 December 2026
+91	unused: shader_templates pixel, entry 6; shader_templates pixel, entry 7; shader_templates pixel, entry 8	not examined; as it was on 27 December 2026
+50	unused: shader_templates pixel, entry 9	not examined; as it was on 27 December 2026
+1	unused: terrain vertex, entry 1, type 2	not examined; as it was on 27 December 2026
+1	unused: terrain vertex, entry 17, type 2; terrain vertex, entry 9, type 2	not examined; as it was on 27 December 2026
+1	unused: terrain vertex, entry 3, type 2	not examined; as it was on 27 December 2026
+1	unused: terrain vertex, entry 4, type 2	not examined; as it was on 27 December 2026
+1	unused: terrain vertex, entry 5, type 2	not examined; as it was on 27 December 2026
+1	unused: terrain vertex, entry 6, type 0	not examined; as it was on 27 December 2026
+1	unused: terrain vertex, entry 6, type 2	not examined; as it was on 27 December 2026
+1	unused: terrain vertex, entry 7, type 0	not examined; as it was on 27 December 2026
+1	unused: terrain vertex, entry 7, type 1	not examined; as it was on 27 December 2026
+1	unused: terrain vertex, entry 7, type 2	not examined; as it was on 27 December 2026
+1	unused: terrain vertex, entry 8, type 0	not examined; as it was on 27 December 2026
+1	unused: terrain vertex, entry 8, type 2	not examined; as it was on 27 December 2026
+1	unused: terrain_templates pixel, entry 13	not examined; as it was on 27 December 2026
+3	unused: terrain_templates pixel, entry 6; terrain_templates pixel, entry 7; terrain_templates pixel, entry 8	not examined; as it was on 27 December 2026

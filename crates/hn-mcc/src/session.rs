@@ -190,6 +190,9 @@ impl Session {
     }
 
     pub fn change(&self, next: i32) {
+        if let Some(loads) = loads(next) {
+            hn_abi::loading::set(loads);
+        }
         match next {
             1 | 9 => {
                 self.loaded.store(true, Release);
@@ -260,6 +263,11 @@ impl Session {
         Some(save.last)
     }
 
+    /// A map was asked for, and has neither come nor taken too long.
+    pub fn is_saving(&self) -> bool {
+        lock(&self.save).waiting.is_some()
+    }
+
     /// The only timer needed in normal play is an outstanding save.
     pub fn save_timeout(&self) -> u64 {
         let save = lock(&self.save);
@@ -293,7 +301,7 @@ impl Session {
         true
     }
 
-    /// The engine hands over its layout, asked for or not.
+    /// The engine hands over its layout. One that no save is waiting for is dropped.
     pub fn layout(&self, layout: Object<'_>) {
         let Some((number, _)) = lock(&self.save).waiting.take() else {
             return;
@@ -304,6 +312,10 @@ impl Session {
         };
         note!("Forge save {number}: {done:?}");
         lock(&self.save).done = Some((number, done));
+        // Leaving waits for this.
+        if self.leave.load(Acquire) {
+            self.signal_control();
+        }
     }
 
     fn keep_layout(&self, layout: Object<'_>, number: u32) -> HostResult<String> {
@@ -332,5 +344,28 @@ impl Session {
     pub fn fail(&self, error: HostError) {
         note!("stopped: {error}");
         self.end(NOT_STARTED, error.0);
+    }
+}
+
+/// Does the engine load from this stage on, or play? The others change nothing.
+fn loads(stage: i32) -> Option<bool> {
+    match stage {
+        0 => Some(true),
+        1 | 5 | 9 | 10 | 13 => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_hurry_ends_before_the_first_step_of_play() {
+        let mut loads = false;
+        // Loading, all loaded, play, the end; then the next map of a mission.
+        let told = [0, 7, 1, 10, 5, 0, 1].map(|stage| {
+            loads = super::loads(stage).unwrap_or(loads);
+            loads
+        });
+        assert_eq!(told, [true, true, false, false, false, true, false]);
     }
 }

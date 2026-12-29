@@ -3,10 +3,13 @@
 One line each, so nobody repeats it. Newest job last.
 
 **Topic index (jump by area):**
-- **Graphics & Shaders:** `Step 0, job 2b` (compile counting, depth bias), `ODST-GPU-FAULT` (timeout vs page fault, bounds), `Halo 2's lit smoke`, `Halo 2's Anniversary pipelines by rule`, `SHORTER SHADERS` (`airconv`, SLPVectorizer, `-O3`, `stage_in`), `Cheaper Direct3D calls`, `Metal 4 commit feedback`, `10WH` (GPU hunt, `DontCare`, HUD blurs), `Groundhog's unread HUD blurs`, `Drawing queue and camera turns`
-- **CPU, Turns & Converter:** `Step 2, P2.6` (16 MB stack), `BOOT-ODST-REACH` (`pace.rs`, `GetTickCount`), `BOOT-H4-GH` (Capstone flags, spin loops, limiter), `WIRE-HV-6A` (Hypervisor VM-exit cost, turn length, `apart.rs`), `Clocks and build settings for the M5 Pro` (`cntvct_el0`, `-mcpu=apple-m5`), `OPT-CPU-APART-AUDIO-HOT` (`SeqCst` ring, Vorbis, mixer), `OPT-CPU-LIFT-AND-PGO` (`LOOK_AT`, PGO staleness, `seen.py`)
+- **Graphics & Shaders:** `Step 0, job 2b` (compile counting, depth bias), `ODST-GPU-FAULT` (timeout vs page fault, bounds), `Halo 2's lit smoke`, `Halo 2's Anniversary pipelines by rule`, `Halo CE's Anniversary pipelines by rule`, `Halo 2's black pieces`, `SHORTER SHADERS` (`airconv`, SLPVectorizer, `-O3`, `stage_in`), `Cheaper Direct3D calls`, `Metal 4 commit feedback`, `10WH` (GPU hunt, `DontCare`, HUD blurs), `Groundhog's unread HUD blurs`, `Drawing queue and camera turns`, `The audit, lists`
+- **CPU, Turns & Converter:** `The waits between Play and the first picture` (lobby countdowns, limiter, drawing loop), `Step 2, P2.6` (16 MB stack), `BOOT-ODST-REACH` (`pace.rs`, `GetTickCount`), `BOOT-H4-GH` (Capstone flags, spin loops, limiter), `WIRE-HV-6A` (Hypervisor VM-exit cost, turn length, `apart.rs`), `Clocks and build settings for the M5 Pro` (`cntvct_el0`, `-mcpu=apple-m5`), `OPT-CPU-APART-AUDIO-HOT` (`SeqCst` ring, Vorbis, mixer), `OPT-CPU-LIFT-AND-PGO` (`LOOK_AT`, PGO staleness, `seen.py`), `Lockdown spawn`, `The crowded second after the spawn`
 - **Warm-up & Metal Archives:** `Step 2, P1.6` (serial archive build), `Tracks 4A-2 and 4B-2` (LMDB shard cap), `H3-FINAL` (`settle.rs`, `LEFT_OVER`, 25 s soak), `MERGE-7A` (Reach/ODST sweeps), `MERGE-7B` (`copies.json`, `pipelines.json`), `WARM-UP LAUNCH 1` (`every_copy`, serial warm-up, notch), `OPT-AGX-PSOS-AND-DEPTH` (AGX variant footprint limit), `IMP-TRACK-4` (`<6 x half>` ODST shader, `metal-validate` batching, H1 Anniversary free combination)
-- **Tooling, Builds & Checks:** `Step 2, P2.6` (`lldb` hang), `BOOT-ODST-REACH` (`vmmap` Rosetta), `MERGE-7A` (merge pitfalls, APFS clone `out/modules`), `Clocks and build settings` (`lto = "thin"`), `SHORTER SHADERS` (`libairconv.a` relink), `10WH` (comparing GPU runs), `Drawing queue and camera turns` (warm clone `out/modules`)
+
+- **CPU, Turns & Converter:** `Step 2, P2.6` (16 MB stack), `BOOT-ODST-REACH` (`pace.rs`, `GetTickCount`), `BOOT-H4-GH` (Capstone flags, spin loops, limiter), `WIRE-HV-6A` (Hypervisor VM-exit cost, turn length, `apart.rs`), `Clocks and build settings for the M5 Pro` (`cntvct_el0`, `-mcpu=apple-m5`), `OPT-CPU-APART-AUDIO-HOT` (`SeqCst` ring, Vorbis, mixer), `OPT-CPU-LIFT-AND-PGO` (`LOOK_AT`, PGO staleness, `seen.py`), `Lockdown spawn`, `The crowded second after the spawn`
+- **Warm-up & Metal Archives:** `The match's window at once` (Space or not), `Ready at once` (what may run side by side), `Opening the graphics files before a match` (SHA-256, threads), `Step 2, P1.6` (serial archive build), `Tracks 4A-2 and 4B-2` (LMDB shard cap), `H3-FINAL` (`settle.rs`, `LEFT_OVER`, 25 s soak), `MERGE-7A` (Reach/ODST sweeps), `MERGE-7B` (`copies.json`, `pipelines.json`), `WARM-UP LAUNCH 1` (`every_copy`, serial warm-up, notch), `OPT-AGX-PSOS-AND-DEPTH` (AGX variant footprint limit), `IMP-TRACK-4` (`<6 x half>` ODST shader, `metal-validate` batching, H1 Anniversary free combination)
+- **Tooling, Builds & Checks:** `Step 2, P2.6` (`lldb` hang), `BOOT-ODST-REACH` (`vmmap` Rosetta), `MERGE-7A` (merge pitfalls, APFS clone `out/modules`), `Clocks and build settings` (`lto = "thin"`), `SHORTER SHADERS` (`libairconv.a` relink), `10WH` (comparing GPU runs), `Drawing queue and camera turns` (warm clone `out/modules`), `Measuring on the screen`, `The audit, checks and tests`
 
 ## Step 0, job 2b (real shaders, 24 December 2026)
 
@@ -49,7 +52,7 @@ One line each, so nobody repeats it. Newest job last.
 
 ## BOOT-H4-GH (Halo 4 and Halo 2 Anniversary multiplayer start, 24 December 2026)
 
-- **Believing capstone about flags:** it says vector compares (`cmpps`, `cmpss` and the like) and `prefetchw` write the processor's flags. They do not. The converter then dropped a loop's own `sub`, and Halo 4 read past its data when the players appeared (caught fault, function `a8e320`). First worked around in `offline/hn-h4-gh-pipelines/convert.py`, then fixed at the root in `convert/liftfn.py:33,118-121` (tested in `convert/tests/test_running.py:19-82`), and all 7 engines plus `MOPP.dll` were re-lifted after the fix (companion DLLs scanned with 0 hits).
+- **Believing capstone about flags:** it says vector compares (`cmpps`, `cmpss` and the like) and `prefetchw` write the processor's flags. They do not. The converter then dropped a loop's own `sub`, and Halo 4 read past its data when the players appeared (caught fault, function `a8e320`). First worked around in `offline/hn-h4-gh-pipelines/convert.py`, then fixed at the root in `convert/liftfn.py:33,154` (tested in `convert/tests/test_running.py:19-82`), and all 7 engines plus `MOPP.dll` were re-lifted after the fix (companion DLLs scanned with 0 hits).
 - **Taking every small loop that writes no memory for a wait:** some of them walk a list or count, and gave the turn away on each round, so physics nearly stood still (`a835b0`; Groundhog `a84780`).
 - **Handing over the turn at a spin loop's jump back:** Groundhog's lock (`2743f8`) counts itself in before it waits, so the thread that it waits for waited too: always stuck at step 355. The turn is now handed over at the loop's `pause`.
 - **Listing any object material on any vertex type** so that nothing is missing: five times as many pipelines, for four that were asked for. The rules that were missing were the write masks that a pass leaves for the next one, the volume fog's own pass, and three kinds of tag.
@@ -222,3 +225,90 @@ One line each, so nobody repeats it. Newest job last.
 - **Replacing a hot function of the engine by hand:** the group that grows (`groundhog.dll+0x34ff94` and below) is flat. In `0x386cc0` and `0x386f64`, its two busiest, no instruction has more than about 5% of the function's samples.
 - **Comparing pictures of the same steps between two runs with one seed:** after the spawn the runs drift apart (82 against 96 million instructions at steps 644 to 663). Compare instructions at the same number of words noted for Direct3D: a straight line then leaves 0.1 million of noise.
 - **A run without a window as a timing:** `off_screen` waits for the GPU and copies 33 MB for each picture on the pictures' thread. Leave that copy out in a measuring build.
+
+## Halo 2's black pieces and missing weapon (28 December 2026)
+
+- **A race in the queue of the drawing notes (`apart.rs`):** Halo CE and Halo 2 never use it. What differed from picture to picture was where the engine puts each object's bones in its one buffer.
+- **The fast pages for rewritten buffers running out:** that buffer never uses them. The engine updates it (`UpdateSubresource`), so it was cut to the declared 3,200 of its 65,536 bytes in every picture.
+- **One good picture of an older version as proof that a change brought the fault:** about one picture in five looked good with it as well. Take ten pictures in a row.
+- **Judging single pictures by how much is flat and dark:** good pictures of dark missions have up to 48%, bad ones of Metropolis 0 to 65%. Compare neighbouring pictures of a player who stands still instead (`checks/steady.py`).
+
+## The audit, lists (27 and 28 December 2026)
+
+- **Listing a draw from its own call alone** (blending, masks, surfaces, a mesh's streams from the pass name and the recordings): a carried flag (cloth, one stream), Halo 4's glow behind a menu and a shadow outline were missing, and stopped matches. Ask what the call leaves as the draw before set it.
+- **A replay that passes as proof that a missing piece is repaired:** Halo 4's Forge stop comes about one time in three. Ask the list whether it has the piece.
+- **Guessing that a `D3DCompile` text of 20,521 bytes of zeros was one nobody had recorded:** Halo 2 reads `cache.pck` through one reader without a lock, so another thread moved it. Twelve repeats did not show it; a 0.3 s pause between opening and reading did, every time (`crates/hn-h2/src/packs.rs`).
+- **Walking by script to Halo CE's bridge or to glass in Halo 2:** not reached. The runs do not repeat exactly, because a crewman stands elsewhere each time.
+
+## The audit, checks and tests (27 and 28 December 2026)
+
+- **A save check that changed the note to ten minutes** so that its own 45-second checkpoint counted: it hid that a run under a minute was written over. Check with what a player does.
+- **A muted run to hear whether there is sound:** `--mute` also set the engine's own volume to 0, so it mixed silence. The engine keeps its volume now; only the speakers are off.
+- **`( part ) || bad+=(...)` in zsh:** `set -e` is off inside the part. `final-gate.zsh` ran all its games that way.
+- **An array with an empty word used as `$name`:** zsh drops the word. `LOBBY-SWITCH.zsh` never began its mission. Write `"${name[@]}"`.
+- **A test that sets a controller's value itself, then presses at once:** Apple reports no value that an app sets itself; it is read when the controller comes, 1 in 100 before the press. Pause 50 ms.
+- **A test that asks in the same moment whether a killed program is gone:** it may still answer until macOS has cleared it away.
+- **Tests that remove a common folder after their turn** while the next makes its own inside: "Invalid argument", 1 run in 200. Two threads making one folder at once was not the cause.
+- **Judging `h2-33-still` on a busy Mac:** it draws 25 pictures a second and fails for too few different ones. The check now says "not judged" (exit 3).
+- **Removing a name as unused on one branch, then joining** with a branch that uses it: no conflict, no build. Build after every join, not only each crate's commit.
+- **Naming the cause of Halo 4's stop at the end of a match** (SIGBUS at 0x5a0000d64368, report 98) from the address alone: it is `halo4.dll`'s read-only data, 0x18 behind the method table that a destroyed setting of a sound effect leaves in its memory. That fits Wwise's memory manager taking a free block off its list (+0x99da4e), but any write through such a left-over pointer gives the same address. The net now says registers, callers and the memory they point at. Do not guess a repair before one such log.
+
+## The waits between Play and the first picture (report 100, 28 and 29 December 2026)
+
+- **The countdown of Halo 3's and ODST's own lobby as the cause of the 1.05 s before loading** (`halo3+4417c`, `halo3odst+46878`): it never runs there. Its number goes from -1 straight to 0.
+- **Making the lobby's first once-a-second look due at once** (`halo3+122fc`, `halo3odst+12a8c`): it writes in the same moment as the player is let in, 1.00 s after the engine's start, but the second stays when it comes earlier. Something else of the same clock lets the player in. Not found.
+- **Turning off Halo 2's picture limiter until all is loaded** (`halo2+6bf940`, its own switch at 15e40b8): four times as many rounds, not a millisecond less. Its sleeps only showed that the lobby waits. After the countdown about 1.4 s remain in which nobody reads or computes, while the lobby asks whether every machine is ready (893160). Not found.
+- **Answering "yes, begin" for the one function that waits 2.0 s after loading** (Halo 3, ODST, Reach, Halo 4, Groundhog): the drawing thread asks the same time by itself and kept the picture black, so the match ran unseen for two seconds, and the steam and brightness at step 300 were off (3.96 where 3.0 is the limit). The noted time itself is set back now, for all who ask it.
+- **Leaving out Halo 2's 2.0 s after loading:** for more than a second it hides the engine's own blue "Connecting to session" page. It stays.
+- **Judging a start by its first picture:** that one can be black. Compare pictures at the same steps with the old program.
+- **The engine's clock running ahead while it loads:** Halo CE gets much slower and Halo 2 hangs. End a wait at its own place.
+- **Leaving Halo 3's drawing loop to `convert/waits.py`:** the same loop also draws, so it is not a wait loop. The jumps stand by hand in `convert/idle.py`.
+- **Another rule of ours in an engine with a profile:** `compile.py` took the function behind it for a stranger and refused the profile. It now knows the other name.
+- **Taking a rule out again:** `relift-coop-engines.zsh` stops while the old archive still names it. Remove that archive first.
+
+## Loading a match ahead (28 December 2026)
+
+- **Letting a loaded match wait only by holding the engine's turn:** the threads that wait for it look every 100 µs and cost processor time. The whole program is stopped (`SIGSTOP`) instead: 0.0%.
+- **Lifting macOS's background class of a match** with `beginActivity`, `setpriority(..., 0)` or by finishing the start of its `NSApplication`: it stays in class 6. `task_policy_set` with `TASK_FOREGROUND_APPLICATION` does it (a fixed loop: 252 to 127 ms).
+- **Asking macOS whether the battery is charging:** it says yes while the battery falls beside a weak charger (100 to 85%). The falling percentage is what counts (`hn-app/src/spare.rs`).
+
+## A sound sooner (28 December 2026, work/reports/104)
+
+- **A smaller sound queue than 40.7 ms, of a fixed size:** computed from ten recorded matches, not built. On a busy Mac passes begin 20 to 50 ms late at 99%, and today's queue has gaps there already. 4 ms less adds gaps, 12 ms less also in the calmest Haven, where one pass was 30 ms late. Only a queue that starts full and shrinks while all is calm added none.
+- **Judging sound gaps with other work on the Mac:** the same Countdown had 0, 13 and 15 gaps with the same program. Note the load beside every count.
+- **A smaller buffer of the sound device:** not built. Apple's headers and TN2321 do not say that the size holds for one program alone.
+
+## Opening the graphics files before a match (28 December 2026, report 101)
+
+- **Looking for a way to open an archive without macOS adding up SHA-256:** there is none. It does not check the file: Metal opens every converted shader inside the archive as a library and names it by its sum (`MTL4ArchiveImpl::loadFromURL` to `MTLLibraryBuilder::newLibraryWithData`). The headers have one call, `newArchiveWithURL:error:`, and no option. It is paid at each opening, also of the same file in the same process (20, 15, 17 ms).
+- **Taking pipelines out on eight threads:** they wait for each other in the driver. Halo 3's 11,893: 822 ms on one thread, 555 on two, 474 on three, 507 on four, 600 on eight. Opening files does get faster with each thread up to eight.
+- **A list of what each map draws with for Halo 3 and ODST:** not made. All pieces of both are out 0.3 to 0.7 s after the engine has begun to load, which takes it seven.
+- **Fewer threads for opening the files, so that the engine starts sooner:** Halo CE, five starts each: its start-up code had run after 26, 30, 29 and 29 ms with 1, 2, 4 and 8 threads (middle values). Everything was there after 561, 390, 272 and 196 ms. Eight stay.
+
+## Ready at once (29 December 2026, report 106)
+
+- **Sharing the driver's own programs out to four processes:** each had its quarter after 12 s instead of 34 for all in one, but each has a file of its own (`functions.data` to `functions3.data`), and the next single process made 2,330 programs again, for 10 s. In one process the driver works them off one after the other, whoever asks: about 20 s in an app that macOS has never seen. Threads in one process do share the file.
+- **Looking the pipelines up on threads:** 6 processes took 19 s, 3 processes with 2 threads each 49 s. On the three threads of `take_ahead` one look takes 225 µs, on one thread 130. Processes do not stand in each other's way, and those that only look up leave no file.
+- **One program per game for the warm-up, and opening its archives for it:** it reads only what the packages say. Once for all games it takes 4.5 s one after the other where the driver has its programs, and less on threads.
+- **Nine builders for the graphics after a macOS update:** 1,442 pipelines a second against 1,510 with six. Six are in now; three were 1.6 times slower on the same parts. Rows with different parts say little: two rows with three builders gave 1,016 and 600.
+
+## Shorter lists of prepared graphics (29 December 2026, report 107)
+
+- **One pipeline for all that are byte for byte the same program with the same state** (S11-03): not done. Three short parts of Reach, built twice with and without them, side by side: 13,451 to 11,305 pipelines (-16%), but only -6% MB and -8% seconds (single pairs from -13% to +1%). Metal keeps equal code nearly once already.
+
+## The match's window at once (29 December 2026, report 108)
+
+- **The match in a full-screen Space of its own** (`space-direct-minimum-3`, until this day): taken out after one run on the television, both ways in turn. 1.07 to 1.18 s from Play to the first picture, against 0.28 s. The desktop with whatever is open on it was seen for about 0.25 s at every way back and at Restart. No picture gained by it: 1 of 1,199 refreshes missed against 0, both "Direct" by Apple's own display. Its composited fallback went with it.
+- **Watching the windows (macOS' list, many times a second) while pictures are counted:** about two missed pictures a second, whatever the window; next to none as soon as the watching stops. `run.py` stops it for the ten seconds that count.
+- **Showing the match's pictures during the slide into its own Space, and dropping our 0.3 s before it:** not built. The slide of about 1 s stays on the way there and back; a window over the lobby's needs none.
+- **The lobby showing the match's first pictures (IOSurface) until the match's window stands:** not built. A second way for pictures through another program, only to hide a slide that is gone.
+- **The window made before Play, while the match waits:** not built. A stopped program that macOS knows as an app is asked to quit at a log-out and cannot answer. Making it takes about 40 ms for macOS to know the app and 8 ms for the window (measured, unseen: `hn-present-check window`).
+- **A window above all others (`BorderlessDirect`, level 26) for play:** whatever app the players go to stays under it, and a window that leaves its level lands on top of the next one. On the ordinary level macOS puts the other app in front by itself.
+- **`fullScreenAuxiliary` over the lobby's Space:** the lobby has no Space. It is a window without a frame on the desktop.
+
+## Restart without waiting for the old engine (29 December 2026, report 109)
+
+- **The next match beside the old one that still ends:** not built. Halo 3, ODST, Reach and Halo 4 hand over a mission's last checkpoint 2 s after they were told to end. A match that had started by then would find another file in its place, or have its own written over. "Return to lobby" does not do it either: Play waits.
+- **Loading it ahead into copies meanwhile (`Loaded ahead`):** the old match finishes its film in the folder that was copied, so the copy is void and the match starts anew.
+- **Ending the old one sooner:** Halo 3 finishes its film only after its results. Cut off before, it is a `.temp` that no menu lists.
+- **Telling macOS once that a match is in front:** not enough. Its window goes, and macOS makes a background app of it (8 to 20 pictures a second). It is said again until the engine has ended.

@@ -17,7 +17,7 @@ crate=crates/hn-menu
 manifest=(--locked --manifest-path $crate/Cargo.toml)
 step() { print -r -- "== $*" }
 fail() { print -r -- "FAILED: $*"; exit 1 }
-# the user's game files must be the same before and after: name, size and time of everything these tests go near.
+# The player's files must be the same before and after: name, size and time of everything these tests go near.
 theirs() {
   find $halo/work/build/Content.json $halo/work/build/Assets $halo/work/build/Fonts $halo/work/catalog $halo/runtime/Players/Lobby.json -type f -exec stat -f '%N %z %m' {} + | sort
   stat -f '%N %m' $halo/runtime $halo/runtime/Players
@@ -36,7 +36,10 @@ for line in open(sys.argv[1]):
     m = json.loads(line)
     if m.get("executable") and m["target"]["kind"] == ["test"]:
         print(m["target"]["name"], m["executable"])' $tmp/built > $tmp/programs
-  [[ $(wc -l < $tmp/programs | tr -d ' ') == 5 ]] || fail "expected 5 test programs"
+  # By name, so that one that was deleted fails as well. A new one is added here.
+  local wanted=(buttons catalog checkpoints desk old_files paint places plan room)
+  local found=(${(f)"$(cut -d' ' -f1 $tmp/programs | sort)"})
+  [[ "$found" == "$wanted" ]] || fail "test programs: $found; wanted: $wanted"
   local name program names=() pids=() bad=()
   while read -r name program; do
     ( cd $crate; $program --nocapture ) > $tmp/test-$name 2>&1 & pids+=($!); names+=($name)
@@ -100,7 +103,7 @@ for i in {1..$#parts}; do
 done
 (( ! $#bad )) || fail "$bad"
 
-step "the user's game files are as they were"
+step "the player's files are as they were"
 theirs | cmp - $tmp/theirs || fail "something in $halo changed"
 print "$(wc -l < $tmp/theirs | tr -d ' ') paths, same size and time"
 
@@ -108,5 +111,5 @@ step "crash reports"
 sleep 5 # macOS writes them a moment later
 new=$(comm -13 <(print -r -- $before) <(reports))
 print -r -- "new reports from any program: ${new:-none}"
-! print -r -- $new | grep -qE '^(hn|catalog|paint|places|plan|room|clang|rustc|cargo|MTLCompilerService|gpuEvent)' || fail "one of ours crashed"
+! print -r -- $new | grep -qE '^(hn|buttons|catalog|checkpoints|desk|old_files|paint|places|plan|room|clang|rustc|cargo|MTLCompilerService|gpuEvent)' || fail "one of ours crashed"
 print "P5.5 PASSED"

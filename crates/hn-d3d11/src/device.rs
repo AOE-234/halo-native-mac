@@ -317,7 +317,6 @@ host_fn! {
     }
 }
 
-/// Reads a render target or writable view of a 2D texture. Also gives its shape in `D3D11_SRV_DIMENSION`'s numbers.
 /// The view dimension on the 2D texture that a 1D one really is: 2 and 3 are a 1D texture and an array of them.
 fn flat_dimension(t: &Texture, asked: u32) -> Res<u32> {
     match (t.line, asked) {
@@ -327,6 +326,7 @@ fn flat_dimension(t: &Texture, asked: u32) -> Res<u32> {
     }
 }
 
+/// Reads a render target or writable view of a 2D texture. Also gives its shape in `D3D11_SRV_DIMENSION`'s numbers.
 fn target(of: &Object, desc: Option<RtvDesc>, bind: u32) -> Res<(RtvDesc, Range, u32)> {
     let What::Texture2D(t) = &of.what else {
         return Err("only 2D textures are supported here".into());

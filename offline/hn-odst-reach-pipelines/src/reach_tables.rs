@@ -32,8 +32,7 @@ pub mod format {
     pub const RGBA8_SRGB: u32 = 29;
     pub const RG16_FLOAT: u32 = 34;
     pub const RG16: u32 = 35;
-    /// Of the half-size particles.
-    /// The engine asks for 40, a plain 32-bit float. The app makes it with a stencil, like all depth it draws into
+    /// The depth of the half-size particles, among others. The engine asks for 40, a plain 32-bit float. The app makes it with a stencil, like all depth it draws into
     /// (`boot_odst_reach.rs`), so that is what the pipelines are asked for with.
     pub const DEPTH32_FLOAT: u32 = 20;
     pub const R32_FLOAT: u32 = 41;

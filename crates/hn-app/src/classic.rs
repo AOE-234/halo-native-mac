@@ -48,7 +48,7 @@ pub fn game_drive(root: &Path, private: &Path) -> MappedFolder {
 }
 
 pub fn bind_ce(b: Bind) -> HostResult<MemoryRange> {
-    hn_h1::audio::configure(b.output)?;
+    hn_h1::audio::configure(b.services.turns, b.output)?;
     hn_h1::imports::install(&hn_eh::functions())?;
     for (image, wanted) in b.images.iter().zip(hn_h1::IMAGES) {
         if image.base != wanted.base

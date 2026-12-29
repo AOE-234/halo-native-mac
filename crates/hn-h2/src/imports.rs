@@ -5,6 +5,7 @@ use hn_abi::{
     GuestCtx, GuestFn, HostFunction, Win32Host, call_guest, host_fn, host_table, loud_stop,
 };
 use hn_win32::Windows;
+use std::io::Write as _;
 use std::{
     ffi::{CStr, CString},
     sync::OnceLock,
@@ -181,7 +182,7 @@ host_fn! {
 host_fn! {
     fn OutputDebugStringW(p: *const u16) {
         if !p.is_null() {
-            eprintln!("[halo2] {}", String::from_utf16_lossy(&wide(p)));
+            let _ = writeln!(std::io::stderr(), "[halo2] {}", String::from_utf16_lossy(&wide(p)));
         }
     }
 }

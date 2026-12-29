@@ -5,6 +5,7 @@
 //! dekuNukem's and ndeadly's notes on Nintendo's controllers, SDL, and Linux's xpad, hid-sony, hid-steam, hid-nintendo.
 pub mod ds3;
 pub mod erm;
+pub mod gc_adapter;
 pub mod gip;
 pub mod hid;
 pub mod joycons;
@@ -115,6 +116,11 @@ impl Buzz {
             high: self.peak.high.max(motors.high),
         };
     }
+    /// Says so even if nothing has rumbled here. A program before this one may have ended in the middle of a rumble, and
+    /// not every controller stops by itself.
+    pub fn quiet(&mut self) {
+        self.silences = self.silences.max(1);
+    }
     pub fn busy(&self) -> bool {
         self.peak != Motors::default() || self.want != Motors::default() || self.silences > 0
     }
@@ -192,10 +198,11 @@ pub(crate) mod testing {
         driver.tick(now, &mut out);
         out.send
     }
-    /// No driver may stumble over any input: every length, filled with every kind of byte.
-    pub fn survives_anything(mut make: impl FnMut() -> Box<dyn Driver>) {
-        let mut seed = 0x1234_5678_u32;
-        let mut driver = make();
+    /// No driver may stumble over any input: every length, filled with every kind of byte. Half of it begins with `head`,
+    /// as a real report does, or a driver would throw all of it away and prove nothing (R23-02). What is ready only after
+    /// a talk comes here after it.
+    pub fn survives_anything(head: &[u8], mut driver: impl Driver) {
+        let (mut seed, mut read) = (0x1234_5678_u32, false);
         driver.start(ms(0), &mut Out::default());
         for round in 0..6000_u32 {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -211,21 +218,61 @@ pub(crate) mod testing {
                 *first = [0, 1, 2, 3, 5, 7, 8, 9, 0x20, 0x21, 0x30, 0x3f, 0x81]
                     [(seed >> 8) as usize % 13];
             }
+            if round % 2 == 0 {
+                data.iter_mut().zip(head).for_each(|(to, from)| *to = *from);
+            }
             let (now, out) = (ms(u64::from(round) * 7), &mut Out::default());
             driver.report(now, &data, out);
             driver.answer(now, &data, out);
             driver.tick(now, out);
+            read |= out.pad.is_some() || out.half.is_some();
             if let Some(pad) = out.pad {
                 assert!(pad.left.iter().chain(&pad.right).all(|v| v.is_finite()));
             }
         }
         driver.stop(&mut Out::default());
+        assert!(read, "not one report was read");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{testing::ms, *};
+
+    /// A match that stopped itself has told no controller that the rumble is over. The next program does.
+    #[test]
+    fn whoever_gets_a_place_is_told_once_to_be_still() {
+        let still = Motors::default();
+        let mut buzz = Buzz::default();
+        buzz.quiet();
+        let sent = [0, 20, 40].map(|t| buzz.due(ms(t), ms(1000)));
+        assert_eq!((sent, buzz.busy()), ([Some(still), None, None], false));
+        // What rumbles now is not held up by it.
+        let (mut buzz, on) = (Buzz::default(), Motors { low: 9, high: 0 });
+        buzz.quiet();
+        buzz.set(on);
+        assert_eq!(buzz.due(ms(0), ms(1000)), Some(on));
+
+        let drivers: [(Box<dyn Driver>, Vec<u8>); 2] = [
+            (
+                Box::new(gip::Gip::new(0, 0)),
+                vec![9, 0, 0, 9, 0, 0x0f, 0, 0, 0, 0, 0xff, 0, 0xeb],
+            ),
+            (Box::new(xusb::Xusb::default()), xusb::rumble(still)),
+        ];
+        for (mut pad, packet) in drivers {
+            let mut out = Out::default();
+            pad.seat(Some(0), &mut out);
+            for t in [0, 20, 40] {
+                pad.tick(ms(t), &mut out);
+            }
+            out.send.retain(|s| matches!(s, Send::Newest(_)));
+            assert_eq!(out.send, [Send::Newest(packet)], "{:?}", pad.kind());
+        }
+        let mut out = Out::default();
+        ds3::Ds3::default().seat(Some(0), &mut out);
+        assert_eq!(out.send, [Send::Report(ds3::output(Some(0), still))]);
+    }
 
     #[test]
     fn a_short_pulse_is_played_a_long_one_repeated_and_silence_sent_three_times() {

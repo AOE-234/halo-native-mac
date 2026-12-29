@@ -23,8 +23,11 @@ use objc2_metal::*;
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use std::{
     ptr::NonNull,
-    sync::{Arc, Mutex, PoisonError},
-    time::Duration,
+    sync::{
+        Arc, Condvar, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::{Duration, Instant},
 };
 
 pub type Queue = ProtocolObject<dyn MTLCommandQueue>;
@@ -38,21 +41,11 @@ type SharedEvent = ProtocolObject<dyn MTLSharedEvent>;
 /// The screen's own order of colours, and the only one used for it.
 const SCREEN_FORMAT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm;
 
-/// Who may touch the game's picture when, for a queue that Metal does not watch over, such as a Metal 4 queue.
-///
-/// Picture `n` is read after `ready` has reached `n + 1`, and may be drawn over once `copied` has reached `n + 1`. So
-/// the numbers of the pictures must rise. A picture whose `ready` never comes holds up everything after it.
-pub struct Order {
-    pub ready: Retained<SharedEvent>,
-    pub copied: Retained<SharedEvent>,
-}
-
 /// What a presenter is made with.
 pub struct Setup {
     /// Copies run on this queue. If the game's pictures are drawn on the same queue, Metal keeps the order by itself.
-    /// Otherwise either wait for a picture to be finished before handing it over, or set `order`.
+    /// Otherwise wait for a picture to be finished before handing it over.
     pub queue: Retained<Queue>,
-    pub order: Option<Order>,
     pub mode: Mode,
     pub width: u32,
     pub height: u32,
@@ -60,8 +53,6 @@ pub struct Setup {
     pub hz: f64,
     /// The game's picture: `RGBA8Unorm` (Halo 3's) or `BGRA8Unorm`.
     pub format: MTLPixelFormat,
-    /// The pipeline of [`convert_descriptor`], if the app's archive has it. `None` builds it now, before the menu.
-    pub convert: Option<Retained<Pipeline>>,
     /// Pictures the log has room for between two calls of `take_log`.
     pub log_room: usize,
 }
@@ -81,13 +72,11 @@ impl Setup {
     pub fn new(queue: Retained<Queue>) -> Self {
         Self {
             queue,
-            order: None,
             mode: Mode::default(),
             width: 3840,
             height: 2160,
             hz: 120.0,
             format: MTLPixelFormat::RGBA8Unorm,
-            convert: None,
             log_room: DEFAULT_LOG_ROOM.get(),
         }
     }
@@ -170,13 +159,50 @@ pub struct NextDrawable {
 
 struct State {
     target: Target,
-    /// Graphics errors `present` has already returned.
+    /// Graphics errors that `present` has already looked at.
     errors_told: u64,
+    /// Goes up with each of them, and down with each picture that brings none.
+    failing: u64,
+}
+/// So many lost pictures more than good ones, and the screen is as good as frozen: a quarter of a second at 120 a second.
+const MOST_FAILING: u64 = 30;
+
+/// Holds pictures back while the window is still on its way to the screen.
+#[derive(Default)]
+struct Curtain {
+    /// `Some`: closed. Says whether the match has begun, so that a picture must not get lost any more.
+    closed: Mutex<Option<Box<dyn Fn() -> bool + Send>>>,
+    opened: Condvar,
+}
+/// A picture waits so long for the window. Behind a question of macOS that can take minutes, and the drawing of later
+/// pictures, which waits for this one, may not stand still for more than 20 s. So one is let go then, and the next waits.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+impl Curtain {
+    /// Comes back when a picture may go to the screen, or with `false` when it is dropped, as every one is while the game
+    /// is still loading.
+    fn pass(&self) -> bool {
+        let since = Instant::now();
+        let mut closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        while let Some(begun) = &*closed {
+            let left = PATIENCE.saturating_sub(since.elapsed());
+            if left.is_zero() || !begun() {
+                return false;
+            }
+            let waited = self.opened.wait_timeout(closed, left);
+            closed = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
+        true
+    }
+    fn set(&self, to: Option<Box<dyn Fn() -> bool + Send>>) {
+        *self.closed.lock().unwrap_or_else(PoisonError::into_inner) = to;
+        self.opened.notify_all();
+    }
 }
 
 pub struct MetalPresenter {
+    curtain: Curtain,
     queue: Retained<Queue>,
-    order: Option<Order>,
     way: Way,
     mode: Mode,
     /// Shortest time on screen, in the mode that has one.
@@ -186,12 +212,15 @@ pub struct MetalPresenter {
     format: MTLPixelFormat,
     log: Arc<FrameLog>,
     timestamps: bool,
+    /// When the first picture was on the glass, as bits of [`now`]'s seconds. 0: none was yet.
+    first: Arc<AtomicU64>,
     state: Mutex<State>,
 }
 
 // SAFETY: Metal's queues, pipelines, events and textures may be used from any thread. CAMetalLayer lets another thread
 // take drawables; `state` lets one thread at a time do it, and nobody changes the layer's settings after `on_screen`
-// except `GameWindow::open`, which the start order in lib.rs puts before the first picture.
+// except `GameWindow::open`, which comes before the first picture: by the start order in lib.rs, or because of
+// `close_curtain`.
 unsafe impl Send for MetalPresenter {}
 // SAFETY: as above.
 unsafe impl Sync for MetalPresenter {}
@@ -200,7 +229,7 @@ fn error(what: impl Into<String>) -> HostError {
     HostError(what.into())
 }
 
-/// The pipeline for pictures that cannot be plainly copied, in full, so that it can be built ahead into an archive.
+/// The pipeline for pictures that cannot be plainly copied, in full. The presenter builds it when it is made.
 /// Its shader was put into Apple's format when the app was built.
 pub fn convert_descriptor(device: &Device) -> HostResult<Retained<MTLRenderPipelineDescriptor>> {
     let bytes = DispatchData::from_static_bytes(include_bytes!(concat!(
@@ -237,7 +266,7 @@ fn new_layer(device: &Device, setup: &Setup, way: &Way) -> Retained<CAMetalLayer
     layer.setMaximumDrawableCount(setup.mode.drawables());
     layer.setDisplaySyncEnabled(true);
     layer.setPresentsWithTransaction(false);
-    layer.setOpaque(setup.mode.opaque());
+    layer.setOpaque(true);
     layer
 }
 
@@ -311,16 +340,12 @@ impl MetalPresenter {
         }
         let device = setup.queue.device();
         let way = match setup.format {
-            // The composited mode needs alpha 1, which a plain copy does not give.
-            MTLPixelFormat::BGRA8Unorm if setup.mode.opaque() => Way::Copy,
-            MTLPixelFormat::BGRA8Unorm | MTLPixelFormat::RGBA8Unorm => {
-                Way::Convert(match &setup.convert {
-                    Some(built) => built.clone(),
-                    None => device
-                        .newRenderPipelineStateWithDescriptor_error(&*convert_descriptor(&device)?)
-                        .map_err(|e| error(format!("hn-present's pipeline: {e}")))?,
-                })
-            }
+            MTLPixelFormat::BGRA8Unorm => Way::Copy,
+            MTLPixelFormat::RGBA8Unorm => Way::Convert(
+                device
+                    .newRenderPipelineStateWithDescriptor_error(&*convert_descriptor(&device)?)
+                    .map_err(|e| error(format!("hn-present's pipeline: {e}")))?,
+            ),
             other => {
                 return Err(error(format!(
                     "pictures in Metal format {} cannot be shown",
@@ -330,6 +355,7 @@ impl MetalPresenter {
         };
         let target = target(&device, &setup, &way)?;
         let this = Self {
+            curtain: Curtain::default(),
             way,
             mode: setup.mode,
             hold,
@@ -338,11 +364,12 @@ impl MetalPresenter {
             format: setup.format,
             log: Arc::new(FrameLog::new(setup.log_room)),
             timestamps: setup.log_room != 0,
+            first: Arc::default(),
             state: Mutex::new(State {
                 target,
                 errors_told: 0,
+                failing: 0,
             }),
-            order: setup.order,
             queue: setup.queue,
         };
         this.warm_up(&device)?;
@@ -368,6 +395,15 @@ impl MetalPresenter {
     pub fn mode(&self) -> Mode {
         self.mode
     }
+    /// From now on the layer is left alone: the game may start while [`GameWindow::open`](crate::GameWindow::open) is
+    /// still at work. A picture is dropped until `begun` says that the match has begun, and then waits, and the game
+    /// with it, for [`open_curtain`](Self::open_curtain).
+    pub fn close_curtain(&self, begun: impl Fn() -> bool + Send + 'static) {
+        self.curtain.set(Some(Box::new(begun)));
+    }
+    pub fn open_curtain(&self) {
+        self.curtain.set(None);
+    }
     /// The layer to open the window with. `None` off screen.
     pub fn layer(&self) -> Option<Retained<CAMetalLayer>> {
         match &self.lock().target {
@@ -378,6 +414,13 @@ impl MetalPresenter {
     /// The frame log. Its entries are the same ones [`take_log`](Presenter::take_log) gives out: use one or the other.
     pub fn log(&self) -> &FrameLog {
         &self.log
+    }
+    /// When the first picture was on the glass, on the clock of [`now`]. macOS says so a moment later.
+    pub fn first_shown(&self) -> Option<f64> {
+        match self.first.load(Relaxed) {
+            0 => None,
+            bits => Some(f64::from_bits(bits)),
+        }
     }
     pub fn counts(&self) -> Counts {
         self.log.counts()
@@ -445,34 +488,24 @@ impl MetalPresenter {
         Ok(())
     }
 
-    fn wait_for(&self, cb: &CommandBuffer, number: u64) {
-        if let Some(o) = &self.order {
-            cb.encodeWaitForEvent_value((*o.ready).as_ref(), number + 1);
-        }
-    }
-    fn announce(&self, cb: &CommandBuffer, number: u64) {
-        if let Some(o) = &self.order {
-            cb.encodeSignalEvent_value((*o.copied).as_ref(), number + 1);
-        }
-    }
-
     /// Shows a picture at the next free refresh; may wait for the screen. When `present` returns, the command that reads
     /// `picture` is on its way: see [`Setup::queue`] for when it may be drawn over.
     ///
     /// Without a drawable (a hidden window) the picture is dropped, which the log and [`Counts::no_drawable`] show. A
-    /// graphics error of an *earlier* picture is returned here, once, because Metal reports it late; this one is shown.
+    /// graphics error of an *earlier* picture, which Metal reports late, is only counted ([`Counts::gpu_errors`]): that
+    /// picture is gone, and play goes on. Only when hardly any picture arrives is it an error here.
     pub fn present_texture(&self, picture: &Texture, info: FrameInfo) -> HostResult<()> {
         self.present_inner(picture, info, false)
     }
     fn present_inner(&self, picture: &Texture, info: FrameInfo, borrowed: bool) -> HostResult<()> {
         self.check(picture)?;
+        let on_stage = self.curtain.pass();
         let mut state = self.lock();
         let earlier = self.tell_errors(&mut state);
         autoreleasepool(|_| match &mut state.target {
             Target::Screen(layer) => {
-                let (next, asked) = self.take_drawable(layer);
+                let (next, asked) = self.take_drawable(layer, on_stage);
                 let cb = self.command_buffer()?;
-                self.wait_for(&cb, info.number);
                 let copied = if borrowed && let Some(ready) = Signal::Ready.get(picture) {
                     cb.encodeWaitForEvent_value((*ready).as_ref(), info.number);
                     let copied = match Signal::Copied.get(picture) {
@@ -493,8 +526,8 @@ impl MetalPresenter {
                 let announce = || {
                     if let Some(event) = &copied {
                         cb.encodeSignalEvent_value((**event).as_ref(), info.number);
+                        tell_if_lost(&cb, event.clone(), info.number);
                     }
-                    self.announce(&cb, info.number);
                 };
                 let Some(next) = next else {
                     announce();
@@ -518,9 +551,7 @@ impl MetalPresenter {
             Target::OffScreen(off) => {
                 let wake = now();
                 let cb = self.command_buffer()?;
-                self.wait_for(&cb, info.number);
                 self.encode(&cb, picture, &off.target)?;
-                self.announce(&cb, info.number);
                 let committed = now();
                 cb.commit();
                 cb.waitUntilCompleted();
@@ -543,18 +574,29 @@ impl MetalPresenter {
 
     fn tell_errors(&self, state: &mut State) -> HostResult<()> {
         let Some((errors, last)) = self.log.new_errors(state.errors_told) else {
+            state.failing = state.failing.saturating_sub(1);
             return Ok(());
         };
-        let new = errors - state.errors_told;
+        if state.errors_told == 0 {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "[present] an earlier picture failed on the graphics chip: {last}"
+            );
+        }
+        state.failing += errors - state.errors_told;
         state.errors_told = errors;
+        if state.failing < MOST_FAILING {
+            return Ok(());
+        }
         Err(error(format!(
-            "{new} earlier pictures failed on the graphics chip: {last}"
+            "{errors} earlier pictures failed on the graphics chip: {last}"
         )))
     }
 
-    fn take_drawable(&self, layer: &CAMetalLayer) -> (Option<NextDrawable>, f64) {
+    fn take_drawable(&self, layer: &CAMetalLayer, on_stage: bool) -> (Option<NextDrawable>, f64) {
         let asked = now();
-        let next = if layer.isHidden() {
+        let next = if !on_stage || layer.isHidden() {
             None
         } else {
             layer.nextDrawable()
@@ -573,14 +615,15 @@ impl MetalPresenter {
     /// The next free drawable, to draw into without a copy. Waits for the screen, up to a second. `None` when there is
     /// none to be had, and off screen.
     pub fn next_drawable(&self) -> Option<NextDrawable> {
+        let on_stage = self.curtain.pass();
         match &self.lock().target {
-            Target::Screen(layer) => autoreleasepool(|_| self.take_drawable(layer).0),
+            Target::Screen(layer) => autoreleasepool(|_| self.take_drawable(layer, on_stage).0),
             Target::OffScreen(_) => None,
         }
     }
 
     /// Shows a drawable the caller has drawn into with `cb`, and commits `cb`. All encoders are ended, and alpha is 1
-    /// everywhere. [`Order`] is not used here: the caller has the command buffer.
+    /// everywhere.
     pub fn present_drawable(
         &self,
         cb: &CommandBuffer,
@@ -601,11 +644,15 @@ impl MetalPresenter {
             drawable: drawable.drawableID() as u64,
             ..entry(info)
         });
-        if self.timestamps {
-            let log = self.log.clone();
+        // For everybody only until the first one is seen: nothing is asked for in play.
+        if self.timestamps || self.first.load(Relaxed) == 0 {
+            let (log, first) = (self.log.clone(), self.first.clone());
             let shown = RcBlock::new(move |d: NonNull<ProtocolObject<dyn MTLDrawable>>| {
                 // SAFETY: Metal passes a live drawable.
                 let at = unsafe { d.as_ref() }.presentedTime();
+                if at > 0. {
+                    let _ = first.compare_exchange(0, at.to_bits(), Relaxed, Relaxed);
+                }
                 log.update(ticket, |e| e.presented = at);
             });
             // SAFETY: the drawable copies this block before returning.
@@ -657,6 +704,23 @@ fn entry(info: FrameInfo) -> Entry {
         turn,
         encode,
         ..Entry::default()
+    }
+}
+
+/// The game draws into this picture again only after `event`, which `cb` signals. Metal does not promise that commands which
+/// failed still do so, and without it the game would wait for the graphics chip until it gives up.
+fn tell_if_lost(cb: &CommandBuffer, event: Retained<SharedEvent>, number: u64) {
+    let done = RcBlock::new(move |cb: NonNull<CommandBuffer>| {
+        // SAFETY: Metal passes a live command buffer.
+        let lost = finished(unsafe { cb.as_ref() }).is_err();
+        let_go(&event, number, lost);
+    });
+    // SAFETY: the completion block is valid and Metal copies it.
+    unsafe { cb.addCompletedHandler(RcBlock::as_ptr(&done)) };
+}
+fn let_go(event: &SharedEvent, number: u64, lost: bool) {
+    if lost && event.signaledValue() < number {
+        event.setSignaledValue(number);
     }
 }
 
@@ -718,5 +782,112 @@ impl Presenter for MetalPresenter {
     }
     fn take_log(&self) -> Vec<FrameRecord> {
         self.log.take().iter().map(Entry::record).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A layer gives out drawables without any window, so a picture that takes one was not held back.
+    #[test]
+    fn no_picture_goes_to_the_screen_before_the_window_is_there() {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+        let device = MTLCreateSystemDefaultDevice().unwrap();
+        let setup = Setup {
+            width: 64,
+            height: 64,
+            ..Setup::new(device.newCommandQueue().unwrap())
+        };
+        let (read, format) = (MTLTextureUsage::ShaderRead, setup.format);
+        let picture = new_texture(&device, (64, 64), format, read, MTLStorageMode::Private);
+        let picture = picture.unwrap();
+        let presenter = MetalPresenter::on_screen(setup).unwrap();
+        let begun = Arc::new(AtomicBool::new(false));
+        let plays = begun.clone();
+        presenter.close_curtain(move || plays.load(SeqCst));
+        let present = |number| {
+            let info = FrameInfo {
+                number,
+                ..FrameInfo::default()
+            };
+            presenter.present_texture(&picture, info).unwrap();
+        };
+        // The game loads. Its pictures are dropped, and it does not wait for the window.
+        (0..10).for_each(present);
+        assert_eq!(presenter.counts().no_drawable, 10);
+        // Now it plays: its first picture waits, and is not lost.
+        begun.store(true, SeqCst);
+        let shown = AtomicU64::new(0);
+        struct Shared<T>(T);
+        // SAFETY: a texture may be used from any thread.
+        unsafe impl<T> Sync for Shared<T> {}
+        let present = Shared(&present);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let present = &present;
+                (present.0)(10);
+                shown.store(1, SeqCst);
+            });
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(shown.load(SeqCst), 0, "before the window");
+            presenter.open_curtain();
+        });
+        assert_eq!(shown.load(SeqCst), 1);
+        assert_eq!(presenter.counts().no_drawable, 10, "it got its drawable");
+    }
+
+    #[test]
+    fn nobody_waits_for_a_picture_that_was_lost() {
+        let device = MTLCreateSystemDefaultDevice().unwrap();
+        let event = device.newSharedEvent().unwrap();
+        let waits = |number| !event.waitUntilSignaledValue_timeoutMS(number, 1);
+        let_go(&event, 7, false);
+        assert!(waits(7), "that one says so itself");
+        let_go(&event, 7, true);
+        assert!(!waits(7) && waits(8));
+        // A later one has arrived already.
+        event.setSignaledValue(9);
+        let_go(&event, 8, true);
+        assert_eq!(event.signaledValue(), 9);
+    }
+
+    #[test]
+    fn one_lost_picture_does_not_end_a_match_but_a_frozen_screen_does() {
+        let device = MTLCreateSystemDefaultDevice().unwrap();
+        let setup = Setup {
+            width: 64,
+            height: 64,
+            ..Setup::new(device.newCommandQueue().unwrap())
+        };
+        let (read, format) = (MTLTextureUsage::ShaderRead, setup.format);
+        let picture = new_texture(&device, (64, 64), format, read, MTLStorageMode::Private);
+        let picture = picture.unwrap();
+        let presenter = MetalPresenter::off_screen(setup, |_| {}).unwrap();
+        // As Metal reports it, some pictures later.
+        let lose = || presenter.log.count(|c| c.gpu_errors += 1);
+        let mut number = 0;
+        let mut present = || {
+            number += 1;
+            let info = FrameInfo {
+                number,
+                ..FrameInfo::default()
+            };
+            presenter.present_texture(&picture, info)
+        };
+        present().unwrap();
+        // Now and then one is lost, for as long as anybody plays.
+        for _ in 0..100 {
+            lose();
+            for _ in 0..5 {
+                present().unwrap();
+            }
+        }
+        assert_eq!(presenter.counts().gpu_errors, 100, "all are counted");
+        let ends = (0..120).position(|_| {
+            lose();
+            present().is_err()
+        });
+        assert!(ends.is_some_and(|n| n > 10), "{ends:?}");
     }
 }

@@ -5,7 +5,7 @@
 //! engine in `referee/hooks/`; this crate knows no engine's addresses. Two libraries define those functions, and which
 //! one is linked is the only difference between two programs:
 //!
-//! * `hn-hooks-default`, in the app the user gets: calls `original` and does nothing else.
+//! * `hn-hooks-default`, in the app the player gets: calls `original` and does nothing else.
 //! * `referee/hooks`: records, and replaces the clock and the seed.
 //!
 //! Both are linked as finished machine code, outside ThinLTO, so converted functions are the same in both programs.
@@ -55,8 +55,7 @@ unsafe extern "C-unwind" {
     /// Not for converted code: its own calls have pushed their real return address already, and go through the
     /// converter's dispatcher.
     ///
-    /// Defined by hn-image (P1.4) as a look-up followed by [`enter_guest`](crate::enter_guest), so until then a library
-    /// that uses it does not link.
+    /// Defined by hn-image as a look-up followed by [`enter_guest`](crate::enter_guest).
     pub fn hn_call_guest(ctx: *mut GuestCtx, target: u64);
     /// Calls `see(context, allocation)` for every live allocation, by rising address:
     /// [`Win32Host::live_allocations`](crate::Win32Host::live_allocations) for a library that cannot reach the program's

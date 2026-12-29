@@ -1,4 +1,4 @@
-//! the user's real game list against the user's real files. Everything of theirs is only read.
+//! The player's real game list against the player's real files. Everything of theirs is only read.
 mod common;
 use common::*;
 use hn_menu::*;

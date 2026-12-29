@@ -28,7 +28,8 @@ TABLES = {
 }  # fmt: skip
 # Tables with a table of bytes behind them: how many bytes.
 REMAPS = {0xE7564: 53, 0xE9328: 53, 0xE9430: 34, 0x226688: 42, 0xF5BBF0: 64}
-# Jumps whose found places are replaced, because flow.py saw too few.
+# Jumps whose found places are replaced: flow.py believes a limit found for one value of the next value in the
+# same register, and so sees too few places.
 REPLACED = {0xE7498, 0xE9265, 0xE9402, 0x22664D, 0xF5BA9F}
 TAILS = {
     0x15D60A6: ("qword ptr [r10 + rax*8 + 0x4b8]",),

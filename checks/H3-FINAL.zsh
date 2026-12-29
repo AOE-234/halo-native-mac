@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Check for H3-FINAL: the finished Halo Native.app plays all of Halo 3. Exit 0: every part asked for passed.
-# usage: checks/H3-FINAL.zsh PART...   parts: program files open blocked modes players saves forge films stress soak memory screen
-# needs, in the main project's build folder: halo3-final/Halo Native.app (crates/hn-app/bundle.zsh with a menu)
+# usage: checks/H3-FINAL.zsh [--app PATH] PART...   parts: program files open blocked modes players saves forge films stress soak memory screen
+# needs: the finished app with all games, or without --app the one in build/halo3-final, which has Halo 3 alone
 # leaves: build/h3-final/logs/PART/ and, from `modes` and `players`, pictures in build/h3-final/frames
 #
 # Every match but `screen` is unseen and silent, and alone behind the Mac's one game lock. All that is written goes to
@@ -10,15 +10,18 @@
 set -eu -o pipefail
 source ${0:A:h}/lib/common.zsh
 me=${0:A} here=${0:A:h:h}
-build=$(git -C $here rev-parse --path-format=absolute --git-common-dir); build=${build:h}/build
+build=$(git -C $here rev-parse --path-format=absolute --git-common-dir); build=${HN_BUILD:-${build:h}/build}
 halo="$HOME/Desktop/Projects/Halo"
 lock="$HOME/bin/build-lock.zsh"
 slots=$here/tools/game-slot.zsh
-work=$build/h3-final app="$build/halo3-final/Halo Native.app"
+# The script starts itself again for every turn, so the app goes along in the environment.
+if [[ ${1:-} == --app ]]; then export HN_APP=${2:A}; shift 2; fi
+work=$build/h3-final app=${HN_APP:-"$build/halo3-final/Halo Native.app"}
 parts="$app/Contents/Resources" program="$app/Contents/MacOS/Halo Native"
 game="$halo/Library/Halo The Master Chief Collection"
 fresh=$here/tools/step0-shaders/fresh-app.sh script=$here/checks/h3-tour.csv
 where=(--game $game --archive $parts/Pipelines --fonts $parts/Fonts --menu $parts)
+[[ -z ${HN_APP:-} ]] || where=(--engine halo3 $where)
 maps=(70 71 72 73 74 75 76 77 78 69 165 {79..102} 220 221 222)
 missions=(70 71 72 73 74 75 76 77 78 69 165)
 fail() { print -r -- "FAILED: $*"; exit 1 }
@@ -30,7 +33,7 @@ run() {
   local out=$logs/$1 box=$2; shift 2
   local turn=(lockf -k -t 3600 $build/halo-game.lock)
   if [[ -n ${H3_TURN:-} ]]; then turn=(); fi
-  $turn $fresh run "$copy" $out $box play $where --mute --private $private "$@" ||
+  $turn $fresh run "$copy" $out $box play --strict $where --mute --private $private "$@" ||
     { print -r -- "${out:t}: $(tail -2 $out.log | tr '\n' ' ')"; return 1 }
   grep -q ' graphics errors 0;' $out.log && tail -1 $out.log | grep -qx 'stop 0: the match is over' ||
     { print -r -- "${out:t}: $(tail -2 $out.log | tr '\n' ' ')"; return 1 }
@@ -56,6 +59,7 @@ each() {
     for (( s = 2; s <= max; s++ )); do
       sc=$($fresh make $work/check-apps $program)
       print -r -- $sc >> $work/check-apps/list
+      made+=("$sc")
       slot_copies+=("$sc")
       if [[ ${logs:t} == blocked ]]; then
         mkdir -p $private/slot-$s
@@ -79,7 +83,7 @@ each() {
 }
 steps() { sed -n 's/^pace: \([0-9]*\) steps.*/\1/p' $logs/$1.log }
 # An app with a name that was never used, so that Metal has nothing kept for it.
-new_copy() { copy=$($fresh make $work/check-apps $program); print -r -- $copy >> $work/check-apps/list }
+new_copy() { copy=$($fresh make $work/check-apps $program); print -r -- $copy >> $work/check-apps/list; made+=("$copy") }
 blocked_profile() {
   # The app's own Metal cache stays readable: the warm-up before the menu fills it.
   grep -v 'com\\.apple\\.metal(fe)' $here/tools/step0-shaders/no-compile.sb > $1
@@ -291,7 +295,7 @@ part_screen() {
     scene=(${(Q)${(z)scene}}); name=$scene[1] map=$scene[2] more=("${(@)scene[3,-1]}")
     for i in 1 2; do
       # The game's turn first: whoever has the Mac to itself must not stand in a queue.
-      lockf -k -t 3600 $build/halo-game.lock "$lock" --exclusive --wait 1800 -- zsh $slots --drain -- $program play $where --private $private --window \
+      lockf -k -t 3600 $build/halo-game.lock "$lock" --exclusive --wait 1800 -- zsh $slots --drain -- $program play --strict $where --private $private --window \
         --quiet-speakers --yield --map $map "$more[@]" --seconds 66 --input $script --log $logs/$name-$i.csv > $logs/$name-$i.log 2>&1 ||
         { bad+=("$name-$i: $(grep '^stopped' $logs/$name-$i.log | cut -c1-200)"); continue }
       ! grep -q 'somebody is using the Mac' $logs/$name-$i.log || { bad+=("$name-$i: ended for somebody at the Mac"); continue }
@@ -315,6 +319,9 @@ if [[ $1 == --turn ]]; then # from `each`, which has the game lock or slot
 fi
 print "commit $(git rev-parse --short HEAD), $(git status --porcelain | wc -l | tr -d ' ') uncommitted paths; $app, $(shasum -a 256 $program | cut -c1-16)"
 mkdir -p $work/check-apps
+# The app copies of this run, not the older ones in the list. Their Metal caches go again, however it ends.
+made=()
+trap 'for one in $made; do clean_metal_cache $one; done' EXIT
 before=$(reports)
 for part in $@; do
   logs=$work/logs/$part private=$work/runtime/$part copy=

@@ -593,8 +593,8 @@ pub(crate) fn sure<T>(method: &str, result: Res<T>) -> T {
     result.unwrap_or_else(|why| hn_abi::loud_stop(&format!("{method}: {why}")))
 }
 
-/// One method table: every method in the order of the Windows header. `-` is one Halo 3 never calls: it ends the program
-/// with exit code 70 and its name.
+/// One method table: every method in the order of the Windows header. `-` is one that is not written here: it ends the
+/// program with exit code 70 and its name, unless another crate puts its own in that place.
 macro_rules! methods {
     (@one $i:literal, $n:ident, -) => {
         hn_abi::HostFunction {

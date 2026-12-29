@@ -1,0 +1,27 @@
+# At most so often, what the list leaves out, why it may. Read by checks/left-out.py.
+2	a shape without a pixel shader, on the colour formats [10] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+2	a shape without a pixel shader, on the colour formats [28, 24] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+1	a shape without a pixel shader, on the colour formats [28] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+2	a shape without a pixel shader, on the colour formats [29, 24] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+1	a shape without a pixel shader, on the colour formats [29, 29] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+2	a shape without a pixel shader, on the colour formats [29] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+1	a shape without a pixel shader, on the colour formats [] with depth 20	by the engine's code no colour is bound for these shapes; not checked against a recording
+2	tried: ActiveCamo: rmcs has no shaders for entry 12 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+4	tried: ActiveCamo: rmfl has no shaders for entry 12 on vertex type 2	the maps hold no shaders for this step, so the engine has nothing to draw with
+590	tried: ActiveCamo: rmhg has no shaders for entry 12 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+245	tried: ActiveCamo: rmhg has no shaders for entry 12 on vertex type 2	the maps hold no shaders for this step, so the engine has nothing to draw with
+6	tried: ActiveCamo: rmtr has no shaders for entry 12 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+4	tried: DynamicLight: rmct has no shaders for entry 17 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+64	tried: DynamicLight: rmct has no shaders for entry 17 on vertex type 2	the maps hold no shaders for this step, so the engine has nothing to draw with
+4	tried: DynamicLight: rmct has no shaders for entry 9 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+64	tried: DynamicLight: rmct has no shaders for entry 9 on vertex type 2	the maps hold no shaders for this step, so the engine has nothing to draw with
+1	tried: DynamicLight: rmfl has no shaders for entry 17 on vertex type 0	the maps hold no shaders for this step, so the engine has nothing to draw with
+27	tried: DynamicLight: rmfl has no shaders for entry 17 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+4	tried: DynamicLight: rmfl has no shaders for entry 17 on vertex type 2	the maps hold no shaders for this step, so the engine has nothing to draw with
+1	tried: DynamicLight: rmfl has no shaders for entry 9 on vertex type 0	the maps hold no shaders for this step, so the engine has nothing to draw with
+27	tried: DynamicLight: rmfl has no shaders for entry 9 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+4	tried: DynamicLight: rmfl has no shaders for entry 9 on vertex type 2	the maps hold no shaders for this step, so the engine has nothing to draw with
+8	tried: ShadowGenerate: rmct has no shaders for entry 10 on vertex type 1	the maps hold no shaders for this step, so the engine has nothing to draw with
+128	tried: ShadowGenerate: rmct has no shaders for entry 10 on vertex type 2	the maps hold no shaders for this step, so the engine has nothing to draw with
+30	tried: Water: rmw  has no shaders for entry 10 on vertex type 18	the maps hold no shaders for this step, so the engine has nothing to draw with
+1386	unused: shaders of the maps	not examined; as it was on 27 December 2026

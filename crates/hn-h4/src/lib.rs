@@ -4,9 +4,10 @@
 //! * [`RULES`]: what `hn-mcc` has to know about this engine. The start options are `hn_mcc::options` with these rules.
 //! * [`files`]: the engine and its companion, by checksum, and their image slots.
 //! * [`clock`]: how many game steps have passed.
+//! * [`loaded`]: the match begins as soon as its map is there.
 //! * [`pace`]: 60 game steps in each real second.
 //! * [`maps`]: every map, by the engine's own number.
-//! * [`menu`]: what the user can choose, from Halo Couch's `Content.json`.
+//! * [`menu`]: what the player can choose, from Halo Couch's `Content.json`.
 //!
 //! Three and four players in the campaign and in Spartan Ops, and the late join on Dawn, are `hn-coop`'s.
 mod block_copies;
@@ -14,6 +15,7 @@ pub mod clock;
 mod depth_views;
 pub mod direct3d11_1;
 pub mod files;
+pub mod loaded;
 pub mod maps;
 pub mod menu;
 pub mod pace;
@@ -26,7 +28,7 @@ pub mod vorbis;
 pub mod xaudio27;
 
 use hn_abi::services::Title;
-use hn_mcc::{EngineRules, ModeRules};
+use hn_mcc::{EngineRules, LAST_CHECKPOINT_MS, ModeRules};
 
 const fn mode(mode: i32, fewest: u32, names_campaign: bool, needs_variant: bool) -> ModeRules {
     ModeRules {
@@ -35,8 +37,13 @@ const fn mode(mode: i32, fewest: u32, names_campaign: bool, needs_variant: bool)
         most: 4,
         names_campaign,
         needs_variant,
-        // As today's host: the two story modes may take much longer to end.
-        leave_ms: if needs_variant { 850 } else { 3500 },
+        // As today's host: the two story modes may take much longer to end. A mission's last checkpoint comes
+        // 2 s later by its own clock, which a busy Mac may take long for.
+        leave_ms: match mode {
+            1 => LAST_CHECKPOINT_MS,
+            _ if needs_variant => 850,
+            _ => 3500,
+        },
     }
 }
 

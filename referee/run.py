@@ -9,7 +9,7 @@ Halo Couch's own sandbox (no network, no Rosetta, writes only to that profile
 and Wine's socket folder in /private/tmp). One run at a time, by GAME_LOCK.
 
 Hidden (the usual kind): no window, silent, right or wrong only. It takes one of
-the Mac's three build slots and may run while the user uses the Mac, but not while he
+the Mac's three build slots and may run while the player uses the Mac, but not while he
 plays: it waits for his game to end and stops at once when he starts one.
 Careful (--timing or --visible, or a host argument that means the same): it
 waits until nobody has used the Mac for two minutes or more, takes the Mac's
@@ -30,7 +30,7 @@ import time
 from collections.abc import Generator
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent / "build/step0-reference"
+ROOT = Path.home() / "Desktop/Projects/halo-native/build/step0-reference"
 HALO = Path.home() / "Desktop/Projects/Halo"
 LOCK = str(Path.home() / "bin/build-lock.zsh")
 HOST = ROOT / "target/arm64ec-pc-windows-msvc/release/match.exe"
@@ -75,7 +75,7 @@ def idle_seconds() -> float:
 
 
 def is_game(program: str) -> bool:
-    """Halo Couch, any other Windows program, and every app in the folders that hold the user's games."""
+    """Halo Couch, any other Windows program, and every app in the folders that hold the player's games."""
     in_app = "/wine.app/" in program or ".app/Contents/" in program and program.startswith(GAME_FOLDERS)
     return in_app or program.endswith(GAME_NAMES)
 
@@ -85,9 +85,9 @@ def game_processes() -> list[str]:
     return [line for line in lines if is_game(line.split(None, 1)[-1])]
 
 
-def user_games() -> list[str]:
+def elis_games() -> list[str]:
     """Games that began beside a run. The run's own programs come from ROOT, or have only a Windows name; before it
-    began there were none of either kind. The user's are started by an app outside ROOT."""
+    began there were none of either kind. The player's are started by an app outside ROOT."""
     programs = [(p, p.split(None, 1)[-1]) for p in game_processes()]
     return [p for p, name in programs if name.startswith("/") and not name.startswith(f"{ROOT}/")]
 
@@ -104,7 +104,7 @@ def in_the_way(careful: bool, need: float) -> str:
 def must_stop(careful: bool) -> str:
     if careful and idle_seconds() < 2:
         return "someone is using the Mac"
-    return "someone started a game" if user_games() else ""
+    return "someone started a game" if elis_games() else ""
 
 
 def lock_command(careful: bool) -> list[str]:

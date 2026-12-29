@@ -2,7 +2,7 @@
 //! One test at a time holds the turn, as in the game.
 mod game;
 
-use game::{Game, address, game, put, user_folder, word};
+use game::{Game, address, game, put, two_at_once, user_folder, word};
 use hn_abi::{
     GuestCtx, Win32Host, finish,
     hooks::hn_live_allocations,
@@ -459,7 +459,6 @@ fn files_are_written_in_the_player_folder_only() {
             g.call("free", &[block]);
         }
     });
-    game::remove_folders();
 }
 
 unsafe extern "C-unwind" fn compare(ctx: *mut GuestCtx) {
@@ -1156,4 +1155,113 @@ fn move_file_ex_replaces_existing_and_enforces_sandbox() {
         let _ = std::fs::remove_file(&dst_path);
         let _ = std::fs::remove_dir(&dir_path);
     });
+}
+
+/// Two threads of a game do it in the same moment. Each time one of them is first, and the other one hears so.
+#[test]
+fn two_threads_that_move_and_make_the_same_do_not_undo_each_other() {
+    use std::sync::Mutex;
+    let home = user_folder().join("home");
+    let path = |name: &str| format!(r"C:\Users\Player\{name}");
+    let answers = Mutex::new(Vec::new());
+    two_at_once(200, |g, me, round| {
+        let mine = format!("from-{me}-{round}");
+        std::fs::write(home.join(&mine), &mine).unwrap();
+        let (from, to) = (g.text(&path(&mine)), g.text(&path(&format!("to-{round}"))));
+        let moved = g.call("MoveFileA", &[from, to]);
+        let moved = (moved, if moved == 0 { g.error() } else { 0 });
+        let folder = g.text(&path(&format!("folder-{round}")));
+        let made = g.call("CreateDirectoryA", &[folder, 0]);
+        let made = (made, if made == 0 { g.error() } else { 0 });
+        // Both may replace a file, and nobody finds it half written.
+        std::fs::write(home.join(format!("new-{me}")), [me as u8; 5000]).unwrap();
+        let (new, save) = (
+            g.text(&path(&format!("new-{me}"))),
+            g.text(&path("both.bin")),
+        );
+        let replaced = g.call("MoveFileExA", &[new, save, 1 | 8]);
+        let save = std::fs::read(home.join("both.bin")).unwrap();
+        let whole = save.len() == 5000 && save.iter().all(|b| *b == save[0]);
+        let mut all = answers.lock().unwrap();
+        all.push((round, me, moved, made, replaced == 1 && whole));
+    });
+    let mut all = answers.into_inner().unwrap();
+    all.sort_unstable();
+    let mut wrong = vec![];
+    for (round, both) in all.chunks(2).enumerate() {
+        let one_is_first = |mut two: [(u64, u64); 2]| {
+            two.sort_unstable();
+            two == [(0, 183), (1, 0)]
+        };
+        let moved = [both[0].2, both[1].2];
+        // What the loser had is still there, and what the winner had is in its place.
+        let kept = (0..2).all(|me| {
+            let mine = format!("from-{me}-{round}");
+            let place = if moved[me].0 == 1 {
+                format!("to-{round}")
+            } else {
+                mine.clone()
+            };
+            std::fs::read(home.join(place)).is_ok_and(|text| text == mine.as_bytes())
+        });
+        if !one_is_first(moved) || !kept {
+            wrong.push(format!("round {round}: moved {moved:?}, kept {kept}"));
+        }
+        assert!(
+            one_is_first([both[0].3, both[1].3]),
+            "folder {round}: {both:?}"
+        );
+        assert!(both[0].4 && both[1].4, "replaced {round}: {both:?}");
+        for left in [
+            format!("from-0-{round}"),
+            format!("from-1-{round}"),
+            format!("to-{round}"),
+        ] {
+            let _ = std::fs::remove_file(home.join(left));
+        }
+        std::fs::remove_dir(home.join(format!("folder-{round}"))).unwrap();
+    }
+    std::fs::remove_file(home.join("both.bin")).unwrap();
+    assert!(wrong.is_empty(), "{} of 200, {}", wrong.len(), wrong[0]);
+}
+
+#[test]
+fn a_listed_file_can_be_opened_by_its_name() {
+    game(|g| {
+        let home = user_folder().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        // Windows' Western letters have the first name, but not the second.
+        let names = ["Café.bin", "Łódź.bin"];
+        for name in names {
+            std::fs::write(home.join(name), name).unwrap();
+        }
+        let found = g.call("calloc", &[1, 320]);
+        for (begin, name) in ["Caf", "Ł"].into_iter().zip(names) {
+            let pattern = g.text(&format!(r"C:\Users\Player\{begin}*"));
+            let search = g.call("FindFirstFileA", &[pattern, found]);
+            assert_ne!(search, u64::MAX, "{name}: error {}", g.error());
+            g.call("FindClose", &[search]);
+            // SAFETY: WIN32_FIND_DATAA has the name at 44.
+            let listed = unsafe { CStr::from_ptr((found + 44) as *const _) };
+            let listed = listed.to_str().expect("text that can be passed on");
+            let path = g.text(&format!(r"C:\Users\Player\{listed}"));
+            let file = g.call("CreateFileA", &[path, 0x8000_0000, 0, 0, 3, 0, 0]);
+            assert_ne!(file, u64::MAX, "{listed}: error {}", g.error());
+            g.call("CloseHandle", &[file]);
+        }
+        for name in names {
+            std::fs::remove_file(home.join(name)).unwrap();
+        }
+    });
+}
+
+/// Nobody can put the Mac to sleep in a test. `CLOCK_MONOTONIC` goes on then, and the limit of a wait must not.
+#[test]
+fn a_wait_does_not_count_the_time_the_mac_slept() {
+    for (name, text) in [
+        ("k32_obj.c", include_str!("../c/k32_obj.c")),
+        ("k32_file.c", include_str!("../c/k32_file.c")),
+    ] {
+        assert!(!text.contains("CLOCK_MONOTONIC"), "{name}");
+    }
 }

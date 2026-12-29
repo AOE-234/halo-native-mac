@@ -251,7 +251,7 @@ host_fn! {fn _getws_s[ctx](out:*mut u16,n:usize)->u64{
  if out.is_null()||n==0{return 0}
  let input=stdio(ctx,0);
  unsafe{out.write(0)}
- // The GUI host has no interactive console. Never read the user's terminal.
+ // The GUI host has no interactive console. Never read the player's terminal.
  if input.is_null()||unsafe{(*input).file.is_null()||libc::fileno((*input).file)==0}{return 0}
  let mut used=0;
  loop{

@@ -117,6 +117,8 @@ const ALL: [u8; 4] = [15; 4];
 const SURFACE: &[u32] = &[RGBA8_SRGB, R10G10B10A2];
 const SCENE: &[u32] = &[R11G11B10];
 const SCREEN: &[u32] = &[RGBA8];
+/// The light mask, with the second surface buffer still bound from the step before.
+const MASK_AND_SURFACE: &[u32] = &[RGBA8, R10G10B10A2];
 /// Targets of a model's own picture: the engine's (294d24) and a menu's (2f1a2c, 2f29a8).
 const PICTURES: [&[u32]; 2] = [&[RGBA8_SRGB], &[RGBA8]];
 
@@ -968,17 +970,27 @@ fn engine_rules(index: usize, entry: u8) -> Vec<Step> {
             pass("scene_helper", &[RGBA8_SRGB], DEPTH32, [0, 15, 15, 15]),
             mode::ALL,
         ),
-        // Lens flares: the tag chooses the blend (280da4, 281218).
-        0x2e => vec![
-            (true, scene("scene_helper", ALL), mode::ALL),
-            (true, scene("scene_helper", NO_ALPHA), mode::ALL),
-        ],
-        0x2f | 0x46..=0x49 | 0x52 | 0xa4 => one(pass("decorator", SURFACE, DEPTH32, ALL), OFF),
+        // Lens flares (280da4, 281218). They set neither target nor depth. After an effect that bent the scene, the depth
+        // is off (26cd70). The player's own weapon would turn it on again (26eaea), but through a scope it is not drawn.
+        0x2e => [DEPTH32, 0]
+            .into_iter()
+            .flat_map(|depth| {
+                [ALL, NO_ALPHA].map(|masks| pass("scene_helper", SCENE, depth, masks))
+            })
+            .map(|flare| (true, flare, mode::ALL))
+            .collect(),
+        // They set no blend (26e13b), like the distant stand-ins below (26e158).
+        0x2f | 0x46..=0x49 | 0x52 | 0xa4 => {
+            one(pass("decorator", SURFACE, DEPTH32, ALL), mode::ALL)
+        }
         // The volume of a shadow, into the stencil only.
         0x34 | 0x73 => {
-            let mask = pass("shadow_apply", SCREEN, DEPTH32, NO_ALPHA);
+            // The decals before the shadows take the second surface away (15e761). That step is left out if a value from
+            // the map's own table is 0 (ca0260).
+            let mask = |targets| pass("shadow_apply", targets, DEPTH32, NO_ALPHA);
             vec![
-                (false, mask, &[mode::OPAQUE, mode::ADD]),
+                (false, mask(SCREEN), &[mode::OPAQUE, mode::ADD]),
+                (false, mask(MASK_AND_SURFACE), &[mode::OPAQUE, mode::ADD]),
                 (
                     false,
                     scene("shadow_apply", NO_ALPHA),
@@ -992,14 +1004,14 @@ fn engine_rules(index: usize, entry: u8) -> Vec<Step> {
             ]
         }
         // Then the shadow: into the light mask, or straight into the scene.
-        0x35 | 0x4c..=0x4f | 0xaa => vec![
-            (
-                true,
-                pass("shadow_apply", SCREEN, DEPTH32, [9, 15, 15, 15]),
-                &[17],
-            ),
-            (true, scene("shadow_apply", NO_ALPHA), &[10]),
-        ],
+        0x35 | 0x4c..=0x4f | 0xaa => {
+            let mask = |targets| pass("shadow_apply", targets, DEPTH32, [9, 15, 15, 15]);
+            vec![
+                (true, mask(SCREEN), &[17]),
+                (true, mask(MASK_AND_SURFACE), &[17]),
+                (true, scene("shadow_apply", NO_ALPHA), &[10]),
+            ]
+        }
         0x90 => one(scene("shadow_apply", ALL), OFF),
         // A light's volume into the stencil, then the light.
         0x63..=0x72 => vec![
@@ -1054,14 +1066,14 @@ fn engine_rules(index: usize, entry: u8) -> Vec<Step> {
                     // Far ones, while they fade.
                     (true, scene("imposter", NO_ALPHA), &[15]),
                 ],
-                _ => vec![(true, pass("imposter", SURFACE, DEPTH32, ALL), MODES)],
+                _ => vec![(true, pass("imposter", SURFACE, DEPTH32, ALL), mode::ALL)],
             };
             if entry == 0 {
                 all.push((true, pass("imposter", &[], DEPTH24, [1, 15, 15, 15]), OFF));
             }
             all
         }
-        0x75 => one(pass("imposter", SURFACE, DEPTH32, ALL), OFF),
+        0x75 => one(pass("imposter", SURFACE, DEPTH32, ALL), mode::ALL),
         // One colour: clears, and the backdrop of a model's picture (269f34, 25b73c).
         0x76 | 0x98 => {
             let mut all = full_size(&TO_SCREEN, OFF);
@@ -1183,6 +1195,45 @@ mod tests {
                 assert!(!steps.is_empty(), "rasg {index:#x}");
                 assert!(steps.iter().all(|(_, p, _)| names.contains(p.rule)));
             }
+        }
+    }
+
+    /// Through a scope, with something on the screen that bends the scene, a flare comes without a depth buffer.
+    #[test]
+    fn a_lens_flare_is_listed_with_and_without_depth() {
+        let steps = engine_rules(0x2e, 0);
+        for depth in [DEPTH32, 0] {
+            for masks in [ALL, NO_ALPHA] {
+                assert!(steps.iter().any(|(pixels, p, modes)| {
+                    *pixels
+                        && (p.targets, p.depth, p.masks) == (SCENE, depth, masks)
+                        && modes.contains(&mode::ADD)
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn grass_and_stand_ins_get_the_blend_that_was_left() {
+        for index in [0x2f, 0x46, 0x47, 0x48, 0x49, 0x52, 0xa4, 0x74, 0x75] {
+            let steps = engine_rules(index, 0);
+            assert!(steps.iter().any(|(pixels, p, modes)| {
+                *pixels && p.targets == SURFACE && *modes == mode::ALL
+            }));
+        }
+    }
+
+    #[test]
+    fn shadows_go_into_the_light_mask_with_and_without_the_second_surface() {
+        for index in [0x34, 0x73, 0x35, 0x4c, 0x4d, 0x4e, 0x4f, 0xaa] {
+            let steps = engine_rules(index, 0);
+            let on = |targets| {
+                let at = steps.iter().filter(|(_, p, _)| p.targets == targets);
+                at.map(|(pixels, p, modes)| (*pixels, p.masks, *modes))
+                    .collect::<Vec<_>>()
+            };
+            assert!(!on(SCREEN).is_empty(), "{index:#x}");
+            assert_eq!(on(SCREEN), on(MASK_AND_SURFACE), "{index:#x}");
         }
     }
 

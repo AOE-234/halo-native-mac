@@ -166,6 +166,9 @@ impl Driver for Gip {
     fn busy(&self) -> bool {
         self.buzz.busy()
     }
+    fn seat(&mut self, _: Option<usize>, _: &mut Out) {
+        self.buzz.quiet();
+    }
     fn rumble(&mut self, motors: Motors) {
         self.buzz.set(motors);
     }
@@ -246,7 +249,7 @@ mod tests {
         assert_eq!(decode(&r[..17]), None);
         r[3] = 30; // says it is longer than it is
         assert_eq!(decode(&r), None);
-        survives_anything(|| Box::new(Gip::new(0x24c6, 0x541a)));
+        survives_anything(&[INPUT], Gip::new(0x24c6, 0x541a));
     }
 
     #[test]

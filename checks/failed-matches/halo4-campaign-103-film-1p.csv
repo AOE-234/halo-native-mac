@@ -1,0 +1,3 @@
+# a match that ends in its opening film: pipeline not built ahead (report 92)
+# words: --engine halo4 --smooth --mode 1 --map 103 --insertion 0 --mission -1 --players 1 --seed 1 --end-tick 600 --width 1280 --height 720
+0,0,0,0,0,0,0,0,0

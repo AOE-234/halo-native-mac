@@ -16,7 +16,7 @@ use hn_abi::{
 };
 use std::sync::{
     OnceLock,
-    atomic::{AtomicU64, Ordering::Relaxed},
+    atomic::{AtomicBool, Ordering::*},
 };
 
 /// Where one engine keeps what this needs.
@@ -52,8 +52,22 @@ struct Pace {
     screen: bool,
 }
 static PACE: OnceLock<Pace> = OnceLock::new();
-static PASSES: AtomicU64 = AtomicU64::new(0);
-static RESTARTS: AtomicU64 = AtomicU64::new(0);
+
+/// The match was told to end, and nobody sees it any more.
+static HURRIES: AtomicBool = AtomicBool::new(false);
+/// From now on each pass is told as [`FASTER`] of them. The engine takes the same steps, one after the other, only more of
+/// them for each picture: by its own clock Halo 3 shows its results for 7 s before it finishes the film, and a mission hands
+/// over its last checkpoint after 2 s.
+pub fn hurry() {
+    HURRIES.store(true, Release);
+}
+const FASTER: f64 = 8.0;
+/// The engines take no more for one pass.
+const LONGEST: f64 = 0.1;
+/// What the engine hears of a pass by which the grid moved so many seconds.
+fn told(moved: f64, hurries: bool) -> f64 {
+    (if hurries { moved * FASTER } else { moved }).min(LONGEST)
+}
 
 thread_local! {
     static IN_PACED_CALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -72,20 +86,15 @@ pub fn install(turns: &'static dyn TurnScheduler, screen: bool) {
     }
 }
 
-/// Passes so far, and how many of them came so late that the grid had to start again.
-pub fn passes() -> (u64, u64) {
-    (PASSES.load(Relaxed), RESTARTS.load(Relaxed))
-}
-
 /// `QueryPerformanceCounter`: the same clock as hn-win32's, which macOS also calls `mach_absolute_time`.
-fn ticks() -> i64 {
+pub(crate) fn ticks() -> i64 {
     let mut now = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
     // SAFETY: room for one time.
     unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut now) };
-    now.tv_sec * 10_000_000 + now.tv_nsec / 100
+    now.tv_sec * 10_000_000 + now.tv_nsec / 100 - crate::ahead::stood()
 }
 
 /// Until this time, without the turn. macOS may wake a thread late, so the last bit is spent awake.
@@ -100,14 +109,60 @@ fn wait_until(end: i64) {
     }
 }
 
-/// How far the base moves for a pass that is `now` counts after the last one, and whether the grid starts again there.
-fn step(now: i64, wanted: f64) -> (i64, bool) {
-    let late = now as f64 - wanted;
-    if late > wanted {
-        return (now, true);
+/// A pass that comes later than this part of itself is late, and one within half of it has caught up.
+const LATE: f64 = 0.25;
+/// Pictures come at a lower rate for good after so many late passes, of which each good one takes away two, or after so
+/// many in a row that each took half as long again as they should. A crowded moment at 120 pictures a second is shorter:
+/// 60 passes in Halo 4's Haven, with never five long ones in a row.
+const SLOW: u32 = 75;
+const LONG: u32 = 5;
+
+/// Whether pictures come at a lower rate than wanted.
+#[derive(Clone, Copy, Default)]
+struct Rate {
+    late: u32,
+    long: u32,
+    slow: bool,
+    /// How far the base was behind the last pass.
+    behind: i64,
+}
+thread_local! {
+    static RATE: std::cell::Cell<Rate> = std::cell::Cell::default();
+}
+impl Rate {
+    /// How far the base moves for a pass that is `now` counts after it, and whether the grid starts again there.
+    ///
+    /// The screen shows single late pictures evenly, so they are told as if they were on time. At a lower rate that would
+    /// be short steps with a long one after each few, which looks like judder: then the time by which a pass is too late
+    /// is told as well, the more of it the later it is. That settles at even steps of the true length.
+    fn step(&mut self, now: i64, wanted: f64) -> (i64, bool) {
+        let late = now as f64 - wanted;
+        let enough = if self.slow { LATE / 2.0 } else { LATE };
+        self.late = match late > wanted * enough {
+            true => (self.late + 1).min(SLOW),
+            false => self.late.saturating_sub(2),
+        };
+        self.long = match (now - self.behind) as f64 > wanted * 1.5 {
+            true => (self.long + 1).min(LONG),
+            false => 0,
+        };
+        if self.long == LONG {
+            self.late = SLOW;
+        }
+        self.slow = self.late == SLOW || self.slow && self.late > 0;
+        if late > wanted {
+            self.behind = 0;
+            return (now, true);
+        }
+        let stretch = (late * FOLLOW).clamp(-wanted * STRETCH, wanted * STRETCH);
+        let mut moved = (wanted + stretch).round() as i64;
+        if self.slow {
+            let more = (late - wanted * LATE).max(0.0) / (1.0 - LATE);
+            moved = now.min(moved + more.round() as i64);
+        }
+        self.behind = now - moved;
+        (moved, false)
     }
-    let stretch = (late * FOLLOW).clamp(-wanted * STRETCH, wanted * STRETCH);
-    ((wanted + stretch).round() as i64, false)
 }
 
 /// The engine's answer, or the time its starting point moved by if that is less. The engine's own limits on a very
@@ -164,7 +219,9 @@ pub unsafe fn run(ctx: *mut GuestCtx, original: HookOriginalFn, places: &Places)
             if ticks() < end {
                 blocking(pace.turns, || wait_until(end));
             }
-            let (moved, again) = step(ticks() - before, wanted);
+            let mut rate = RATE.get();
+            let (moved, _) = rate.step(ticks() - before, wanted);
+            RATE.set(rate);
             // The function finds its time already over, so it neither sleeps nor spins.
             // Keep the turn while the clock is temporarily rolled back so no other thread observes it.
             struct Reset;
@@ -179,9 +236,8 @@ pub unsafe fn run(ctx: *mut GuestCtx, original: HookOriginalFn, places: &Places)
             original(ctx);
             drop(_reset);
             last.write(before + moved);
-            (*ctx).xmm[0] = Xmm::from_f32((moved as f64 / SECOND).min(0.1) as f32);
-            PASSES.fetch_add(1, Relaxed);
-            RESTARTS.fetch_add(again.into(), Relaxed);
+            (*ctx).xmm[0] =
+                Xmm::from_f32(told(moved as f64 / SECOND, HURRIES.load(Acquire)) as f32);
             return;
         }
         let start = || {
@@ -208,10 +264,10 @@ mod tests {
 
     /// Plays passes that end at these times and gives the game's seconds.
     fn play(ends: impl Iterator<Item = f64>) -> (f64, f64, usize) {
-        let (mut base, mut end, mut again) = (0i64, 0.0, 0);
+        let (mut rate, mut base, mut end, mut again) = (Rate::default(), 0i64, 0.0, 0);
         for at in ends {
             end = at * SECOND;
-            let (moved, restart) = step(end as i64 - base, WANTED_120);
+            let (moved, restart) = rate.step(end as i64 - base, WANTED_120);
             base += moved;
             again += usize::from(restart);
         }
@@ -226,6 +282,14 @@ mod tests {
             .map(|n| answer((step + late) as f32 / 1e7, n * step, (n + 1) * step))
             .sum();
         assert!((total - 1.0).abs() < 0.001, "{total}");
+    }
+
+    #[test]
+    fn only_a_match_that_nobody_sees_any_more_hurries() {
+        assert_eq!(told(1.0 / 120.0, false), 1.0 / 120.0);
+        // Four steps for each picture.
+        assert!((told(1.0 / 120.0, true) * 60.0 - 4.0).abs() < 1e-9);
+        assert_eq!((told(0.05, true), told(0.3, false)), (LONGEST, LONGEST));
     }
 
     #[test]
@@ -259,6 +323,107 @@ mod tests {
         let (game, real, again) = play(ends);
         assert!((game - real).abs() < 1e-3, "{game} for {real}");
         assert_eq!(again, 1);
+    }
+
+    /// Picture times of `hz`, `count` of them after `from`, each up to 0.3 ms off.
+    fn pictures(from: f64, hz: f64, count: u64) -> impl Iterator<Item = f64> {
+        (1..=count).map(move |n| from + n as f64 / hz + 0.0003 * ((n * 7919 % 100) as f64 / 100.0))
+    }
+    /// Which steps told to the game are more than 2.5 ms off the time between their two pictures.
+    fn uneven(times: impl Iterator<Item = f64>) -> Vec<usize> {
+        let (mut rate, mut base, mut before) = (Rate::default(), 0i64, 0.0);
+        let mut off = |at: f64| {
+            let moved = rate.step((at * SECOND) as i64 - base, WANTED_120).0;
+            base += moved;
+            let off = moved as f64 / SECOND - (at - before);
+            before = at;
+            off.abs() > 0.0025
+        };
+        let all = times.enumerate();
+        all.filter_map(|(n, at)| off(at).then_some(n)).collect()
+    }
+    /// After how many passes a lower rate is told evenly, and how many of them may be uneven.
+    fn settled(hz: f64) -> (usize, usize) {
+        match hz {
+            ..80.0 => (5, 4),
+            ..100.0 => (100, 75),
+            _ => (400, 75),
+        }
+    }
+
+    #[test]
+    fn a_steady_rate_gives_even_steps() {
+        for hz in [
+            40.0, 50.0, 60.0, 72.0, 75.0, 90.0, 100.0, 110.0, 115.0, 119.88, 120.0,
+        ] {
+            let off = uneven(pictures(0.0, hz, 2000));
+            let (passes, most) = settled(hz);
+            assert!(
+                off.len() <= most && off.iter().all(|&n| n < passes),
+                "{hz} pictures a second: {} uneven steps, the last is {:?}",
+                off.len(),
+                off.last()
+            );
+            let (game, real, _) = play(pictures(0.0, hz, 2000));
+            assert!((game - real).abs() < 0.005, "{hz}: {game} for {real}");
+        }
+    }
+
+    #[test]
+    fn a_heavy_scene_comes_and_goes() {
+        for hz in [40.0, 50.0, 60.0, 72.0, 90.0, 100.0, 110.0, 115.0] {
+            let times = || {
+                pictures(0.0, 120.0, 240)
+                    .chain(pictures(2.0, hz, 5 * hz as u64))
+                    .chain(pictures(7.0, 120.0, 240))
+            };
+            let off = uneven(times());
+            let (passes, most) = settled(hz);
+            assert!(
+                off.len() <= most && off.iter().all(|n| (240..240 + passes).contains(n)),
+                "120, {hz}, 120: {off:?}"
+            );
+            let (game, real, _) = play(times());
+            assert!((game - real).abs() < 0.005, "{hz}: {game} for {real}");
+        }
+    }
+
+    /// One second of Halo 4's Haven on a screen at 120 (Report 91, steps 594 to 663), after all four let go of the
+    /// trigger: how long each pass took, in tenths of a millisecond. The screen showed most of these pictures evenly, so
+    /// each pass is told as on time, or it is a whole one too late.
+    #[test]
+    fn a_crowded_moment_at_120_is_no_lower_rate() {
+        const TOOK: [i64; 120] = [
+            82, 85, 82, 84, 84, 83, 84, 82, 83, 83, 84, 82, 83, 85, 82, 83, 85, 84, 83, 84, 108,
+            115, 143, 126, 134, 116, 108, 113, 100, 119, 107, 157, 133, 110, 144, 120, 108, 98,
+            128, 120, 93, 116, 105, 92, 101, 88, 123, 100, 85, 101, 85, 120, 88, 106, 92, 85, 107,
+            71, 111, 91, 88, 93, 85, 91, 81, 116, 66, 116, 85, 86, 94, 94, 83, 101, 105, 96, 90,
+            77, 88, 102, 112, 80, 98, 76, 84, 75, 88, 64, 106, 56, 92, 71, 85, 79, 83, 74, 87, 75,
+            86, 74, 80, 76, 84, 83, 83, 83, 84, 83, 86, 83, 82, 83, 83, 83, 83, 84, 84, 82, 84, 83,
+        ];
+        let (mut rate, mut now, mut base) = (Rate::default(), 0, 0);
+        for (n, took) in TOOK.into_iter().enumerate() {
+            now += took * 1000;
+            let (moved, again) = rate.step(now - base, WANTED_120);
+            assert!(
+                again == (moved as f64 > 2.0 * WANTED_120) && (again || moved < 84_200),
+                "pass {n} is told as {:.1} ms",
+                moved as f64 / 1e4
+            );
+            base += moved;
+        }
+        assert!((now - base).abs() < 83_334);
+    }
+
+    #[test]
+    fn at_120_every_step_is_a_120th() {
+        // To the last count: the clock runs at 10 million a second.
+        let (mut rate, mut base) = (Rate::default(), 0i64);
+        for n in 1..=1200i64 {
+            let (moved, again) = rate.step(n * 250_000 / 3 - base, WANTED_120);
+            assert!(!again && (83_332..=83_334).contains(&moved), "{moved}");
+            base += moved;
+        }
     }
 
     #[test]

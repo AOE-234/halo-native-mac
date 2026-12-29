@@ -2,7 +2,7 @@
 # Check for P1.1, the converter (docs/plan.md, M1). Exit 0 means everything below passed.
 # usage: checks/P1.1.zsh [OUT_DIR]      HN_REFEREE=FOLDER: a referee folder with l1_check.py, when this copy has none
 #                                       HN_KEEP=1: keep the converted C and objects (about 330 MB) in OUT_DIR/engines
-# Nothing here runs a game or is expected to crash. Not done here, on project policy: a second full
+# Nothing here runs a game or is expected to crash. Not done here, on the player's 7:24 PM order of 24 December 2026: a second full
 # conversion (one small DLL is converted twice instead) and the speed of Step 0's 14 functions.
 set -eu -o pipefail
 source ${0:A:h}/lib/common.zsh

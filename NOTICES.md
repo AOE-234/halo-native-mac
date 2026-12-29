@@ -1,6 +1,6 @@
 # Licences
 
-What Halo Native contains that others wrote. The findings behind this list are in `work/reports/05-step0-open-questions.md`, section 2 (Step 0, Job 5). Only the integrator edits this file. `checks/P1.0.zsh` fails if a crate is missing here or is GPL or LGPL.
+What Halo Native contains that others wrote. The findings behind this list are in `work/reports/05-step0-open-questions.md`, section 2 (Step 0, Job 5). `checks/P1.0.zsh` fails if a crate is missing here or is GPL or LGPL.
 
 **Rule:** the app contains only MIT, Apache-2.0, BSD and Zlib code. No GPL or LGPL, not even as an optional part.
 
@@ -13,31 +13,31 @@ Everything that the crates under `crates/` use, first merged on 24 December 2026
 | Rust standard library | 1.100.1 | MIT or Apache-2.0 | The Rust Project contributors | all |
 | `libc` | 0.2.192 | MIT or Apache-2.0 | The Rust Project Developers | all |
 | `bitflags` | 2.13.2 | MIT or Apache-2.0 | The Rust Project Developers | the `objc2` crates |
-| `block2` | 0.6.2 | MIT | Mads Marquart and others | hn-d3d11, hn-metal, hn-present, hn-input |
+| `block2` | 0.6.2 | MIT | Mads Marquart and others | hn-app, hn-d3d11, hn-metal, hn-present, hn-input |
 | `dispatch2` | 0.3.1 | Zlib, Apache-2.0 or MIT | Mads Marquart, Mary and others | hn-d3d11, hn-metal, hn-present, hn-input |
-| `objc2` | 0.6.5 | MIT | Mads Marquart and others | hn-shaders, hn-d3d11, hn-metal, hn-present, hn-input, hn-menu |
+| `objc2` | 0.6.5 | MIT | Mads Marquart and others | hn-app, hn-d3d11, hn-metal, hn-present, hn-input, hn-menu, `objc2-metal` |
 | `objc2-encode` | 4.1.0 | MIT | Mads Marquart and others | `objc2` |
-| `objc2-foundation` | 0.3.2 | MIT | Mads Marquart and others | hn-d3d11, hn-metal, hn-present, hn-input, hn-menu |
+| `objc2-foundation` | 0.3.2 | MIT | Mads Marquart and others | hn-app, hn-d3d11, hn-metal, hn-present, hn-input, hn-menu |
 | `objc2-core-foundation` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-present, hn-input, hn-menu |
-| `objc2-metal` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-shaders, hn-d3d11, hn-metal, hn-present, hn-h2 |
+| `objc2-metal` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-app, hn-shaders, hn-d3d11, hn-metal, hn-present, hn-h2 |
 | `objc2-quartz-core` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-present |
-| `objc2-app-kit` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-present, hn-menu |
-| `objc2-core-graphics` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-present, hn-menu |
+| `objc2-app-kit` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-app, hn-present, hn-menu |
+| `objc2-core-graphics` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-app, hn-present, hn-menu |
 | `objc2-cloud-kit` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | `objc2-app-kit` |
 | `objc2-core-data` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | `objc2-app-kit` |
 | `objc2-core-image` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | `objc2-app-kit` |
 | `objc2-core-text` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-menu, `objc2-app-kit` |
 | `objc2-core-video` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | `objc2-app-kit` |
-| `objc2-game-controller` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-input |
+| `objc2-game-controller` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-app, hn-input |
 | `ab_glyph` | 0.2.32 | Apache-2.0 | Alex Butler | hn-mcc |
 | `ab_glyph_rasterizer` | 0.1.10 | Apache-2.0 | Alex Butler | `ab_glyph` |
 | `owned_ttf_parser` | 0.25.1 | Apache-2.0 | Alex Butler | `ab_glyph` |
 | `ttf-parser` | 0.25.1 | MIT or Apache-2.0 | Yevhenii Reizner and others | `owned_ttf_parser` |
-| `serde` | 1.0.230 | MIT or Apache-2.0 | David Tolnay, Erick Tryzelaar | hn-d3d11, hn-h3, hn-h4, hn-menu, hn-odst, hn-reach |
+| `serde` | 1.0.230 | MIT or Apache-2.0 | David Tolnay, Erick Tryzelaar | hn-abi, hn-d3d11, hn-h3, hn-h4, hn-menu, hn-metal, hn-odst, hn-reach |
 | `serde_core` | 1.0.230 | MIT or Apache-2.0 | David Tolnay, Erick Tryzelaar | `serde` |
-| `serde_json` | 1.0.157 | MIT or Apache-2.0 | David Tolnay, Erick Tryzelaar | hn-d3d11, hn-h2, hn-h3, hn-h4, hn-menu, hn-odst, hn-reach |
+| `serde_json` | 1.0.157 | MIT or Apache-2.0 | David Tolnay, Erick Tryzelaar | hn-app, hn-d3d11, hn-h2, hn-h3, hn-h4, hn-menu, hn-metal, hn-odst, hn-reach |
 | `itoa` | 1.0.19 | MIT or Apache-2.0 | David Tolnay | `serde_json` |
-| `memchr` | 2.8.4 | MIT or Unlicense | Andrew Gallant | `serde_json` |
+| `memchr` | 2.8.4 | MIT or Unlicense | Andrew Gallant | hn-metal, `serde_json` |
 | `zmij` | 1.0.23 | MIT | David Tolnay | `serde_json` |
 
 `ab_glyph`, `ab_glyph_rasterizer` and `owned_ttf_parser` are under Apache-2.0 alone, so the finished app has to carry that licence's text (`LICENSE` in each crate) beside this file.
@@ -71,7 +71,9 @@ Used by `serde` to write code while compiling. The offline tools in `offline/` u
 | `proc-macro2` | 1.0.107 | MIT or Apache-2.0 |
 | `unicode-ident` | 1.0.27 | (MIT or Apache-2.0) and Unicode-3.0 |
 
-## Build and test tools, never in the app
+## Build and test tools
+
+None of these programs is in the app. One leaves something of its own in it: DXMT's converter comes with small Metal functions (`src/airconv/shaders`: sample positions, tessellation, `msad`), and puts one into a converted shader that needs it. They are MIT, "Copyright (c) 2023 Feifan He", with the text below. A search by name found none in the shaders built so far.
 
 | Tool | Licence |
 | --- | --- |
@@ -84,7 +86,12 @@ Used by `serde` to write code while compiling. The offline tools in `offline/` u
 
 ## Kept out altogether
 
-vkd3d-shader, Wine's code and headers, FFmpeg (LGPL). Installation 08 (its licence names no owner). Apple's Metal Shader Converter.
+vkd3d-shader, Wine's code, FFmpeg (LGPL). Apple's Metal Shader Converter.
+
+Two were read, and nothing was copied out of them:
+
+- Installation 08. Its licence is MIT, but where the owner's name belongs it still says "YOUR NAME OR GITHUB USERNAME". Some places in the engines' start block were first read there and then again in Halo 3's own code (`crates/hn-mcc/src/options.rs`).
+- MinGW-w64's DirectX headers, partly from Wine, LGPL-2.1 or later. DXMT's converter is compiled with them. They hold only declarations, short macros and short inline functions, which section 5 of that licence leaves free. The app has none of them.
 
 ## MIT licence text
 

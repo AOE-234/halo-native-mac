@@ -63,7 +63,7 @@ fn capture(
         .map_err(|e| say(&e))?;
     let mut failed = vec![];
     for (i, entry) in entries.iter().enumerate() {
-        let made = match describe(entry, &libraries) {
+        let made = match describe(entry, |f| libraries.get(f))? {
             Descriptor::Compute(d) => compiler
                 .newComputePipelineStateWithDescriptor_compilerTaskOptions_error(&d, None)
                 .map(drop),
@@ -112,6 +112,10 @@ fn publish(
     checksum: sha256::Digest,
 ) -> Res<Stamp> {
     let named = |e: std::io::Error| format!("{}: {e}", dir.display());
+    // One at a time in this folder: another copy of the app clears away what no stamp names yet. Until the end of this
+    // function.
+    let turn = fs::File::open(dir).map_err(named)?;
+    turn.lock().map_err(named)?;
     let stamp = Stamp {
         key,
         archive: format!("pipelines-{checksum}.mtl4archive"),
@@ -123,16 +127,28 @@ fn publish(
         .map_err(named)?;
     fs::rename(new, stamp.archive_path(dir)).map_err(named)?;
     stamp.write(dir)?;
+    // Behind a link the older ones may be somebody else's: this folder, or the one with all games' in it.
+    if dir.is_symlink() || dir.parent().is_some_and(Path::is_symlink) {
+        return Ok(stamp);
+    }
     for file in fs::read_dir(dir).map_err(named)? {
-        let path = file.map_err(named)?.path();
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let ours = (name.starts_with("pipelines-") && name.ends_with(".mtl4archive"))
-            || is_stale_candidate(&name);
+        let file = file.map_err(named)?;
+        let name = file.file_name();
+        let name = name.to_string_lossy();
+        let ours = (is_archive(&name) || is_stale_candidate(&name))
+            && file.file_type().map_err(named)?.is_file();
         if ours && name != stamp.archive {
-            fs::remove_file(&path).map_err(named)?;
+            fs::remove_file(file.path()).map_err(named)?;
         }
     }
     Ok(stamp)
+}
+
+/// True for exactly the names that [`publish`] gives.
+fn is_archive(name: &str) -> bool {
+    name.strip_prefix("pipelines-")
+        .and_then(|s| s.strip_suffix(".mtl4archive"))
+        .is_some_and(|sum| sha256::Digest::parse(sum).is_some_and(|d| d.to_string() == sum))
 }
 
 /// True for legacy `new.mtl4archive` or a `new-<pid>.mtl4archive` whose creator process has exited.
@@ -188,7 +204,8 @@ pub fn candidate(
 ) -> Res<std::path::PathBuf> {
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let new = candidate_path(dir);
-    if new.exists() {
+    // Also a link to nowhere, or the archive would be written there.
+    if new.symlink_metadata().is_ok() {
         fs::remove_file(&new).map_err(|e| format!("{}: {e}", new.display()))?;
     }
     let what = MTL4PipelineDataSetSerializerConfiguration::CaptureBinaries;
@@ -239,5 +256,73 @@ mod tests {
         )));
         assert!(is_stale_candidate("new-99999999.mtl4archive"));
         assert!(!is_stale_candidate("pipelines-abc.mtl4archive"));
+    }
+
+    #[test]
+    fn only_our_own_archives_are_cleared_away() {
+        let root = std::env::temp_dir().join(format!("hn-clear-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (dir, theirs) = (root.join("ours"), root.join("theirs"));
+        let old = |of: &[u8]| format!("pipelines-{}.mtl4archive", sha256::sha256(of));
+        for folder in [&dir, &theirs] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join(old(b"old")), "old").unwrap();
+        }
+        let key = Key {
+            os: "26C91".into(),
+            gpu: "gpu".into(),
+            package: sha256::sha256(b"package"),
+            app: "app".into(),
+        };
+        let put = |dir: &Path| {
+            fs::write(dir.join("new"), "new").unwrap();
+            install(dir, &dir.join("new"), key.clone(), 1).unwrap();
+            assert_eq!(stamp::why_rebuild(dir, &key), None);
+        };
+        // A name that is only like ours, and a link that has ours.
+        let link = dir.join(old(b"link"));
+        std::os::unix::fs::symlink("../theirs", &link).unwrap();
+        fs::write(dir.join("pipelines-of-mine.mtl4archive"), "x").unwrap();
+        put(&dir);
+        assert!(!dir.join(old(b"old")).exists(), "the old one takes room");
+        assert!(dir.join("pipelines-of-mine.mtl4archive").exists());
+        assert!(link.is_symlink());
+        // The folder itself is a link to another one, such as that of the app.
+        let linked = root.join("linked");
+        std::os::unix::fs::symlink("theirs", &linked).unwrap();
+        put(&linked);
+        assert!(theirs.join(old(b"old")).exists(), "it is not ours");
+        // The folder with every game's is one.
+        let all = root.join("all");
+        std::os::unix::fs::symlink(".", &all).unwrap();
+        put(&all.join("theirs"));
+        assert!(theirs.join(old(b"old")).exists(), "it is not ours");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn two_copies_of_the_app_finish_the_same_piece_at_once() {
+        let dir = std::env::temp_dir().join(format!("hn-publish-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let key = Key {
+            os: "26C91".into(),
+            gpu: "gpu".into(),
+            package: sha256::sha256(b"package"),
+            app: "app".into(),
+        };
+        std::thread::scope(|scope| {
+            for copy in ["one", "two"] {
+                let (dir, key) = (&dir, &key);
+                scope.spawn(move || {
+                    let new = dir.join(format!("made by {copy}"));
+                    for round in 0..200 {
+                        fs::write(&new, format!("{copy} {round}")).unwrap();
+                        install(dir, &new, key.clone(), 1).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(stamp::why_rebuild(&dir, &key), None);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

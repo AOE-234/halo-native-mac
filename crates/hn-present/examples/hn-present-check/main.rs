@@ -11,7 +11,7 @@ const USAGE: &str = "\
 hn-present-check headless [FRAMES=60] [PICTURE.ppm]
     Test pictures at 3840 x 2160 through the presenter with nothing on the screen (use with MTL_DEBUG_LAYER=1).
     Saves the last one if a file is named.
-hn-present-check --smoke-10s --out FILE.csv [--mode space-direct-minimum-3|space-composited-next-3|borderless-direct-next-3]
+hn-present-check --smoke-10s --out FILE.csv [--mode over-direct-minimum-3|borderless-direct-next-3]
     TAKES THE SCREEN for about 17 seconds. Refuses unless nobody has touched the Mac for 120 seconds, and gives the
     screen back at the first input. FILE.csv has Step 0's columns, FILE.all.csv all of them.
 hn-present-check gate              may the screen be taken now?
@@ -82,6 +82,7 @@ fn main() -> ExitCode {
                 ExitCode::from(3)
             }
         },
+        Some("window") if rest.is_empty() => done(unseen_window().map_err(|e| e.0)),
         Some("analyze") if !rest.is_empty() => done(hn_present::analyze::table(
             rest,
             &mut std::io::stdout().lock(),
@@ -91,6 +92,22 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// The window that comes over the lobby's, made and looked at but never shown. How long that takes is what Play pays.
+fn unseen_window() -> hn_abi::HostResult<()> {
+    use hn_abi::HostError;
+    let main = objc2::MainThreadMarker::new().ok_or(HostError("not the main thread".into()))?;
+    let began = std::time::Instant::now();
+    let ms = || began.elapsed().as_secs_f64() * 1e3;
+    objc2_app_kit::NSApplication::sharedApplication(main);
+    println!("an app after {:.1} ms", ms());
+    let screen = hn_present::Screen::numbered(main, None)?;
+    println!("{}, after {:.1} ms", screen.about, ms());
+    let layer = objc2_quartz_core::CAMetalLayer::new();
+    hn_present::GameWindow::check_unseen(&screen, &layer)?;
+    println!("two windows made, none shown, after {:.1} ms", ms());
+    Ok(())
 }
 
 #[cfg(test)]
@@ -104,13 +121,13 @@ mod tests {
         };
         assert_eq!(
             o(&["--out", "a.csv"]),
-            Ok((PathBuf::from("a.csv"), Mode::Space))
+            Ok((PathBuf::from("a.csv"), Mode::default()))
         );
         assert_eq!(
-            o(&["--mode", "space-composited-next-3", "--out", "a.csv"])
+            o(&["--mode", "borderless-direct-next-3", "--out", "a.csv"])
                 .unwrap()
                 .1,
-            Mode::SpaceComposited
+            Mode::BorderlessDirect
         );
         for wrong in [
             &["--idle", "0"][..],

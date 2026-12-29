@@ -78,11 +78,17 @@ def shaders(p: dict[str, Any]) -> tuple[str, str]:
     return ("", p["cs"]) if p["kind"] != "render" else (p["ps"] or "", p["vs"])
 
 
+def built_from(folder: pathlib.Path) -> pathlib.Path:
+    """All that was asked for when this shard was made. `shorten.zsh` leaves out of `pipelines.json` what no draw can get."""
+    asked = folder / "asked.json"
+    return asked if asked.is_file() else folder / "pipelines.json"
+
+
 def split(source: str, archive: str, new: str, game: str) -> None:
     shards = sorted(pathlib.Path(archive).glob("shard-??"))
     have, names = set(), 0
     for folder in shards:
-        for p in json.loads((folder / "pipelines.json").read_text())["pipelines"]:
+        for p in json.loads(built_from(folder).read_text())["pipelines"]:
             have.add(key(p["desc"]))
             names = max(names, int(p["name"].rsplit("-", 1)[1]) + 1)
     more: list[dict[str, Any]] = []
@@ -111,7 +117,7 @@ def manifest(archive: str, game: str, app: str, system: str) -> None:
     for folder in sorted(out.glob("shard-??")):
         # The app loads what the manifest lists and nothing else. The list the shard was made from is not for the app: it is
         # large, and only the next `split` reads it. SHA256SUMS has its checksum.
-        files = sorted(p for p in folder.rglob("*") if p.is_file() and p.name not in {"SHA256SUMS", "pipelines.json"})
+        files = sorted(p for p in folder.rglob("*") if p.is_file() and p.name not in {"SHA256SUMS", "pipelines.json", "asked.json"})
         count = len(json.loads((folder / "pipelines.json").read_text())["pipelines"])
         total += count
         shards.append(

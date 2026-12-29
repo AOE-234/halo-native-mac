@@ -29,10 +29,14 @@ loader=$CARGO_TARGET_DIR/release/examples/ce_load
 if [[ $1 == load ]]; then
   ioreg -c IOHIDSystem | awk '/"HIDIdleTime" = / && $NF+0>60000000000 {idle=1} END{exit !idle}' || { print -u2 "Mac in use, no timing run"; exit 1; }
   fresh=$PWD/tools/step0-shaders/fresh-app.sh
+  # The app copies of this run. Their Metal caches go again, however it ends.
+  made=()
+  trap 'for one in $made; do clean_metal_cache $one; done' EXIT
   blocked_load(){
     local dir=$1 mode=$2 expected=$3 app prefix="$work/$2"
     (cd "$dir" && shasum -a 256 -c SHA256SUMS)
     app=$("$fresh" make "$work" "$loader")
+    made+=("$app")
     print -r -- "$app" >> "$work/apps.log"
     "$fresh" run "$app" "$prefix" "$PWD/tools/step0-shaders/no-compile.sb" "$dir" "$mode"
     cat "$prefix.log" "$prefix.compiler.txt"

@@ -1,7 +1,7 @@
 //! What the players have chosen, and what they can choose next. Ported from Halo Couch's `catalog` crate.
 use crate::{
-    CollectionData, Creations, LaunchProblem, Layout, Level, MatchField, Memory, Mode, Options,
-    Progress, Rule, SKULLS, SavedChoice, Skull, Title, skulls_of,
+    CollectionData, Creations, Fits, LaunchProblem, Layout, Level, MatchField, Memory, Mode,
+    Options, Progress, Rule, SKULLS, SavedChoice, Skull, Title, skulls_of,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -194,6 +194,14 @@ impl MatchPlan {
         if full && let Some(at) = self.rules.iter().position(|r| r.file == THREE_ON_ONE) {
             self.rules[..=at].rotate_right(1);
         }
+        // A rule that the game plays nowhere is no choice.
+        let playable: Vec<_> = (self.rules.iter())
+            .filter(|r| self.maps_of(r).any(|m| self.offered(r, m).is_some()))
+            .cloned()
+            .collect();
+        if !playable.is_empty() {
+            self.rules = playable;
+        }
         // The verified catalog has five variants. Keep an invalid truncated
         // catalog navigable so arguments() can report the missing fourth seat.
         if self.rules.is_empty() {
@@ -204,21 +212,27 @@ impl MatchPlan {
             .unwrap_or(0);
         self.refresh_maps(saved, true)
     }
-    fn refresh_maps(&mut self, saved: Option<&SavedChoice>, restore_layout: bool) {
+    /// The maps that the list has for this rule.
+    fn maps_of(&self, rule: &Rule) -> impl Iterator<Item = &Level> {
         let available = &self.mode().maps;
-        let keys = &self.rule().maps;
-        self.maps = if keys.is_empty() {
-            available.clone()
-        } else {
-            let mut by_key = HashMap::with_capacity(available.len());
-            for m in available {
-                by_key.entry(&m.key).or_insert(m);
-            }
-            keys.iter()
-                .filter_map(|k| by_key.get(k).copied())
-                .cloned()
-                .collect()
-        };
+        if rule.maps.is_empty() {
+            return available.iter().collect::<Vec<_>>().into_iter();
+        }
+        let mut by_key = HashMap::with_capacity(available.len());
+        for m in available {
+            by_key.entry(&m.key).or_insert(m);
+        }
+        let there = rule.maps.iter().filter_map(|k| by_key.get(k).copied());
+        there.collect::<Vec<_>>().into_iter()
+    }
+    fn refresh_maps(&mut self, saved: Option<&SavedChoice>, restore_layout: bool) {
+        let rule = self.rule();
+        let played = |m: &&Level| self.offered(rule, m).is_some();
+        let mut maps: Vec<_> = self.maps_of(rule).filter(played).cloned().collect();
+        if maps.is_empty() {
+            maps = self.maps_of(rule).cloned().collect();
+        }
+        self.maps = maps;
         self.map_id = saved
             .and_then(|s| self.maps.iter().position(|m| m.key == s.map))
             .or_else(|| {
@@ -242,8 +256,17 @@ impl MatchPlan {
         self.refresh_layouts(if restore_layout { saved } else { None });
     }
     fn refresh_layouts(&mut self, saved: Option<&SavedChoice>) {
-        let rule = self.rule();
-        let level = self.level();
+        let (layouts, first) = self
+            .offered(self.rule(), self.level())
+            .unwrap_or_else(|| (vec![Layout::original()], 0));
+        self.layout_id = saved
+            .and_then(|s| layouts.iter().position(|l| l.file == s.layout))
+            .unwrap_or(first);
+        self.layouts = layouts;
+    }
+    /// The layouts of a map for this rule, and which of them a new choice begins with. `None` if the game plays the rule
+    /// with none of them.
+    fn offered(&self, rule: &Rule, level: &Level) -> Option<(Vec<Layout>, usize)> {
         let filter = rule
             .layouts
             .as_ref()
@@ -280,7 +303,7 @@ impl MatchPlan {
             .or_else(|| filter.as_ref().map(|keys| keys.contains("") && !canvas))
             .unwrap_or(rule.layout.is_empty() || forge);
         if list.is_empty() && (canvas || !original) {
-            list = allowed;
+            list = allowed.clone();
         }
         let include_original = original || list.is_empty();
         // Resolve the stock preference *before* inserting personal files.
@@ -299,11 +322,7 @@ impl MatchPlan {
             .unwrap_or("");
         let mut layouts = Vec::with_capacity(list.len() + 1);
         if include_original {
-            layouts.push(Layout {
-                name: "Original".into(),
-                file: String::new(),
-                extra: false,
-            });
+            layouts.push(Layout::original());
         }
         if self.mode().mode == 3
             && let Some(personal) = self
@@ -313,20 +332,34 @@ impl MatchPlan {
             layouts.extend_from_slice(personal);
         }
         layouts.extend(list.into_iter().cloned());
-        self.layout_id = saved
-            .and_then(|s| layouts.iter().position(|l| l.file == s.layout))
-            .or_else(|| layouts.iter().position(|l| l.file == default_file))
+        if let Some(fits) = &self.data.fits {
+            let plays = |l: &Layout| fits.plays(&self.game().id, rule, level, &l.file);
+            layouts.retain(plays);
+            if layouts.is_empty() {
+                // Better one of the others than none.
+                layouts.extend(allowed.into_iter().filter(|l| plays(l)).cloned());
+            }
+        }
+        let first = (layouts.iter().position(|l| l.file == default_file))
+            .or_else(|| layouts.iter().position(|l| !l.personal()))
             .unwrap_or(0);
-        self.layouts = layouts;
+        (!layouts.is_empty()).then_some((layouts, first))
     }
 
+    /// What the games refuse is known now. All that they play stays chosen.
+    pub(crate) fn know(&mut self, fits: Arc<Fits>) {
+        let before = self.saved();
+        Arc::make_mut(&mut self.data).fits = Some(fits);
+        self.refresh_rules(Some(&before));
+    }
     pub fn reload_creations(&mut self, list: Creations, file: Option<&str>) {
         let mut current = self.saved();
         if let Some(file) = file {
             current.layout = file.to_owned();
         }
         self.creations = list;
-        self.refresh_layouts(Some(&current));
+        // A map may be there only because of a layout of our own.
+        self.refresh_maps(Some(&current), true);
     }
     pub fn change_title(&mut self, index: usize) {
         if index >= self.data.games.len() || index == self.game_id {
@@ -455,11 +488,15 @@ impl MatchPlan {
             })
             .collect()
     }
-    /// How many of the players' own Forge maps there are on this map.
+    /// How many of the players' own Forge maps there are on this map that the chosen rule can be played on.
     pub fn forge_copies(&self, map: usize) -> usize {
         let of = |level: &Level| {
-            let key = format!("{}-{}", self.game().id, level.id);
-            self.creations.get(&key).map_or(0, Vec::len)
+            let game = &self.game().id;
+            let all = self.creations.get(&format!("{game}-{}", level.id));
+            let fits = self.data.fits.as_ref();
+            let plays =
+                |l: &&Layout| fits.is_none_or(|f| f.plays(game, self.rule(), level, &l.file));
+            all.map_or(0, |all| all.iter().filter(plays).count())
         };
         self.maps.get(map).map_or(0, of)
     }

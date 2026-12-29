@@ -13,11 +13,12 @@ source ${0:A:h}/lib/common.zsh
 zmodload zsh/datetime
 here=${0:A:h:h}
 main=$(git -C $here rev-parse --path-format=absolute --git-common-dir); main=${main:h}
-B=$main/build work=$main/build/odst-reach-p/check logs=$main/build/odst-reach/pipelines-logs
+# HN_BUILD: another build folder with the same contents, for work beside others.
+B=${HN_BUILD:-$main/build}; B=${B:A}; work=$B/odst-reach-p/check logs=$B/odst-reach/pipelines-logs
 new=$work/new crate=$here/offline/hn-odst-reach-pipelines
 game="$HOME/Desktop/Projects/Halo/Library/Halo The Master Chief Collection"
 lock="$HOME/bin/build-lock.zsh"
-export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=$main/build/odst-reach-p/target CARGO_NET_OFFLINE=true
+export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=$B/odst-reach-p/target CARGO_NET_OFFLINE=true
 source $here/offline/hn-build/airconv/env.zsh $B
 release=$CARGO_TARGET_DIR/release
 list=$release/hn-odst-reach-pipelines build=$release/hn-build
@@ -25,7 +26,7 @@ fail() { print -r -- "FAILED: $*"; exit 1 }
 pass() { print -r -- "PASS $*" }
 
 # Per game: its folder, the starter map, pipelines in all, in the starter, maps, startup texts, waiting for the converter.
-typeset -A facts=(odst "halo3odst h100 6882 5053 11 4 0" reach "haloreach m10 50927 30684 42 5 0")
+typeset -A facts=(odst "halo3odst h100 6954 5125 11 4 0" reach "haloreach m10 52383 32140 42 5 0")
 
 code() {
   cd $crate
@@ -53,12 +54,13 @@ game() {
   for file in pipelines starter; do
     cmp $new/$g/$file.json $B/$g/$file.json || fail "build/$g/$file.json is not what the maps give"
   done
+  python3 -I $here/checks/left-out.py $g $new/$g/left-out.tsv || fail "$g: the list leaves out something new"
   python3 -I - $B/$g $f <<'P' || fail "$g: the list"
 import json, pathlib, sys
 folder, engine, first, total, starter, maps, texts, waiting = pathlib.Path(sys.argv[1]), *sys.argv[2:]
 whole, one = (json.loads((folder / f"{n}.json").read_text()) for n in ("pipelines", "starter"))
 for part in (whole, one):
-    assert part["complete"] is True and part["engine"] == engine and len(part["startup_texts"]) == int(texts)
+    assert part["engine"] == engine and len(part["startup_texts"]) == int(texts)
     assert all(p["rules"] and set(p["rules"]) <= set(part["rules"]) for p in part["pipelines"])
 assert (len(whole["pipelines"]), len(whole["maps"])) == (int(total), int(maps))
 assert (len(one["pipelines"]), one["maps"]) == (int(starter), [first])

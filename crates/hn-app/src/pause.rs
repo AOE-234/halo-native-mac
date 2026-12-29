@@ -1,12 +1,12 @@
 //! What lies over a match: the picture while it loads, and the players' menu over the stopped game. A see-through window
 //! above the game's, there only while one of them is, so the game itself is always shown the direct way.
-use crate::{live, options::Folders};
+use crate::{live, options::Folders, others::Others};
 use block2::RcBlock;
 use hn_abi::{HostError, HostResult};
-use hn_input::{Input, Native};
+use hn_input::{Input, Kind, Native};
 use hn_menu::{
-    CollectionData, Command, Device, Holder, LaunchRequest, MatchPlan, Options, PadStyle, Places,
-    Room, ScreenPage, Zone,
+    CollectionData, Command, Device, Holder, LaunchRequest, MatchPlan, PadStyle, Places, Room,
+    ScreenPage, Since, Zone,
     ui::{Artwork, Board},
 };
 use objc2::{
@@ -101,9 +101,14 @@ const AWAY: f64 = 0.4;
 /// What is held down when the app goes away is not a press to come back.
 const SETTLE: f64 = 0.3;
 
+/// So long a match that comes over the lobby may take to get the front.
+const COMES: f64 = 2.;
+
 /// Another app is in front.
 #[derive(Default)]
 struct Away {
+    /// Not before this: macOS still brings the match to the front.
+    from: f64,
     /// Since when, as this app's clock says.
     since: Option<f64>,
     /// The buttons each place holds, once the controllers are heard again.
@@ -116,7 +121,7 @@ impl Away {
             *self = Self::default();
             return false;
         }
-        now - *self.since.get_or_insert(now) >= AWAY
+        now - *self.since.get_or_insert(now) >= AWAY && now >= self.from
     }
     /// Has somebody pressed a button since? `there` is every controller, `since` when they are heard again.
     fn is_called(&mut self, there: &[Device], heard_for: f64) -> bool {
@@ -147,15 +152,21 @@ pub struct Pause {
     began: Instant,
     places: Places,
     set_up: bool,
-    /// The settings as they are in the file.
-    kept: Options,
+    /// What was changed after this is saved.
+    since: Since,
     /// A player changed how a controller works.
     changed: bool,
+    /// What the match was last told that each player holds.
+    kinds: [Option<Kind>; 4],
     /// The next tick opens the menu, because somebody's controller did not come.
     missing: bool,
+    /// The same, because the players see nothing of the game.
+    blind: bool,
     away: Away,
-    /// Since when controllers are heard behind another app.
+    /// Since when controllers are heard behind another app, or would be if that were not perhaps a game.
     heard: Option<f64>,
+    others: Others,
+    listening: bool,
     /// The controllers as they were painted last, and when the last picture of the loading page was.
     painted: Vec<Device>,
     moved: f64,
@@ -176,8 +187,9 @@ impl Pause {
         let (memory, _) = places.recall();
         let set_up = memory.set_up;
         let mut room = Room::new(MatchPlan::from_memory(data, memory, places.creations()));
-        let kept = room.plan.options.clone();
+        let since = Since::now(&room.plan, set_up);
         room.in_game = true;
+        room.film = request.film.is_some();
         room.busy_text = "Loading…".into();
         // Nobody's controller is here yet. Each takes its seat when it comes, and until then nobody is missed.
         let seat = |s: &hn_menu::SeatRequest| {
@@ -185,6 +197,7 @@ impl Pause {
                 place: s.controller.into(),
                 name: s.name.clone(),
                 twin: s.twin,
+                kind: s.kind,
                 ids: s.ids.clone(),
                 ..Device::default()
             });
@@ -245,11 +258,15 @@ impl Pause {
             began: Instant::now(),
             places,
             set_up,
-            kept,
+            since,
             changed: false,
+            kinds: [None; 4],
             missing: false,
+            blind: false,
             away: Away::default(),
             heard: None,
+            others: Others::default(),
+            listening: false,
             painted: vec![],
             moved: 0.,
         })
@@ -270,6 +287,7 @@ impl Pause {
             name: s.device.name.clone(),
             twin: s.device.twin,
             ids: s.device.ids.clone(),
+            kind: s.device.kind,
         };
         room.party.seats.iter().map(holder).collect()
     }
@@ -277,6 +295,19 @@ impl Pause {
     pub fn take_styles(&mut self) -> Option<Vec<PadStyle>> {
         let room = self.room.borrow();
         std::mem::take(&mut self.changed).then(|| room.plan.options.pads.clone())
+    }
+
+    /// The players whose controller is of another kind than at the last call.
+    pub fn take_kinds(&mut self) -> Vec<(usize, Kind)> {
+        let room = self.room.borrow();
+        let mut new = vec![];
+        for (i, seat) in room.party.seats.iter().enumerate().take(4) {
+            if seat.online && seat.device.kind != self.kinds[i] {
+                self.kinds[i] = seat.device.kind;
+                new.extend(seat.device.kind.map(|kind| (i, kind)));
+            }
+        }
+        new
     }
 
     /// The match loads: the same page that the lobby showed. The game's window has to be there.
@@ -287,6 +318,11 @@ impl Pause {
         self.view.setNeedsDisplay(true);
         // Now, not when events are handled next: the engine starts first.
         self.view.displayIfNeeded();
+    }
+    /// The match loads, and the lobby's page is still there to say so.
+    pub fn load_under_the_lobby(&mut self) {
+        self.find_game();
+        self.away.from = self.began.elapsed().as_secs_f64() + COMES;
     }
     /// The game shows its own picture from here on.
     pub fn loaded(&mut self) {
@@ -304,6 +340,10 @@ impl Pause {
     /// Somebody's controller did not come. The menu says whose.
     pub fn miss(&mut self) {
         self.missing = true;
+    }
+    /// The players see nothing of the game. It stops, and they choose.
+    pub fn stop_blind(&mut self) {
+        self.blind = true;
     }
     /// The game's window was closed, not only hidden or covered.
     pub fn is_closed(&self) -> bool {
@@ -331,6 +371,9 @@ impl Pause {
             && let Some(player) = room.party.missing().filter(|_| !room.show_menu)
         {
             room.menu(player);
+        }
+        if std::mem::take(&mut self.blind) && !room.show_menu {
+            room.menu(0);
         }
         // In the open menu its own page hears the key.
         let loading = !room.busy_text.is_empty();
@@ -396,10 +439,7 @@ impl Pause {
             choice,
             Some(Choice::Resume | Choice::Restart | Choice::Leave)
         ) {
-            self.changed = true;
-            if room.plan.options != self.kept {
-                self.keep(&mut room);
-            }
+            self.keep(&mut room);
         }
         match choice {
             Some(Choice::Resume) => room.show_menu = false,
@@ -430,9 +470,9 @@ impl Pause {
     /// Writes the settings and choices to the file, and has the match take the controls over.
     fn keep(&mut self, room: &mut Room) {
         self.changed = true;
-        match self.places.remember(&room.plan, self.set_up) {
-            Ok(()) => self.kept.clone_from(&room.plan.options),
-            Err(e) => room.flash(format!("This was not saved. {e}"), 5.),
+        let since = &mut self.since;
+        if let Err(e) = self.places.remember_changes(&room.plan, self.set_up, since) {
+            room.flash(format!("This was not saved. {e}"), 5.);
         }
     }
 
@@ -449,8 +489,15 @@ impl Pause {
             return;
         };
         let long = self.away.is_long(app.isActive(), now);
+        // The buttons may be for another game. Then nothing is heard, and nothing comes over it.
+        let who = self.others.look(app.isActive(), None, None);
+        let listen = self.heard.is_some() && who.may_be_left();
+        if listen != std::mem::replace(&mut self.listening, listen) {
+            native.set_background(listen);
+            self.heard = Some(now);
+        }
         if let Some(since) = self.heard {
-            let called = room.away && self.away.is_called(there, now - since);
+            let called = self.away.is_called(there, now - since) && room.away && listen;
             if called {
                 self.to_front(&app);
             }
@@ -458,7 +505,7 @@ impl Pause {
                 // Coming to the front takes macOS a moment.
                 self.away = Away::default();
                 native.set_background(false);
-                (self.heard, room.away) = (None, false);
+                (self.heard, room.away, self.listening) = (None, false, false);
                 room.party.handoff(now);
             }
         } else if long && room.busy_text.is_empty() {
@@ -466,8 +513,8 @@ impl Pause {
                 room.menu(0);
             }
             room.away = true;
+            // From the next look on, if it may.
             self.heard = Some(now);
-            native.set_background(true);
         }
     }
     fn to_front(&self, app: &NSApplication) {
@@ -519,6 +566,11 @@ impl Pause {
         } else {
             self.escape.set(true);
         }
+    }
+
+    /// A line on the open menu.
+    pub fn tell(&self, words: &str) {
+        self.room.borrow_mut().flash(words, 12.);
     }
 
     /// What became of saving a Forge map.
@@ -573,6 +625,15 @@ impl Pause {
         }
     }
 
+    /// For good, with the game's window, and without bringing that to the front.
+    pub fn put_away(&mut self) {
+        if std::mem::take(&mut self.shown) {
+            if let Some(game) = &self.game {
+                game.removeChildWindow(&self.window);
+            }
+            self.window.orderOut(None);
+        }
+    }
     fn hide(&mut self) {
         if !std::mem::take(&mut self.shown) {
             return;
@@ -618,6 +679,21 @@ mod tests {
         assert!(away.is_long(false, 1.6 + AWAY));
     }
 
+    #[test]
+    fn a_match_that_is_still_coming_to_the_front_is_not_away() {
+        let coming = || Away {
+            from: 3.,
+            ..Away::default()
+        };
+        let mut away = coming();
+        assert!((10..=30).all(|n| !away.is_long(false, f64::from(n) / 10. - 0.1)));
+        assert!(!away.is_long(true, 2.95));
+        // It was there, so this is another app.
+        assert!(!away.is_long(false, 3.) && away.is_long(false, 3.1 + AWAY));
+        // It never came: somebody has left the lobby.
+        let mut away = coming();
+        assert!(!away.is_long(false, 1.) && away.is_long(false, 3.));
+    }
     #[test]
     fn only_a_new_press_calls_the_match_back() {
         let pad = |place, buttons| {

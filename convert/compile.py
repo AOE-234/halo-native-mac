@@ -24,6 +24,7 @@ FLAGS = ["-arch", "arm64", "-mcpu=apple-m5", "-O2", "-w", "-fexceptions", "-fno-
 # Without the last one, clang takes everything that was seldom called for something to make small.
 PROFILE = ["-Wno-everything", "-Werror=profile-instr-out-of-date", "-mllvm", "-pgso=false"]
 LANGUAGE = {".c": ["-std=gnu11"], ".cc": ["-xc++", "-std=gnu++20", "-fcxx-exceptions", "-nostdinc++"]}
+BEHIND = 1 << 40  # hooks.ORIGINAL; not imported, because this file also runs with an older Python
 CRATES = pathlib.Path(__file__).resolve().parents[1] / "crates"
 APP = frozenset(["hn_eh_land", "hn_eh_catch", "hn_eh_lost", "hn_guest_function", "hn_slot_tables", "y0_dispatch", "y0_trap", "y0_fault", "y0_fastfail", "y0_cpuid", "y0_rdtsc", "y0_set_mxcsr", "y0_xsave", "solo_wanted", "solo_waiting", "solo_give_way", "solo_wait_again", "hn_coop_large_group"])
 SYSTEM = frozenset(["___chkstk_darwin", "___divti3", "___udivti3", "___modti3", "___umodti3", "_memcpy", "_memset", "_bzero", "_fma", "_fmaf", "_sin", "_cos", "_tan", "_atan2", "_log2", "_log1p", "_exp2", "_expm1", "_ldexp", "_frexp", "_scalbn", "_fmod", "_remainder", "_fegetround", "_fesetround", "___sincos_stret",
@@ -36,9 +37,16 @@ def strangers(profile: pathlib.Path, files: list[pathlib.Path]) -> list[str]:
     names = set(re.findall(r"^  (?:\S*[;:])?(\w+):$", shown, re.MULTILINE))
     if not names:
         raise SystemExit(f"{profile} names no functions")
+    there: set[str] = set()
     for f in files:
-        names.difference_update(x.decode() for x in re.findall(rb"\b(?:[fg]_[0-9a-f]+|y0_imp_[0-9a-f]+|y0_import_\d+)(?=\()", f.read_bytes()))
-    return sorted(names)
+        there.update(x.decode() for x in re.findall(rb"\b(?:[fg]_[0-9a-f]+|y0_imp_[0-9a-f]+|y0_import_\d+)(?=\()", f.read_bytes()))
+    return sorted(n for n in names - there if behind_a_rule(n) not in there)
+
+
+def behind_a_rule(name: str) -> str:
+    """What a function is called once one of ours stands in for it: the same C under another name (hooks.ORIGINAL)."""
+    kind, _, at = name.partition("_")
+    return f"{kind}_{int(at, 16) + BEHIND:x}" if kind in ("f", "g") else ""
 
 
 def main() -> int:

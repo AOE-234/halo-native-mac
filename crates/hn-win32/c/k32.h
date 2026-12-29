@@ -85,7 +85,7 @@ char* k32_env_strings(void);
 const char* k32_cmdline(void);
 // The macOS path of a Windows path.
 int k32_to_host(const char* win, char* host);
-// False, with "access denied", for a macOS path outside the player's own folder. The game's files are the user's originals.
+// False, with "access denied", for a macOS path outside the player's own folder. The game's files are the player's originals.
 int k32_may_write(const char* host);
 // One more macOS folder, without symbolic links, that the game may write in.
 void k32_file_allow(const char* root);

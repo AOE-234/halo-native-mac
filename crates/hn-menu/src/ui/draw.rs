@@ -207,7 +207,11 @@ impl<'a> Canvas<'a> {
         let held = self.room.needs_hold(zone);
         // A long value gets what a short name leaves.
         let left = rect.width - text_width(name, bright(27)) - 52.;
-        let values = (text_width(value, bright(25)) + 104.).min(left).max(340.);
+        let values = if held {
+            self.hold_width()
+        } else {
+            (text_width(value, bright(25)) + 104.).min(left).max(340.)
+        };
         let right = r(rect.max_x() - values, rect.y, values, rect.height);
         let wide = if value.is_empty() && !held {
             rect.width - 40.
@@ -247,6 +251,14 @@ impl<'a> Canvas<'a> {
             let what = if side < 0 { "Previous" } else { "Next" };
             self.zone(arrow, zone, format!("{what} {name}"));
         }
+    }
+    /// As much as `hold_tag` needs. The rest is the name's.
+    fn hold_width(&self) -> f64 {
+        if self.room.keys {
+            return text_width("Return", bright(24)) + 44.;
+        }
+        let sign = sign_width(&self.sign_of(Press::Yes, "").0);
+        text_width("Hold", bright(24)) + sign + 50.
     }
     /// "Hold A", on what cannot be taken back.
     fn hold_tag(&self, rect: Rect, hot: bool) {
@@ -312,6 +324,10 @@ impl<'a> Canvas<'a> {
                 continue;
             }
             let (name, face) = self.sign_of(press, key);
+            // The controller has no such button.
+            if name == "?" {
+                continue;
+            }
             x += button_sign(&name, x, mid, face) + 10.;
             let left = LEFT + WIDE - x;
             x += label(action, r(x, mid - 20., left, 40), small(23), SECONDARY) + 34.;
@@ -380,6 +396,7 @@ impl<'a> Canvas<'a> {
             ScreenPage::Settings => self.settings(),
             ScreenPage::Guide => self.guide(),
             ScreenPage::Connect => self.connect(),
+            ScreenPage::Known => self.known(),
             ScreenPage::ChangePlaces => self.change_places(),
             ScreenPage::Setup => self.setup(),
             ScreenPage::Films => self.films(),
@@ -398,11 +415,28 @@ impl<'a> Canvas<'a> {
             label(banner, area.inset_by(18., 0.), style, GOLD);
             self.describe(area, banner);
         }
+        if room.away && !room.in_game {
+            let banner = "ANOTHER APP IS IN FRONT  ·  Hold the menu button to come back";
+            let style = bright(24).center().min(22);
+            let w = text_width(banner, style) + 48.;
+            let area = r(768. - w / 2., 14, w, 52);
+            fill(area, INK, 9.);
+            stroke(area, GOLD, 9., 1.);
+            label(banner, area.inset_by(18., 0.), style, GOLD);
+            self.describe(area, banner);
+        }
         if room.page != ScreenPage::Lobby && !room.notice.is_empty() && room.now < room.notice_until
         {
             let style = bold(25).center().min(22);
             let w = (text_width(&room.notice, style) + 80.).clamp(530., WIDE);
-            let rect = r((BoardScale::WIDTH - w) * 0.5, FOOT - 66., w, 58);
+            // Over the page's note, not over the line that it is about. A match's own menu and the first page have no note,
+            // and beside that of the pictures there are the shelves.
+            let y = match room.page {
+                ScreenPage::Setup | ScreenPage::Match => FOOT - 66.,
+                ScreenPage::Chooser(field) if room.is_grid(field) => 30.,
+                _ => 92.,
+            };
+            let rect = r((BoardScale::WIDTH - w) * 0.5, y, w, 58);
             fill(rect, rgb(0x0a2235), 10.);
             stroke(rect, GOLD, 10., 1.5);
             self.describe(rect, &room.notice);

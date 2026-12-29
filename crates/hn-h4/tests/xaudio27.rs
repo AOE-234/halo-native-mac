@@ -51,6 +51,20 @@ fn the_games_2_7_works_on_the_2_9_mixer() {
 
     // By class number, as the engine asks.
     let create = xaudio27::OLE32[0];
+    // {3901CC3F-84B5-4FA4-BA35-AA8172B8A09B}, DirectSound, as it lies in halo4.dll: what the engine tries when no sound
+    // output can be opened. "Class not registered" lets it play on in silence.
+    let direct_sound = *b"\x3f\xcc\x01\x39\xb5\x84\xa4\x4f\xba\x35\xaa\x81\x72\xb8\xa0\x9b";
+    let mut none = 7u64;
+    let args = [
+        at(&direct_sound),
+        0,
+        1,
+        at(&IID_IXAUDIO2),
+        (&raw mut none) as u64,
+    ];
+    // SAFETY: the game's registers and stack, with the turn.
+    let answer = unsafe { call_guest(game.ctx(), create.call, &args) };
+    assert_eq!((answer as u32, none), (0x8004_0154, 0));
     let mut engine = 0u64;
     let args = [
         at(&CLSID_XAUDIO2),

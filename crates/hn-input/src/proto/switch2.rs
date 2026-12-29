@@ -711,6 +711,7 @@ impl Driver for Switch2 {
     }
     fn seat(&mut self, player: Option<usize>, _: &mut Out) {
         self.player = player;
+        self.buzz.quiet();
         if self.ready.is_some() {
             self.line.push_back(self.lights());
         }
@@ -1004,6 +1005,7 @@ mod tests {
                 n::DOWN | n::CAPTURE | n::LEFT_SR
             };
             assert_eq!(half.buttons, expect);
+            survives_anything(&[], pad);
         }
     }
 
@@ -1141,7 +1143,6 @@ mod tests {
         let mut joy = Switch2::new(LEFT, Link::Usb);
         let p = joy.rumble_packet(Motors { low: 9, high: 9 });
         assert_eq!((p.len(), p[0], &p[17..]), (64, 1, &[0; 47][..]));
-        survives_anything(|| Box::new(Switch2::new(PRO, Link::Usb)));
-        survives_anything(|| Box::new(bluetooth(RIGHT, Welcome::Pair)));
+        survives_anything(&[5], Switch2::new(PRO, Link::Usb));
     }
 }

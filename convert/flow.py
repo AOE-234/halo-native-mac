@@ -8,8 +8,8 @@ numbers a compare has bounded. Then the jump is one of
   tail      it leaves the function: the stack pointer is back where it was on entry and the address was loaded or handed in;
   untraced  neither. The build stops and names it.
 
-A mistake here cannot go unseen in the game: a jump to an address that is not listed goes to the dispatcher, which stops
-with exit code 70 if no function starts there.
+A mistake here shows in the game, not at conversion: a jump to an address that is not listed goes to the dispatcher, which
+stops with exit code 70 if no function starts there. A table that a wrong limit made too short is not noticed before that.
 """
 import bisect
 import dataclasses

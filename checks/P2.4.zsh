@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Check for P2.4, window, pacing and frame log (docs/plan.md, M2). Exit 0 means everything below passed. About a minute.
 # usage: checks/P2.4.zsh [TARGET_DIR]
-# Opens NO window, so it may run while the user uses the Mac. The live part is a separate command, for when nobody is there:
+# Opens NO window, so it may run while the player uses the Mac. The live part is a separate command, for when nobody is there:
 #   TARGET_DIR/release/examples/hn-present-check --smoke-10s --out FILE.csv
 # Nothing here is expected to crash: Metal's checks write to the log instead of stopping the program.
 set -eu -o pipefail
@@ -137,4 +137,4 @@ sleep 5 # macOS writes them a moment later
 new=$(comm -13 <(print -r -- $before) <(reports))
 print -r -- "new reports from any program: ${new:-none}"
 ! print -r -- $new | grep -qE '^(hn[-_]present|MTLCompilerService|gpuEvent)' || fail "one of ours crashed"
-print "P2.4 PASSED off screen. NOT CHECKED: the live window (--smoke-10s, then 3 x 25 s), which requires an idle Mac"
+print "P2.4 PASSED off screen. NOT CHECKED: the live window (--smoke-10s, then 3 x 25 s), which needs the player to be away"

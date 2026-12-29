@@ -5,6 +5,7 @@ use hn_abi::{
     host_fn, host_table,
     image::{ConvertedFunction, ConvertedImage},
     memory::{HOST_FUNCTIONS, LiveAllocation, MemoryRange, Protection, THREADS, image_base},
+    services::InFront,
     thread_block,
 };
 use hn_image::{Loader, page_flags};
@@ -256,6 +257,48 @@ fn a_dll_is_moved_bound_and_called() {
     let path = file("again", &bytes);
     assert!(Loader.load(converted(&bytes, 1), &path, &Host).is_err());
     std::fs::remove_file(path).expect("removed");
+
+    // An import from the file that is there now: its own function, unless the host stands in front of that one.
+    let ours = TEST[0];
+    for (slot, name, door, bound) in [
+        (3, b"start", None, base + 0x1000),
+        (
+            4,
+            b"start",
+            Some(InFront::Ours(ours)),
+            Loader.address_of(&ours),
+        ),
+        (5, b"other", Some(InFront::Export("start")), base + 0x1000),
+    ] {
+        let mut bytes = bytes.clone();
+        bytes[0x21b2..0x21b7].copy_from_slice(name);
+        let path = file("door", &bytes);
+        let range = Loader.load(converted(&bytes, slot), &path, &Door(name, door));
+        std::fs::remove_file(path).expect("removed");
+        let slot = range.expect("loads").address + 0x2180;
+        assert_eq!(unsafe { (slot as *const u64).read() }, bound, "{door:?}");
+    }
+}
+/// Stands in front of one function of `test.dll`.
+struct Door(&'static [u8; 5], Option<InFront>);
+impl Win32Host for Door {
+    fn function(&self, _: &str, _: &str) -> Option<HostFunction> {
+        None
+    }
+    fn in_front_of(&self, dll: &str, name: &str) -> Option<InFront> {
+        assert_eq!((dll, name.as_bytes()), ("TEST.dll", &self.0[..]));
+        self.1
+    }
+    fn allocate(&self, _: Option<u64>, _: u64, _: Protection) -> HostResult<MemoryRange> {
+        unimplemented!()
+    }
+    fn free(&self, _: u64) -> HostResult<()> {
+        unimplemented!()
+    }
+    fn protect(&self, _: MemoryRange, _: Protection) -> HostResult<()> {
+        unimplemented!()
+    }
+    fn live_allocations(&self, _: &mut dyn FnMut(LiveAllocation)) {}
 }
 fn stack_range() -> MemoryRange {
     MemoryRange {

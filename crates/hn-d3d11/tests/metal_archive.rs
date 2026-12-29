@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 /// `HN_BUILD_DIR`, or this Mac's build folder.
 fn build() -> PathBuf {
-    let usual = "./build";
+    let usual = concat!(env!("HOME"), "/Desktop/Projects/halo-native/build");
     std::env::var_os("HN_BUILD_DIR").map_or(usual.into(), PathBuf::from)
 }
 

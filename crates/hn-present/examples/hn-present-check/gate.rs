@@ -1,4 +1,4 @@
-//! Is it all right to take the screen now? interactive use of the Mac always comes first. From `tools/step0-screen`, with
+//! Is it all right to take the screen now? The player's use of the Mac always comes first. From `tools/step0-screen`, with
 //! `HIDIdleTime` asked as well.
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFString, CFType};
 use objc2_core_graphics::{
@@ -7,7 +7,7 @@ use objc2_core_graphics::{
 };
 use std::process::Command;
 
-/// Programs that only keep the screen on, as the user wants it.
+/// Programs that only keep the screen on, as the player wants it.
 const AWAKE: [&str; 2] = ["(stay-awake-dell)", "(caffeinate)"];
 
 /// Seconds since the last key, click, scroll or mouse movement on real hardware.
@@ -67,7 +67,7 @@ pub fn check(need_idle: f64) -> Result<(), String> {
     let idle = idle_seconds().min(hid_idle_seconds()?);
     if idle.is_nan() || idle < need_idle {
         return Err(format!(
-            "the user is using the Mac: last input {idle:.1} s ago, {need_idle:.0} s needed"
+            "the player is using the Mac: last input {idle:.1} s ago, {need_idle:.0} s needed"
         ));
     }
     if CGDisplayIsAsleep(CGMainDisplayID()) {
@@ -131,6 +131,6 @@ mod tests {
     #[test]
     fn the_screen_is_refused_when_the_wait_was_not_long_enough() {
         let why = check(f64::INFINITY).unwrap_err();
-        assert!(why.contains("the user is using the Mac"), "{why}");
+        assert!(why.contains("the player is using the Mac"), "{why}");
     }
 }

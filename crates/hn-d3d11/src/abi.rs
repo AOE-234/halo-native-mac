@@ -1,5 +1,5 @@
 //! What Direct3D 11 and DXGI look like in memory: the structures and numbers of `d3d11.h`, `dxgi.h` and
-//! `dxgiformat.h` that Halo 3 uses. Every size is checked below.
+//! `dxgiformat.h` that the games use. Every size is checked below.
 
 pub const S_OK: u32 = 0;
 pub const S_FALSE: u32 = 1;

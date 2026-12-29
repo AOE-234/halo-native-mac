@@ -94,7 +94,7 @@ impl Driver for Ds3 {
         self.heard = true;
         self.analog |= r[18] != 0 || r[19] != 0;
         out.pad = Some(decode(r, self.analog));
-        if let (true, Some(&charge)) = (r.len() > 30, r.get(30)) {
+        if let Some(&charge) = r.get(30) {
             out.battery = match charge {
                 0xee | 0xef => Some(Battery {
                     level: 1.,
@@ -223,6 +223,6 @@ mod tests {
             output(None, Motors { low: 1, high: 100 })[2..6],
             [0, 0, 0xff, 1]
         );
-        survives_anything(|| Box::new(Ds3::default()));
+        survives_anything(&[], Ds3::default());
     }
 }

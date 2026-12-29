@@ -1,6 +1,7 @@
 //! Halo 2 classic and the campaign anniversary renderer. Load companions
 //! first so hn-image binds Miles and Bink by real converted exports.
 pub mod callbacks;
+pub mod countdown;
 mod crt;
 mod devices;
 mod digest;
@@ -12,6 +13,7 @@ mod loading;
 pub mod mcc_host;
 pub mod miles;
 pub use mcc_host::launch_spec;
+mod packs;
 pub mod particles;
 mod registry;
 pub mod shaders;
@@ -24,9 +26,9 @@ use hn_abi::{
     HostError, HostResult,
     image::ConvertedImage,
     memory::{MemoryRange, image_base},
-    services::{AudioOutput, MatchOptions, Title},
+    services::{AudioOutput, Title},
 };
-use hn_mcc::{EngineRules, ModeRules, Table};
+use hn_mcc::{EngineRules, ModeRules};
 use std::path::{Path, PathBuf};
 
 pub static RULES: EngineRules = EngineRules {
@@ -56,15 +58,6 @@ pub static RULES: EngineRules = EngineRules {
     ],
     before_start: hn_coop::before_start,
 };
-pub fn header(opts: &MatchOptions, table: &Table, seed: u64) -> HostResult<[u8; 0x300]> {
-    hn_mcc::options::check(&RULES, opts, table)?;
-    if seed == 0 || opts.layout.is_some() {
-        return Err(HostError(
-            "Halo 2 needs a nonzero seed and no Forge layout".into(),
-        ));
-    }
-    Ok(hn_mcc::options::header(&RULES, opts, table, seed))
-}
 pub struct File {
     pub path: &'static str,
     pub sha256: &'static str,
@@ -136,7 +129,9 @@ pub fn load(
     for i in [2, 3, 4] {
         loader.load(images[i], &paths[i], windows)?;
     }
-    loader.load(images[0], &paths[0], windows)
+    let engine = loader.load(images[0], &paths[0], windows)?;
+    packs::mend()?;
+    Ok(engine)
 }
 /// # Safety
 /// The images were loaded with hn-image. The caller holds a game turn and
@@ -150,6 +145,8 @@ pub unsafe fn attach(ctx: *mut hn_abi::GuestCtx) -> HostResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hn_abi::services::MatchOptions;
+    use hn_mcc::Table;
     #[test]
     fn release() {
         if let Some(p) = std::env::var_os("HN_COLLECTION") {
@@ -171,14 +168,15 @@ mod tests {
             layout: None,
             seed: Some(9),
         };
-        let b = header(&m, &Table::default(), 9).unwrap();
+        let header = |m: &MatchOptions| launch_spec(m, &Table::default(), 1).map(|s| s.header);
+        let b = header(&m).unwrap();
         assert_eq!(b[10], 60);
         assert_eq!(&b[0x24..0x34], &[0; 16]);
         assert_eq!(b[0x50], 9);
         m.players = 4;
-        assert_eq!(header(&m, &Table::default(), 9).unwrap()[9..11], b[9..11]);
+        assert_eq!(header(&m).unwrap()[9..11], b[9..11]);
         m.players = 5;
-        assert!(header(&m, &Table::default(), 9).is_err());
+        assert!(header(&m).is_err());
     }
 }
 

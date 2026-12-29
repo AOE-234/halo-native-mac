@@ -17,7 +17,6 @@ typedef struct rkey {
     int nsub, capsub;
     rval* vals;
     int nval, capval;
-    int dead;
     uint64_t mtime;
 } rkey;
 
@@ -305,10 +304,8 @@ static uint64_t hk_new(rkey* k) {
 }
 static int is_str(uint32_t t) { return t == REG_SZ || t == REG_EXPAND_SZ || t == REG_MULTI_SZ; }
 
-static long walk(rkey* k, const uint16_t* path, int create, rkey** out, int* created) {
-    if (created) *created = 0;
+static long walk(rkey* k, const uint16_t* path, rkey** out) {
     if (!k) return 6;
-    if (k->dead) return 1018;
     if (!path) { *out = k; return 0; }
     size_t n = k32_wlen(path), s = 0;
     while (s < n && path[s] == '\\') s++;
@@ -316,11 +313,7 @@ static long walk(rkey* k, const uint16_t* path, int create, rkey** out, int* cre
         if (i == n || path[i] == '\\') {
             if (i > s) {
                 rkey* c = child(k, path + s, i - s);
-                if (!c) {
-                    if (!create) return 2;
-                    c = key_new(k, path + s, i - s);
-                    if (created) *created = 1;
-                }
+                if (!c) return 2; // No function that the game is offered makes a key.
                 k = c;
             }
             s = i + 1;
@@ -330,16 +323,13 @@ static long walk(rkey* k, const uint16_t* path, int create, rkey** out, int* cre
     return 0;
 }
 
-static long reg_open(uint64_t h, const uint16_t* sub, uint64_t* out, int create, uint32_t* disp) {
+static long reg_open(uint64_t h, const uint16_t* sub, uint64_t* out) {
     if (!out) return 87;
     pthread_mutex_lock(&rm);
     rkey* k = NULL;
-    int created = 0;
-    long e = walk(hk_get(h), sub, create, &k, &created);
+    long e = walk(hk_get(h), sub, &k);
     if (!e) { *out = hk_new(k); if (!*out) e = 1450; }
-    if (!e && created) reg_save();
     pthread_mutex_unlock(&rm);
-    if (disp && !e) *disp = created ? 1 : 2;
     return e;
 }
 
@@ -350,7 +340,7 @@ static uint16_t* aw(const char* s, uint16_t* buf, int cap) {
     return buf;
 }
 
-static void h_RegOpenKeyExA(y0_ctx* c) { uint16_t w[512]; RET(c, reg_open(c->rcx, aw((const char*)c->rdx, w, 512), (uint64_t*)ARG(c, 4), 0, NULL)); }
+static void h_RegOpenKeyExA(y0_ctx* c) { uint16_t w[512]; RET(c, reg_open(c->rcx, aw((const char*)c->rdx, w, 512), (uint64_t*)ARG(c, 4))); }
 static void h_RegCloseKey(y0_ctx* c) {
     uint64_t h = c->rcx;
     uint32_t lo = (uint32_t)h;
@@ -365,7 +355,6 @@ static void h_RegCloseKey(y0_ctx* c) {
 static long get_key(uint64_t h, rkey** k) {
     *k = hk_get(h);
     if (!*k) return 6;
-    if ((*k)->dead) return 1018;
     return 0;
 }
 

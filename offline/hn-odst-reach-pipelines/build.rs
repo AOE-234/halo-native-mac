@@ -84,7 +84,7 @@ const RULES: [(&str, &str); 30] = [
     ),
     // A decal that writes alpha turns the separate alpha blend on, and the next ones of the same pass keep it although
     // they do not write alpha (1f62be to 1f6312). The first target's write mask can be left over too. Both seen in h100.
-    // Halo 3's own code is the same (1c2499).
+    // Halo 3's own code keeps the blend the same way (1c2499), but not the mask: it sets the first mask at every decal.
     (
         "if writes_alpha && !separate {\n                        continue;\n                    }\n                    self.material(tag.kind, m, mesh, entries, m.blend, separate, &pass)?;",
         "for colour in [7, 15] {\n                        let mut left = pass;\n                        left.masks[0] = colour;\n                        self.material(tag.kind, m, mesh, entries, m.blend, separate, &left)?;\n                    }",

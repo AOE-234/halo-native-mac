@@ -1,10 +1,12 @@
 //! Reach: the pipelines of every map, and which compiled shaders none of them uses.
 use crate::coverage::{Sources, Unused};
-use crate::layouts::Layouts;
+use crate::layouts;
 use crate::reach_map::{Map, Result};
 use crate::reach_rules::{self, List, RULES, Uses};
 use crate::reach_tags::Reader;
-use crate::{REACH_TEXTS, each_map, maps, names, startup_shaders, tags, write, write_pack};
+use crate::{
+    REACH_TEXTS, each_map, left_out, maps, names, startup_shaders, tags, write, write_pack,
+};
 use hn_abi::pipeline::PipelineDesc;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -34,7 +36,6 @@ fn file(
     json!({
         "schema": 1,
         "engine": "haloreach",
-        "complete": true,
         "startup_texts": texts,
         "maps": only.map_or(maps, |m| &maps[m..=m]),
         "rules": BTreeMap::from(RULES),
@@ -159,9 +160,8 @@ pub fn build(folder: &Path, texts: &Path, compiled: &Path, out: &Path) -> Result
         &mut all,
     );
     all.add_left_overs();
-    let mut layouts = Layouts::default();
     for (desc, uses) in std::mem::take(&mut all.pipelines) {
-        let desc = layouts.as_drawn(desc, &codes)?;
+        let desc = layouts::as_asked(desc, &codes)?;
         all.pipelines.entry(desc).or_default().merge(uses);
     }
     let starter = names
@@ -171,6 +171,9 @@ pub fn build(folder: &Path, texts: &Path, compiled: &Path, out: &Path) -> Result
     let packed = write_pack(all.pipelines.keys(), &codes, &out.join("shaders.pack"))?;
     let whole = file(&all, &names, &notes, &unused, None);
     let first = file(&all, &names, &notes, &unused, Some(starter));
+    let mut kinds = unused.and(&all.skipped);
+    left_out::bare_shapes(left_out::bound(all.pipelines.keys()), &mut kinds);
+    left_out::write(&out.join("left-out.tsv"), &kinds)?;
     write(&out.join("pipelines.json"), &whole)?;
     write(&out.join("starter.json"), &first)?;
     let count = |file: &Value, key| file[key].as_array().map_or(0, Vec::len);

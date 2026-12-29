@@ -8,7 +8,7 @@
 # The profile belongs to the C it was recorded with: after a change in convert/ the build stops until it is recorded again.
 # HN_NO_PROFILE=1 leaves it out, HN_ENGINE_FLAGS=-fprofile-generate makes the engines that record.
 # Two engines at a time (HN_SIDE) share as many jobs as the Mac has cores (HN_JOBS). A second run of this script waits for
-# the first.
+# the first, or stops at once if its caller holds a build place: waiting with one could block a timed run and the first alike.
 set -eu -o pipefail
 here=${0:A:h:h}
 (( $# )) || { sed -n '3,6s/^# //p' ${0:A}; exit 2 }
@@ -20,9 +20,11 @@ jobs=${HN_JOBS:-$(sysctl -n hw.ncpu)} side=${HN_SIDE:-2}
 [[ $jobs == <1-> && $side == <1-> ]] || { print "HN_JOBS and HN_SIDE are numbers from 1 up"; exit 2 }
 (( side <= $#engines )) || side=$#engines
 each=$(( jobs / side )); (( each )) || each=1
-if [[ -z ${HN_HAS_SLOT:-} ]]; then
+if [[ -z ${HN_RELIFTS:-} ]]; then
   main=$(git -C $here rev-parse --path-format=absolute --git-common-dir)
-  exec lockf -k -t 7200 ${main:h}/build/relift.lock "$lock" --slot --max 3 --wait 3600 -- env HN_HAS_SLOT=1 ${0:A} $build $engines
+  one=(lockf -k -t 7200 ${main:h}/build/relift.lock) place=("$lock" --slot --max 3 --wait 3600 --)
+  [[ -z ${HN_HAS_SLOT:-} ]] || { one[4]=0; place=() }
+  exec $one $place env HN_HAS_SLOT=1 HN_RELIFTS=1 ${0:A} $build $engines
 fi
 
 export PATH="$HOME/.local/bin:$PATH" PYTHONDONTWRITEBYTECODE=1

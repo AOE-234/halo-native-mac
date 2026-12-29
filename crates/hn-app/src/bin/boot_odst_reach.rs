@@ -460,7 +460,7 @@ fn write_uploads(path: &Path) -> HostResult<()> {
     std::fs::write(path, text).map_err(|e| HostError(format!("{}: {e}", path.display())))
 }
 
-/// Listens to Metal's own "copy a buffer into a texture". For making the lists, never while the user plays.
+/// Listens to Metal's own "copy a buffer into a texture". For making the lists, never while the player plays.
 mod listen {
     use super::*;
     use objc2::{
@@ -755,7 +755,7 @@ fn open_window(o: &Options, presenter: &MetalPresenter) -> HostResult<GameWindow
     let layer = presenter
         .layer()
         .ok_or_else(|| HostError("the presenter has no layer".into()))?;
-    GameWindow::open(&screen, &layer, o.screen_mode, "Halo Native", || true)
+    GameWindow::open(&screen, &layer, o.screen_mode, "Halo Native")
 }
 
 /// Waits for the end of the match, or asks for it. Says why it ended.

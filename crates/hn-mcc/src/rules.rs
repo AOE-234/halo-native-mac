@@ -2,6 +2,9 @@
 use hn_abi::services::{MatchOptions, Title};
 
 /// One of the engine's modes and how many may play it.
+/// For the missions of the engines that hand over a last checkpoint after they were told to end.
+pub const LAST_CHECKPOINT_MS: u64 = 10_000;
+
 #[derive(Clone, Copy, Debug)]
 pub struct ModeRules {
     /// 1 campaign, 2 Spartan Ops, 3 multiplayer and Forge, 5 Firefight.
@@ -12,7 +15,8 @@ pub struct ModeRules {
     pub names_campaign: bool,
     /// Needs a rule file.
     pub needs_variant: bool,
-    /// How long the engine may take to end this mode, in milliseconds.
+    /// How long the engine may take to end this mode, in milliseconds. It is left behind then, with what it has not
+    /// written yet.
     pub leave_ms: u64,
 }
 

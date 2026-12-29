@@ -1,16 +1,17 @@
 //! The full-screen run itself. The main thread owns the window; one other thread draws.
 use crate::{analyze, gate, render::*};
-use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::ProtocolObject};
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::Retained, runtime::ProtocolObject,
+};
 use objc2_app_kit::*;
 use objc2_core_foundation::CGSize;
-use objc2_core_graphics::{CGDisplayCopyDisplayMode, CGDisplayMode, CGEventSource, CGEventSourceStateID, CGEventType};
+use objc2_core_graphics::{
+    CGDisplayCopyDisplayMode, CGDisplayMode, CGEventSource, CGEventSourceStateID, CGEventType,
+};
 use objc2_foundation::*;
 use objc2_quartz_core::*;
-use std::{
-    cell::Cell,
-    sync::atomic::Ordering::Relaxed,
-    time::Duration,
-};
+use std::{cell::Cell, sync::atomic::Ordering::Relaxed, time::Duration};
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -24,7 +25,7 @@ pub struct Options {
     pub latency: Option<f32>,
     pub seconds: f64,
     pub warmup: f64,
-    /// 0 = the user gave the go-ahead: no idle check, and only a key press ends the run early.
+    /// 0 = the player gave the go-ahead: no idle check, and only a key press ends the run early.
     pub idle: f64,
     pub out: String,
 }
@@ -49,7 +50,9 @@ impl Options {
             if self.opaque { "direct" } else { "composited" },
             format!("{:?}", self.pace).to_lowercase(),
             self.drawables,
-            self.latency.map(|l| format!("-latency{l}")).unwrap_or_default()
+            self.latency
+                .map(|l| format!("-latency{l}"))
+                .unwrap_or_default()
         )
     }
 }
@@ -71,7 +74,13 @@ define_class!(
         fn needs_update(&self, _link: &CAMetalDisplayLink, u: &CAMetalDisplayLinkUpdate) {
             let wake = now();
             let r = &self.ivars().renderer;
-            r.frame(&u.drawable(), Present::Plain, wake, Some((u.targetTimestamp(), u.targetPresentationTimestamp())), 0.0);
+            r.frame(
+                &u.drawable(),
+                Present::Plain,
+                wake,
+                Some((u.targetTimestamp(), u.targetPresentationTimestamp())),
+                0.0,
+            );
         }
     }
 );
@@ -85,7 +94,10 @@ pub fn new_layer(r: &Renderer, o: &Options) -> Retained<CAMetalLayer> {
     layer.setDevice(Some(&r.device));
     layer.setPixelFormat(FORMAT);
     layer.setFramebufferOnly(true);
-    layer.setDrawableSize(CGSize { width: WIDTH as f64, height: HEIGHT as f64 });
+    layer.setDrawableSize(CGSize {
+        width: WIDTH as f64,
+        height: HEIGHT as f64,
+    });
     layer.setMaximumDrawableCount(o.drawables);
     layer.setDisplaySyncEnabled(true);
     layer.setPresentsWithTransaction(o.pace == Pace::Transaction);
@@ -105,18 +117,30 @@ fn draw(r: Renderer, layer: SendLayer, o: &Options, hz: f64) {
         let link = CAMetalDisplayLink::initWithMetalLayer(CAMetalDisplayLink::alloc(), &layer);
         link.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         let hz = hz as f32;
-        link.setPreferredFrameRateRange(CAFrameRateRange { minimum: hz, maximum: hz, preferred: hz });
+        link.setPreferredFrameRateRange(CAFrameRateRange {
+            minimum: hz,
+            maximum: hz,
+            preferred: hz,
+        });
         if let Some(l) = o.latency {
             link.setPreferredFrameLatency(l);
         }
-        println!("display link: preferredFrameLatency {}", link.preferredFrameLatency());
+        println!(
+            "display link: preferredFrameLatency {}",
+            link.preferredFrameLatency()
+        );
         let rl = NSRunLoop::currentRunLoop();
         // SAFETY: the link is added to, and removed from, this thread's own run loop.
         unsafe { link.addToRunLoop_forMode(&rl, NSDefaultRunLoopMode) };
         while !log.stop.load(Relaxed) {
             objc2::rc::autoreleasepool(|_| {
                 // SAFETY: the mode is the system's own constant.
-                unsafe { rl.runMode_beforeDate(NSDefaultRunLoopMode, &NSDate::dateWithTimeIntervalSinceNow(0.1)) };
+                unsafe {
+                    rl.runMode_beforeDate(
+                        NSDefaultRunLoopMode,
+                        &NSDate::dateWithTimeIntervalSinceNow(0.1),
+                    )
+                };
             });
         }
         link.invalidate();
@@ -147,11 +171,16 @@ fn screen(mtm: MainThreadMarker) -> Result<(Retained<NSScreen>, f64, String), St
     for s in NSScreen::screens(mtm) {
         let id = s.CGDirectDisplayID();
         let mode = CGDisplayCopyDisplayMode(id);
-        let (w, h) = (CGDisplayMode::pixel_width(mode.as_deref()), CGDisplayMode::pixel_height(mode.as_deref()));
+        let (w, h) = (
+            CGDisplayMode::pixel_width(mode.as_deref()),
+            CGDisplayMode::pixel_height(mode.as_deref()),
+        );
         let hz = CGDisplayMode::refresh_rate(mode.as_deref());
         let about = format!(
             "{} {w}x{h} at {hz} Hz, refresh interval {:.4} to {:.4} ms",
-            s.localizedName(), s.minimumRefreshInterval() * 1e3, s.maximumRefreshInterval() * 1e3
+            s.localizedName(),
+            s.minimumRefreshInterval() * 1e3,
+            s.maximumRefreshInterval() * 1e3
         );
         if (w, h) == (WIDTH, HEIGHT) && (hz - 120.0).abs() < 1.0 {
             return Ok((s, hz, about));
@@ -217,15 +246,24 @@ pub fn run(o: &Options) -> Result<bool, String> {
     let limit = o.seconds + o.warmup + 40.0;
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs_f64(limit));
-        eprintln!("STOPPED: still running after {limit:.0} s, so the screen is given back by force");
+        eprintln!(
+            "STOPPED: still running after {limit:.0} s, so the screen is given back by force"
+        );
         std::process::exit(5);
     });
-    // Any input since the window appeared means the user is back.
+    // Any input since the window appeared means the player is back.
     let back = {
         let idle = o.idle;
         move || {
-            let key = CGEventSource::seconds_since_last_event_type(CGEventSourceStateID::HIDSystemState, CGEventType::KeyDown);
-            let last = if idle > 0.0 { gate::idle_seconds() } else { key };
+            let key = CGEventSource::seconds_since_last_event_type(
+                CGEventSourceStateID::HIDSystemState,
+                CGEventType::KeyDown,
+            );
+            let last = if idle > 0.0 {
+                gate::idle_seconds()
+            } else {
+                key
+            };
             last + 0.05 < now() - began
         }
     };
@@ -247,7 +285,10 @@ pub fn run(o: &Options) -> Result<bool, String> {
     unsafe { window.setReleasedWhenClosed(false) };
     window.setTitle(ns_string!("Halo Native screen test"));
     window.setBackgroundColor(Some(&NSColor::blackColor()));
-    let view = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, screen.frame().size));
+    let view = NSView::initWithFrame(
+        NSView::alloc(mtm),
+        NSRect::new(NSPoint::ZERO, screen.frame().size),
+    );
     view.setLayer(Some(&layer));
     view.setWantsLayer(true);
     window.setContentView(Some(&view));
@@ -266,7 +307,7 @@ pub fn run(o: &Options) -> Result<bool, String> {
         window.toggleFullScreen(None);
         // Let the slide into the new Space finish before anything is drawn or timed.
         if !pump(&app, 2.5, || !back()) {
-            why = Some("the user came back".into());
+            why = Some("the player came back".into());
         }
         if !window.styleMask().contains(NSWindowStyleMask::FullScreen) {
             why = Some("macOS did not make the window full screen".into());
@@ -275,7 +316,11 @@ pub fn run(o: &Options) -> Result<bool, String> {
     NSCursor::hide();
 
     let (mut from, mut to) = (0.0, 0.0);
-    let seen = Seen { ticks: Cell::new(0), hidden: Cell::new(0), inactive: Cell::new(0) };
+    let seen = Seen {
+        ticks: Cell::new(0),
+        hidden: Cell::new(0),
+        inactive: Cell::new(0),
+    };
     if why.is_none() {
         let send = SendLayer(layer.clone());
         let opts = o.clone();
@@ -289,13 +334,21 @@ pub fn run(o: &Options) -> Result<bool, String> {
         let whole = pump(&app, o.warmup + o.seconds + 0.5, || {
             if now() > from && now() < to {
                 seen.ticks.set(seen.ticks.get() + 1);
-                seen.hidden.set(seen.hidden.get() + u32::from(!window.occlusionState().contains(NSWindowOcclusionState::Visible)));
-                seen.inactive.set(seen.inactive.get() + u32::from(!app.isActive()));
+                seen.hidden.set(
+                    seen.hidden.get()
+                        + u32::from(
+                            !window
+                                .occlusionState()
+                                .contains(NSWindowOcclusionState::Visible),
+                        ),
+                );
+                seen.inactive
+                    .set(seen.inactive.get() + u32::from(!app.isActive()));
             }
             !back()
         });
         if !whole {
-            why = Some("the user came back".into());
+            why = Some("the player came back".into());
         }
         log.stop.store(true, Relaxed);
         thread.join().map_err(|_| "the drawing thread crashed")?;
@@ -315,7 +368,10 @@ pub fn run(o: &Options) -> Result<bool, String> {
     let count = |a: &std::sync::atomic::AtomicU64| a.load(Relaxed);
     if why.is_none() {
         why = if (bounds.width, bounds.height) != (WIDTH as f64, HEIGHT as f64) {
-            Some(format!("the view was {} x {} pixels", bounds.width, bounds.height))
+            Some(format!(
+                "the view was {} x {} pixels",
+                bounds.width, bounds.height
+            ))
         } else if count(&log.wrong_size) + count(&log.gpu_errors) + count(&log.no_drawable) > 0 {
             Some("wrong size, graphics error or no drawable".into())
         } else if seen.hidden.get() > 0 {
@@ -338,7 +394,15 @@ pub fn run(o: &Options) -> Result<bool, String> {
         m("view_pixels", format!("{}x{}", bounds.width, bounds.height)),
         m("layer_opaque", layer.isOpaque().to_string()),
         m("window_opaque", window_opaque.to_string()),
-        m("ticks_hidden_inactive", format!("{} {} {}", seen.ticks.get(), seen.hidden.get(), seen.inactive.get())),
+        m(
+            "ticks_hidden_inactive",
+            format!(
+                "{} {} {}",
+                seen.ticks.get(),
+                seen.hidden.get(),
+                seen.inactive.get()
+            ),
+        ),
         m("wrong_size", count(&log.wrong_size).to_string()),
         m("gpu_errors", count(&log.gpu_errors).to_string()),
         m("no_drawable", count(&log.no_drawable).to_string()),
@@ -373,9 +437,26 @@ pub fn headless(frames: u32) -> Result<(), String> {
     let log = Log::new(frames as usize * 4);
     let r = Renderer::new(log.clone())?;
     r.offscreen(frames)?;
-    println!("off screen: {frames} frames at {WIDTH} x {HEIGHT}, every one different and its number read back right");
-    let mut o = Options { space: true, opaque: true, pace: Pace::Next, drawables: 3, latency: None, seconds: 0.0, warmup: 0.0, idle: 0.0, out: String::new() };
-    for (opaque, pace, drawables) in [(true, Pace::Next, 3), (false, Pace::Next, 2), (true, Pace::Minimum, 3), (true, Pace::Transaction, 3)] {
+    println!(
+        "off screen: {frames} frames at {WIDTH} x {HEIGHT}, every one different and its number read back right"
+    );
+    let mut o = Options {
+        space: true,
+        opaque: true,
+        pace: Pace::Next,
+        drawables: 3,
+        latency: None,
+        seconds: 0.0,
+        warmup: 0.0,
+        idle: 0.0,
+        out: String::new(),
+    };
+    for (opaque, pace, drawables) in [
+        (true, Pace::Next, 3),
+        (false, Pace::Next, 2),
+        (true, Pace::Minimum, 3),
+        (true, Pace::Transaction, 3),
+    ] {
         (o.opaque, o.pace, o.drawables) = (opaque, pace, drawables);
         let layer = new_layer(&r, &o);
         let how = match pace {
@@ -392,22 +473,35 @@ pub fn headless(frames: u32) -> Result<(), String> {
             })?;
         }
         std::thread::sleep(Duration::from_millis(200));
-        let done = log.slots[first..log.drawn()].iter().filter(|s| s.gpu_end.get() > s.gpu_start.get()).count();
-        println!("unattached layer, {}: {} handed over, {done} finished by the graphics chip", o.mode(), log.drawn() - first);
+        let done = log.slots[first..log.drawn()]
+            .iter()
+            .filter(|s| s.gpu_end.get() > s.gpu_start.get())
+            .count();
+        println!(
+            "unattached layer, {}: {} handed over, {done} finished by the graphics chip",
+            o.mode(),
+            log.drawn() - first
+        );
         if done != log.drawn() - first {
             return Err("some frames never finished".into());
         }
     }
     let bad = log.gpu_errors.load(Relaxed) + log.wrong_size.load(Relaxed);
-    if bad > 0 { Err(format!("{bad} graphics errors or wrong sizes")) } else { Ok(()) }
+    if bad > 0 {
+        Err(format!("{bad} graphics errors or wrong sizes"))
+    } else {
+        Ok(())
+    }
 }
 
 /// Breaks a Metal rule on purpose, to show that the checks are switched on and would be seen.
 pub fn provoke() -> Result<(), String> {
-    // AGENTS.md: no run that is expected to crash, or to stop on purpose, without explicit confirmation first. Refused unless asked
+    // AGENTS.md: no run that is expected to crash, or to stop on purpose, without asking the player first. Refused unless asked
     // for, and then only with Metal's checks set to report in the log instead of ending the program.
     if std::env::var("HN_ALLOW_PROVOKE").as_deref() != Ok("1") {
-        eprintln!("REFUSED: provoke breaks a Metal rule on purpose (AGENTS.md). Only with explicit user confirmation: HN_ALLOW_PROVOKE=1");
+        eprintln!(
+            "REFUSED: provoke breaks a Metal rule on purpose (AGENTS.md). Only with the player's yes: HN_ALLOW_PROVOKE=1"
+        );
         std::process::exit(2);
     }
     // SAFETY: this command has started no other thread yet, and no Metal device, which reads these when it is made.
@@ -416,7 +510,17 @@ pub fn provoke() -> Result<(), String> {
         std::env::set_var("MTL_DEBUG_LAYER_ERROR_MODE", "nslog");
     }
     let r = Renderer::new(Log::new(1))?;
-    let o = Options { space: true, opaque: true, pace: Pace::Next, drawables: 3, latency: None, seconds: 0.0, warmup: 0.0, idle: 0.0, out: String::new() };
+    let o = Options {
+        space: true,
+        opaque: true,
+        pace: Pace::Next,
+        drawables: 3,
+        latency: None,
+        seconds: 0.0,
+        warmup: 0.0,
+        idle: 0.0,
+        out: String::new(),
+    };
     let layer = new_layer(&r, &o);
     layer.setPixelFormat(objc2_metal::MTLPixelFormat::RGBA16Float); // the pipeline was built for BGRA8
     let d = layer.nextDrawable().ok_or("no drawable")?;
@@ -425,4 +529,3 @@ pub fn provoke() -> Result<(), String> {
     println!("nothing stopped the wrong frame: Metal's checks are OFF");
     Ok(())
 }
-

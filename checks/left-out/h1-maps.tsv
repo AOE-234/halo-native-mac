@@ -1,0 +1,13 @@
+# At most so often, what the list leaves out, why it may. Read by checks/left-out.py.
+1	glt: ch_grunt_01 default no light map: its shader is neither in the cache nor among the texts	the grunts were recorded; only the name this check gives one mask picture is wrong
+1	glt: ch_grunt_02 default no light map: its shader is neither in the cache nor among the texts	the grunts were recorded; only the name this check gives one mask picture is wrong
+1	glt: ch_grunt_03 default no light map: its shader is neither in the cache nor among the texts	the grunts were recorded; only the name this check gives one mask picture is wrong
+1	glt: ch_grunt_06 default no light map: its shader is neither in the cache nor among the texts	the grunts were recorded; only the name this check gives one mask picture is wrong
+47	glt: materials with more layers, not looked at	this check cannot work out materials with a second layer
+1	glt: t_cliff_02 default vert: its shader is neither in the cache nor among the texts	level ground, drawn by the terrain shader and not by this one
+1	glt: t_cliff_04 default vert: its shader is neither in the cache nor among the texts	level ground, drawn by the terrain shader and not by this one
+1	glt: t_ice_02 default vert: its shader is neither in the cache nor among the texts	level ground, drawn by the terrain shader and not by this one
+1	glt: ter_ice_02 default vert: its shader is neither in the cache nor among the texts	level ground, drawn by the terrain shader and not by this one
+1	glt: ter_sand_02 default vert: its shader is neither in the cache nor among the texts	level ground, drawn by the terrain shader and not by this one
+1	glt: ter_snow_03 default vert: its shader is neither in the cache nor among the texts	level ground, drawn by the terrain shader and not by this one
+925	mesh parts whose material has no description	their material is not among the described ones; not examined further

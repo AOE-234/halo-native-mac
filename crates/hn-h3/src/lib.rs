@@ -4,10 +4,11 @@
 //! * [`files`]: the engine and its companion files, by checksum.
 //! * [`maps`]: every map, by the engine's own number.
 //! * [`clock`]: how many game steps have passed.
-//! * [`menu`]: what the user can choose, from Halo Couch's `Content.json`.
+//! * [`menu`]: what Halo Couch's `Content.json` offers. Only a test reads it; the app's menu is `hn-menu`.
 //! * [`listing`]: the engine's reading of its 716 rule and layout files, compared with today's.
 //! * [`presets`]: the three matches the referee has recorded.
 //! * [`group`]: three and four players in the campaign.
+//! * [`loaded`]: the match begins as soon as its map is there.
 //! * [`pace`]: 60 game steps in a real second.
 //! * [`uploads`]: the textures that are copied into, for the warm-up.
 //!
@@ -16,6 +17,7 @@ pub mod clock;
 pub mod files;
 pub mod group;
 pub mod listing;
+pub mod loaded;
 pub mod maps;
 pub mod menu;
 pub mod pace;
@@ -25,7 +27,7 @@ pub mod unpack;
 pub mod uploads;
 
 use hn_abi::services::Title;
-use hn_mcc::{EngineRules, ModeRules};
+use hn_mcc::{EngineRules, LAST_CHECKPOINT_MS, ModeRules};
 
 pub static RULES: EngineRules = EngineRules {
     title: Title::Halo3,
@@ -37,7 +39,8 @@ pub static RULES: EngineRules = EngineRules {
             most: 4,
             names_campaign: true,
             needs_variant: false,
-            leave_ms: 3500,
+            // Its last checkpoint comes after 120 steps, which a busy Mac may take long for. As a rule it ends in 2 s.
+            leave_ms: LAST_CHECKPOINT_MS,
         },
         ModeRules {
             mode: 3,
@@ -45,9 +48,10 @@ pub static RULES: EngineRules = EngineRules {
             most: 4,
             names_campaign: false,
             needs_variant: true,
-            // It shows its results for 8.6 seconds and finishes the film then. With the 850 of today's host the film
-            // stays an unfinished `.temp`, which no menu lists.
-            leave_ms: 12_000,
+            // It shows its results for 420 steps and finishes the film then: after 2 s when it hurries
+            // (`hn_mcc::frame_time`), 7 when it does not. With the 850 of today's host the film stays an unfinished
+            // `.temp`, which no menu lists.
+            leave_ms: 20_000,
         },
     ],
     editor_kind: 5,

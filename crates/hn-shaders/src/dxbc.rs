@@ -159,6 +159,45 @@ pub fn input_signature_blob(code: &[u8]) -> Res<Vec<u8>> {
     Ok(container(&[(*b"ISGN", chunk)]))
 }
 
+/// One operand of an instruction, and those that its indexes are made of: kind, and register if the code names one.
+fn operand(words: &[u32], at: &mut usize, uses: &mut Vec<(u32, Option<u32>)>) -> Option<()> {
+    let mut next = || {
+        *at += 1;
+        words.get(*at - 1).copied()
+    };
+    let token = next()?;
+    let mut last = token;
+    while last >> 31 == 1 {
+        last = next()?;
+    }
+    let (parts, kind) = (token & 3, token >> 12 & 0xff);
+    // A number written in the code itself, of 32 or 64 bits.
+    if let 4 | 5 = kind {
+        *at += if parts == 2 { 4 } else { 1 } * (kind as usize - 3);
+        return (*at <= words.len()).then_some(());
+    }
+    let mine = uses.len();
+    uses.push((kind, None));
+    for i in 0..token >> 20 & 3 {
+        match token >> (22 + 3 * i) & 7 {
+            0 => {
+                let n = *words.get(*at)?;
+                *at += 1;
+                if i == 0 {
+                    uses[mine].1 = Some(n);
+                }
+            }
+            2 => operand(words, at, uses)?,
+            3 => {
+                *at += 1;
+                operand(words, at, uses)?;
+            }
+            _ => return None,
+        }
+    }
+    Some(())
+}
+
 impl<'a> Dxbc<'a> {
     /// Registers this pixel shader reads and `vertex` leaves (partly) unwritten. Direct3D allows it and gives any value;
     /// Metal refuses to build the pipeline. Values the hardware makes itself (6 to 10: primitive, front face, ...) do
@@ -174,6 +213,56 @@ impl<'a> Dxbc<'a> {
             .filter(|i| i.used & !written(i.register) != 0)
             .map(|i| i.register)
             .collect()
+    }
+
+    /// The output registers that depend on input register `v`, for a shader that uses it for nothing but writing them
+    /// straight from it. `None` if it does more with it, or does something this does not follow.
+    pub fn handed_on(&self, v: u32) -> Option<Vec<u32>> {
+        const INPUT: u32 = 1;
+        const OUTPUT: u32 = 2;
+        let code: Vec<_> = self
+            .code()
+            .ok()?
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|w| u32::from_le_bytes(*w))
+            .collect();
+        let (mut rest, mut out) = (&code[..], vec![]);
+        while let Some(&first) = rest.first() {
+            let op = first & 0x7ff;
+            // A table of constants says its length in the second word.
+            let long = match op {
+                53 => *rest.get(1)?,
+                _ => first >> 24 & 0x7f,
+            } as usize;
+            if long == 0 || long > rest.len() {
+                return None;
+            }
+            let words;
+            (words, rest) = rest.split_at(long);
+            // Declarations use nothing.
+            if matches!(op, 53 | 88..=106 | 143..=162) {
+                continue;
+            }
+            let (mut at, mut last) = (1, first);
+            while last >> 31 == 1 {
+                last = *words.get(at)?;
+                at += 1;
+            }
+            let mut uses = vec![];
+            while at < words.len() {
+                operand(words, &mut at, &mut uses)?;
+            }
+            let ours = |u: &(u32, Option<u32>)| u.0 == INPUT && u.1.is_none_or(|n| n == v);
+            if uses.iter().any(ours) {
+                match uses[0] {
+                    (OUTPUT, Some(o)) => out.push(o),
+                    _ => return None,
+                }
+            }
+        }
+        Some(out)
     }
 
     pub fn chunk(&self, name: &[u8; 4]) -> Option<&'a [u8]> {
@@ -339,6 +428,42 @@ pub(crate) mod tests {
         assert!(reads(param(1, 15, 7, 0)).is_empty()); // declared, never read
         assert_eq!(reads(param(2, 15, 1, 0)), [2]);
         assert!(reads(param(2, 1, 1, 9)).is_empty()); // front face
+    }
+
+    /// Instructions as the compiler writes them: operands are 0x0010_1000 (input), 0x0010_2000 (output) and
+    /// 0x0010_0000 (temporary) with one register number each.
+    #[test]
+    fn inputs_that_only_fill_an_output_are_found() {
+        const V: u32 = 0x0010_1e46;
+        const O: u32 = 0x0010_20f2;
+        const R: u32 = 0x0010_00f2;
+        const MOV: u32 = 54 | 5 << 24;
+        const ADD: u32 = 7 << 24;
+        const RET: u32 = 62 | 1 << 24;
+        let to = |words: &[u32], v| {
+            let mut code: Vec<u8> = 0x1_0050u32.to_le_bytes().to_vec();
+            code.extend((words.len() as u32 + 2).to_le_bytes());
+            code.extend(words.iter().flat_map(|w| w.to_le_bytes()));
+            let file = container(&[(*b"SHEX", &code)]);
+            Dxbc::parse(&file).unwrap().handed_on(v)
+        };
+        // The declaration of input 6, a table of constants, then the code.
+        let dcl = [95 | 3 << 24, V, 6, 53, 4, 6, 6];
+        let with = |code: &[u32]| [&dcl[..], code, &[RET]].concat();
+        assert_eq!(to(&with(&[MOV, O, 5, V, 6]), 6), Some(vec![5]));
+        assert_eq!(to(&with(&[MOV, O, 5, V, 4]), 6), Some(vec![]));
+        assert_eq!(to(&with(&[ADD, O, 3, V, 4, V, 6]), 6), Some(vec![3]));
+        // Kept for later: what becomes of it is not followed.
+        assert_eq!(to(&with(&[MOV, R, 0, V, 6]), 6), None);
+        // An input chosen by a number, `v[r0.x]`, could be any, so it counts as ours.
+        let chosen = 0x0010_1e46 | 2 << 22;
+        let code = [54 | 6 << 24, O, 5, chosen, 0x0010_000a, 0];
+        assert_eq!(to(&with(&code), 6), Some(vec![5]));
+        // `l(0, 0, 0, 0)` with the number 6 in it is no register.
+        let code = [54 | 8 << 24, O, 5, 0x4002, 6, 6, 6, 6];
+        assert_eq!(to(&with(&code), 6), Some(vec![]));
+        assert_eq!(to(&[MOV, O, 5], 6), None);
+        assert_eq!(to(&[0], 6), None);
     }
 
     #[test]

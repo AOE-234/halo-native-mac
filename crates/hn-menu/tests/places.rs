@@ -56,8 +56,10 @@ fn forge_maps_are_found_named_and_played() {
     mode(&mut p, "forge");
     let request = launch(&p, 2, &places).unwrap();
     assert_eq!(request.kind, Kind::Forge);
-    let name = request.new_creation(77, 1).unwrap();
-    assert_eq!(name, format!("Creations/halo3-{}-77-1.mvar", p.level().id));
+    // Named as the host that saves it does: `hn-mcc` makes the start of the name, then a number for the match and one
+    // for the copy. What is below finds and reads that name.
+    let start = hn_mcc::options::creation_prefix(&hn_h3::RULES, p.level().id);
+    let name = format!("{start}77-1.mvar");
     fs::write(places.private().join(&name), [7; 64]).unwrap();
     for other in [
         "halo3-81-0-1.mvar",
@@ -152,6 +154,140 @@ fn settings_come_back_and_a_damaged_file_is_kept() {
     }
 }
 
+/// A file that nobody may read, and one that is damaged.
+fn unreadable(file: &Path, closed: bool) -> &'static [u8] {
+    use std::os::unix::fs::PermissionsExt;
+    let words: &[u8] = b"{ somebody's settings";
+    fs::write(file, words).unwrap();
+    let mode = if closed { 0o000 } else { 0o600 };
+    fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
+    words
+}
+fn opened(file: &Path) -> Vec<u8> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::read(file).unwrap()
+}
+
+#[test]
+fn settings_that_cannot_be_read_are_set_aside_before_anything_is_written() {
+    let s = Scratch::new("settings-closed");
+    let places = s.places();
+    let file = places.private().join("Lobby.json");
+    let words = unreadable(&file, true);
+    let (memory, notice) = places.recall();
+    assert!(memory == Memory::default() && notice.is_some());
+    assert!(file.exists(), "nothing was saved yet");
+    // It can be read again, and still what the menu has now does not come from it.
+    fs::write(&file, opened(&file)).unwrap();
+    places.remember(&plan(), true).unwrap();
+    assert_eq!(opened(&places.private().join("Lobby.json.bad")), words);
+    assert!(places.recall().0.set_up);
+    // Somebody took it away in the meantime: then ours is an ordinary one.
+    unreadable(&file, true);
+    assert!(places.recall().1.is_some());
+    fs::remove_file(&file).unwrap();
+    for _ in 0..2 {
+        places.remember(&plan(), true).unwrap();
+    }
+    assert!(!places.private().join("Lobby.json.bad1").exists());
+    // It became unreadable only after the start.
+    fs::remove_file(&file).unwrap();
+    let words = unreadable(&file, true);
+    places.remember(&plan(), true).unwrap();
+    assert_eq!(opened(&places.private().join("Lobby.json.bad1")), words);
+    assert!(places.recall().0.set_up);
+}
+
+#[test]
+fn settings_that_can_neither_be_read_nor_set_aside_are_not_written_over() {
+    for closed in [true, false] {
+        let s = Scratch::new(&format!("settings-stuck-{closed}"));
+        let places = s.places();
+        let file = places.private().join("Lobby.json");
+        let words = unreadable(&file, closed);
+        // Every name for a copy is taken.
+        for n in 0..100 {
+            let name = if n == 0 { String::new() } else { n.to_string() };
+            fs::write(places.private().join(format!("Lobby.json.bad{name}")), "x").unwrap();
+        }
+        // The lobby says so, at the latest when somebody joins on the first page, and that writes nothing.
+        let mut desk = Desk::new(data(), places.clone(), SCREEN, 0.);
+        let said = |d: &Desk| d.front.room().notice.clone();
+        assert!(!said(&desk).is_empty());
+        assert_eq!(said(&desk).contains("will not be saved"), !closed);
+        for report in [Report::WarmUp, Report::Ready] {
+            desk.line(&report.to_line(), 0.).unwrap();
+        }
+        desk.press(Zone::SetUp);
+        assert!(said(&desk).contains("not saved"), "{}", said(&desk));
+        desk.press(Zone::Quit);
+        assert_eq!(opened(&file), words);
+        // Not even when it can be read again: what the menu has now is not what is in there.
+        fs::write(&file, "{}").unwrap();
+        assert!(places.remember(&plan(), true).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"{}");
+    }
+}
+
+#[test]
+fn settings_that_cannot_be_read_are_not_written_over() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scratch::new("settings-unread");
+    let places = s.places();
+    let mut p = plan();
+    p.options.pads[2].invert = true;
+    places.remember(&p, true).unwrap();
+    let file = places.private().join("Lobby.json");
+    let theirs = fs::read(&file).unwrap();
+    let rights = |mode| fs::Permissions::from_mode(mode);
+    fs::set_permissions(&file, rights(0o000)).unwrap();
+    let mut desk = Desk::new(data(), places.clone(), SCREEN, 0.);
+    for report in [Report::WarmUp, Report::Ready] {
+        desk.line(&report.to_line(), 0.).unwrap();
+    }
+    desk.press(Zone::SetUp);
+    assert!(places.recall().0.set_up, "the new choices are kept");
+    let still_there = fs::read_dir(places.private()).unwrap().any(|item| {
+        let path = item.unwrap().path();
+        path.is_file() && {
+            fs::set_permissions(&path, rights(0o600)).unwrap();
+            fs::read(&path).unwrap() == theirs
+        }
+    });
+    assert!(still_there, "everybody's settings are gone");
+}
+
+/// The disk is full: the new file cannot be made, and the old one would still get another name.
+#[test]
+fn a_full_disk_does_not_take_the_settings_that_cannot_be_read_out_of_their_place() {
+    let s = Scratch::new("settings-full");
+    let places = s.places();
+    let file = places.private().join("Lobby.json");
+    let part = format!("Lobby.json.{}.part", std::process::id());
+    let full = places.private().join(part);
+    fs::create_dir(&full).unwrap();
+    let words = unreadable(&file, true);
+    assert!(places.recall().1.is_some());
+    assert!(places.remember(&plan(), true).is_err());
+    assert_eq!(opened(&file), words);
+    // Only a part of it is damaged. What can be read counts, and the next start finds the same.
+    let words = r#"{"options":{"volume":35,"fov":"wide"}}"#;
+    fs::write(&file, words).unwrap();
+    for _ in 0..2 {
+        let (memory, notice) = places.recall();
+        assert_eq!(memory.options.volume, 35);
+        assert!(notice.unwrap().contains("will not be saved"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), words);
+    }
+    // There is room again.
+    fs::remove_dir(&full).unwrap();
+    places.remember(&plan(), true).unwrap();
+    assert!(places.recall().0.set_up);
+    let aside = places.private().join("Lobby.json.bad");
+    assert_eq!(fs::read_to_string(aside).unwrap(), words);
+}
+
 /// A campaign that stopped at a checkpoint: `GAME-MAP.save`, and what is known about it beside it.
 fn checkpoint(places: &Places, players: usize) -> (MatchPlan, Progress) {
     let mut p = plan();
@@ -236,6 +372,7 @@ fn what_a_match_leaves_is_read_once() {
             name: "Xbox Wireless Controller".into(),
             twin: 1,
             ids: vec!["serial-7".into()],
+            kind: Some(hn_input::Kind::DualShock4),
         }],
         completed: true,
     };
@@ -276,7 +413,7 @@ fn the_menu_opens_only_when_everything_is_prepared() {
             let p = &front.prepare;
             assert_eq!(p.fraction(), Some(0.25));
             assert_eq!(p.progress(now).unwrap(), "25% · about 5 minutes left");
-            assert!(p.detail().starts_with("macOS was updated"));
+            assert!(p.detail(60.).starts_with("macOS was updated"));
         }
     }
     assert!(front.menu().is_none());
@@ -319,7 +456,7 @@ fn reports_out_of_order_change_nothing() {
     assert!(p.take(Ready, 1.).is_err());
     assert_eq!(p.stage(), &before);
     p.take(Failed("no space".into()), 2.).unwrap();
-    assert!(p.detail().contains("no space"));
+    assert!(p.detail(60.).contains("no space"));
     assert!(p.try_again(3.) && !p.try_again(3.));
     assert_eq!(p.stage(), &Stage::Checking);
     assert!(Report::from_line("warming up").is_err());

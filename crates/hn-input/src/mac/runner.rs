@@ -11,11 +11,13 @@ use super::{
 };
 use crate::{
     DeviceId, DeviceInfo, Hub, Join, Kind, Motors, PLAYERS, RawPad, Transport,
-    arbiter::{self, Arbiter, Listed, Seen},
+    arbiter::{self, Arbiter, Learned, Listed, Seen},
     button,
+    finding::Spot,
     proto::{
         Buzz, Driver, Half, Out, Send as Packet, TICK, ds3,
         erm::Route,
+        gc_adapter::{self, PORTS},
         gip::Gip,
         hid::{Descriptor, Hid},
         joycons::{Change, JoyCons, PadKey},
@@ -33,6 +35,7 @@ use objc2_foundation::{
 };
 use objc2_game_controller::GCController;
 use std::{
+    cell::Cell,
     collections::HashMap,
     ffi::{CStr, c_void},
     sync::{
@@ -61,10 +64,16 @@ pub enum Msg {
     Motors(usize, Motors),
     /// What Apple's framework lists now, with the hub's number of those that are read.
     Listed(Vec<(Listed, Option<DeviceId>)>),
+    /// Everything it had when we began has been told.
+    AllListed,
     Focus(bool),
-    /// The guide for Switch 2 controllers is open: the player expects to be asked about Bluetooth.
+    /// The guide is open: the player expects to be asked about Bluetooth, and new Switch 2 controllers are noted.
     Guide(bool),
+    /// This new Switch 2 controller may be paired.
+    Allow(Option<Spot>),
     Match(bool),
+    /// A player's controller is not there.
+    Awaited(bool),
     Stop,
 }
 
@@ -153,6 +162,9 @@ pub struct Which {
     pub bluetooth: bool,
 }
 
+/// What the runs before this one learned, for the life of the program: the lobby has a run of its own after each match.
+static LEARNED: Mutex<Learned> = Mutex::new(Learned::NOTHING);
+
 pub struct Runner {
     inbox: Arc<Inbox>,
     _quiet: Arc<dyn Fn() + Send + Sync>,
@@ -175,7 +187,11 @@ impl Runner {
             .spawn(move || {
                 // SAFETY: about this thread only.
                 unsafe { cf::pthread_set_qos_class_self_np(cf::USER_INTERACTIVE, 0) };
-                autoreleasepool(|_| Machine::new(own.clone(), hub, told).run(which));
+                autoreleasepool(|_| {
+                    let mut machine = Machine::new(own.clone(), hub, told);
+                    machine.arbiter.learned = lock(&LEARNED).clone();
+                    machine.run(which);
+                });
                 *lock(&own.ended) = true;
                 own.end.notify_all();
             });
@@ -201,7 +217,8 @@ impl Drop for Runner {
 }
 
 /// These controllers go on shaking, and a Steam Controller stays silent for the desktop, if nobody tells them that the
-/// game is over. An app that quits does not drop what `main` holds, so `f` is called at the exit if it is still there.
+/// game is over. An app that quits does not drop what `main` holds, so `f` is called at a normal exit if it is still
+/// there. **A game that stops itself ends with `_exit`, which skips this**: then nobody tells them.
 pub fn at_exit(f: &Arc<dyn Fn() + Send + Sync>) {
     static ALL: Mutex<Vec<Weak<dyn Fn() + Send + Sync>>> = Mutex::new(vec![]);
     static ONCE: Once = Once::new();
@@ -238,7 +255,15 @@ enum Way {
     Usb(usb::Conn),
     /// A Switch 2 controller by cable: reports over HID, commands over a USB interface.
     Both(usb::Conn),
+    /// A socket of this GameCube adapter.
+    Port(u64, usize),
     Air,
+}
+/// Nintendo's adapter: the controllers in its sockets, each a [`Conn`] of its own, and which of them shake.
+#[derive(Default)]
+struct Adapter {
+    links: [Option<u64>; PORTS],
+    shaking: Cell<[bool; PORTS]>,
 }
 /// A controller of ours.
 struct Conn {
@@ -261,6 +286,16 @@ struct Shaker {
     counter: u8,
     buzz: Buzz,
 }
+impl Shaker {
+    /// Told to be still, before it is left alone.
+    fn still(&self) -> Packet {
+        let counter = self.counter.wrapping_add(1);
+        Packet::Report(
+            self.route
+                .packet(self.bluetooth, counter, Motors::default()),
+        )
+    }
+}
 struct Opening {
     due: Duration,
     tries: u8,
@@ -280,6 +315,7 @@ struct Machine {
     began: Instant,
     entries: HashMap<u64, Entry>,
     conns: HashMap<u64, Conn>,
+    adapters: HashMap<u64, Adapter>,
     joys: JoyCons,
     joy_devices: HashMap<PadKey, DeviceId>,
     /// Which pad each Joy-Con is in.
@@ -295,8 +331,13 @@ struct Machine {
     radio: Option<Radio>,
     guide: bool,
     in_match: bool,
+    /// This program is a match: also while its menu is open.
+    had_match: bool,
+    awaited: bool,
     decide_at: Option<Duration>,
     ticked: Duration,
+    /// When it was last decided who reads what.
+    looked: Duration,
 }
 
 /// `IOHIDDeviceRef`, for a method that wants one.
@@ -328,6 +369,12 @@ fn usable(serial: String) -> Option<String> {
     (plain.len() >= 8 && plain.chars().any(|c| c != first)).then_some(plain)
 }
 
+/// How often a wired Xbox controller is looked at, a tenth of a second apart.
+const LOOKS: u8 = 10;
+/// One that was ours before is looked at from the start, and not for a shorter time than any other: a match that is just
+/// ending may still have it.
+const LOOKS_AGAIN: u8 = 30;
+
 impl Machine {
     fn new(inbox: Arc<Inbox>, hub: Arc<Hub>, told: Box<dyn Fn(Told) + Send>) -> Self {
         Self {
@@ -337,6 +384,7 @@ impl Machine {
             began: Instant::now(),
             entries: HashMap::new(),
             conns: HashMap::new(),
+            adapters: HashMap::new(),
             joys: JoyCons::with_partners(partners()),
             joy_devices: HashMap::new(),
             joy_pads: HashMap::new(),
@@ -351,8 +399,11 @@ impl Machine {
             radio: None,
             guide: false,
             in_match: false,
+            had_match: false,
+            awaited: false,
             decide_at: None,
             ticked: Duration::ZERO,
+            looked: Duration::ZERO,
         }
     }
     fn now(&self) -> Duration {
@@ -402,6 +453,7 @@ impl Machine {
         }
         *lock(&self.inbox.awake) = None;
         drop(watching);
+        *lock(&LEARNED) = self.arbiter.learned.clone();
         self.finish();
         // SAFETY: as above.
         unsafe {
@@ -438,6 +490,7 @@ impl Machine {
             Msg::Lost(link) => {
                 self.gone(link);
                 self.shakers.remove(&link);
+                self.arbiter.learned.forget(link);
                 if self.entries.remove(&link).is_some() {
                     self.decide();
                 }
@@ -445,11 +498,14 @@ impl Machine {
             Msg::UsbFound(link) => {
                 if !self.openings.iter().any(|o| o.link == link) && !self.conns.contains_key(&link)
                 {
-                    // macOS's own driver, if it wants it, has taken it by then.
-                    let due = now + Duration::from_millis(1500);
+                    // macOS's own driver, if it wants it, has taken it by then. One that was ours before it did not want.
+                    let (wait, tries) = match self.arbiter.learned.wired.contains(&link) {
+                        true => (Duration::ZERO, LOOKS_AGAIN),
+                        false => (Duration::from_millis(1500), LOOKS),
+                    };
                     self.openings.push(Opening {
-                        due,
-                        tries: 10,
+                        due: now + wait,
+                        tries,
                         link,
                         what: What::Xbox { configured: false },
                     });
@@ -457,6 +513,7 @@ impl Machine {
             }
             Msg::Report(link, data) => {
                 self.heard(link, &data);
+                self.ports(link, &data);
                 self.with(link, |driver, out| driver.report(now, &data, out));
             }
             Msg::Answer(link, data) => {
@@ -475,7 +532,16 @@ impl Machine {
                     .conns
                     .get(&link)
                     .is_some_and(|c| matches!(c.way, Way::Both(_))) => {}
-            Msg::Usb(link, None) | Msg::Gone(link) => self.gone(link),
+            Msg::Usb(link, None) => {
+                // It is unplugged, or there were too many errors. One that has played is looked for once more.
+                let played = self.conns.get(&link).is_some_and(|c| c.driver.heard());
+                self.gone(link);
+                self.arbiter.learned.forget(link);
+                if played {
+                    self.deal(Msg::UsbFound(link));
+                }
+            }
+            Msg::Gone(link) => self.gone(link),
             Msg::Air(link, driver) => {
                 let name = driver.kind().name().to_owned();
                 self.connect(
@@ -520,6 +586,10 @@ impl Machine {
                 self.listed = listed;
                 self.decide();
             }
+            Msg::AllListed => {
+                self.arbiter.all_listed = true;
+                self.decide();
+            }
             Msg::Focus(focused) => {
                 self.focused = focused;
                 if focused {
@@ -544,9 +614,19 @@ impl Machine {
                 }
                 self.need();
             }
+            Msg::Allow(spot) => {
+                if let Some(radio) = &self.radio {
+                    radio.allow(spot);
+                }
+            }
             Msg::Match(on) => {
                 self.in_match = on;
+                self.had_match |= on;
                 self.joys.set_in_match(on);
+                self.need();
+            }
+            Msg::Awaited(on) => {
+                self.awaited = on;
                 self.need();
             }
             Msg::Stop => {}
@@ -555,11 +635,24 @@ impl Machine {
     fn need(&self) {
         if let Some(radio) = &self.radio {
             radio.need(Need {
-                guide_open: self.guide,
-                in_match: self.in_match,
-                playing: self.table.iter().any(Option::is_some),
-                missing: false,
+                room: self.has_room(),
+                ..self.needed()
             });
+        }
+    }
+    /// A friend may join: a place is free, and this is no match, nor its menu.
+    fn has_room(&self) -> bool {
+        !self.had_match && self.table.iter().any(Option::is_none)
+    }
+    fn needed(&self) -> Need {
+        Need {
+            guide_open: self.guide,
+            in_match: self.in_match,
+            playing: self.table.iter().any(Option::is_some),
+            awaited: self.awaited,
+            // `need` adds the first, and the radio knows for how long the second.
+            room: false,
+            missing: false,
         }
     }
 
@@ -622,12 +715,57 @@ impl Machine {
             (Way::Usb(usb), Packet::Report(data)) => usb.write(data, false),
             (Way::Usb(usb), Packet::Newest(data)) => usb.write(data, true),
             (Way::Usb(_), _) => {}
+            (Way::Port(adapter, n), Packet::Newest(data)) => {
+                if let (Some(a), Some(e)) = (self.adapters.get(adapter), self.entries.get(adapter))
+                {
+                    let mut all = a.shaking.get();
+                    all[*n] = data != [0];
+                    a.shaking.set(all);
+                    e.device.out.send(Packet::Newest(gc_adapter::shake(all)));
+                }
+            }
+            (Way::Port(..), _) => {}
             (Way::Both(usb), Packet::Command { bytes, .. }) => usb.write(bytes, false),
             (Way::Both(_), packet) => hid(packet),
             (Way::Air, packet) => {
                 if let Some(radio) = &self.radio {
                     radio.send(link, packet);
                 }
+            }
+        }
+    }
+
+    /// A GameCube adapter reports: whoever was plugged into it or out of it, and what each of them does.
+    fn ports(&mut self, link: u64, data: &[u8]) {
+        let (Some(adapter), Some(ports)) = (self.adapters.get(&link), gc_adapter::ports(data))
+        else {
+            return;
+        };
+        let (links, now) = (adapter.links, self.now());
+        for (n, (known, share)) in links.into_iter().zip(ports).enumerate() {
+            let there = match (known, share) {
+                (Some(own), None) => {
+                    self.gone(own);
+                    None
+                }
+                (None, Some(share)) => {
+                    let own = new_link();
+                    let join = match gc_adapter::is_wireless(share) {
+                        true => Join::OnPress,
+                        false => Join::OnConnect,
+                    };
+                    let driver = Box::new(gc_adapter::Port::default());
+                    let (way, name) = (Way::Port(link, n), Kind::GameCube.name().to_owned());
+                    self.connect(own, driver, way, name, Transport::Usb, None, join);
+                    Some(own)
+                }
+                (known, _) => known,
+            };
+            if let Some(adapter) = self.adapters.get_mut(&link) {
+                adapter.links[n] = there;
+            }
+            if let (Some(own), Some(share)) = (there, share) {
+                self.with(own, |driver, out| driver.report(now, share, out));
             }
         }
     }
@@ -846,6 +984,13 @@ impl Machine {
 
     /// A controller of ours is gone, or no longer ours.
     fn gone(&mut self, link: u64) {
+        if let Some(adapter) = self.adapters.remove(&link) {
+            adapter
+                .links
+                .into_iter()
+                .flatten()
+                .for_each(|own| self.gone(own));
+        }
         if self.joy_pads.remove(&link).is_some()
             && let Some(change) = self.joys.remove(link)
         {
@@ -893,10 +1038,12 @@ impl Machine {
             if !page || ignored.is_ok_and(|list| steam::is_listed(&list, model.0, model.1)) {
                 return;
             }
-        } else if !descriptor.is_gamepad() {
+        } else if !descriptor.is_gamepad() && model != gc_adapter::MODEL {
             return;
         }
-        let own = steam || model == (ds3::VENDOR, ds3::PRODUCT) && transport == Transport::Usb;
+        let own = steam
+            || model == gc_adapter::MODEL
+            || model == (ds3::VENDOR, ds3::PRODUCT) && transport == Transport::Usb;
         let composite = descriptor
             .collections
             .iter()
@@ -967,6 +1114,7 @@ impl Machine {
     /// Who reads what, and what follows.
     fn decide(&mut self) {
         let now = self.now();
+        self.looked = now;
         for (link, e) in &mut self.entries {
             if let Some(conn) = self.conns.get(link) {
                 e.seen.sides = match conn.driver.kind() {
@@ -1050,6 +1198,13 @@ impl Machine {
             e.retry = None;
             return;
         }
+        if model == gc_adapter::MODEL {
+            // It is open, and stays so until it is unplugged.
+            e.retry = None;
+            e.device.out.send(Packet::Report(vec![gc_adapter::BEGIN]));
+            self.adapters.insert(link, Adapter::default());
+            return;
+        }
         if switch2::is(model.0, model.1) {
             if e.transport == Transport::Usb {
                 self.openings.push(Opening {
@@ -1107,6 +1262,7 @@ impl Machine {
                 .is_none_or(|old| old.device != device)
             {
                 let mut buzz = Buzz::default();
+                buzz.quiet();
                 if let Some(player) = self.table.iter().position(|d| *d == Some(device)) {
                     buzz.set(self.wanted[player]);
                 }
@@ -1123,7 +1279,16 @@ impl Machine {
                 );
             }
         }
-        self.shakers.retain(|link, _| keep.contains(link));
+        for (link, still) in self.leave_shakers(&keep) {
+            if let Some(e) = self.entries.get(&link) {
+                e.device.out.send(still);
+            }
+        }
+    }
+    /// Lets go of all others, and says what each of them has to be told: it may be shaking.
+    fn leave_shakers(&mut self, keep: &[u64]) -> Vec<(u64, Packet)> {
+        let going = self.shakers.extract_if(|link, _| !keep.contains(link));
+        going.map(|(link, s)| (link, s.still())).collect()
     }
     fn shake(&mut self) {
         let now = self.now();
@@ -1153,14 +1318,14 @@ impl Machine {
         if now < self.ticked + TICK {
             return;
         }
-        let slow = now >= self.ticked + Duration::from_millis(200);
+        let slow = now >= self.looked + Duration::from_millis(200);
         self.ticked = now;
         let links: Vec<_> = self.conns.keys().copied().collect();
         for link in links {
             self.with(link, |driver, out| driver.tick(now, out));
         }
         self.shake();
-        if slow && !self.entries.is_empty() {
+        if slow {
             // Who has fallen silent is not told by any message.
             self.decide();
         }
@@ -1170,23 +1335,18 @@ impl Machine {
         match o.what {
             What::Xbox { configured } => {
                 let Some(service) = Service::by_entry(o.link) else {
+                    self.arbiter.learned.forget(o.link);
                     return;
                 };
                 let about = usb::about(&service);
                 let (conn, driver): (_, Box<dyn Driver>) =
                     match usb::look(&service, configured, &self.inbox) {
-                        Look::No => return,
-                        Look::Later { configured } => {
-                            o.tries -= 1;
-                            if o.tries > 0 {
-                                (o.due, o.what) = (self.now() + again, What::Xbox { configured });
-                                self.openings.push(o);
-                            }
-                            return;
-                        }
+                        Look::No => return self.not_yet(o, None),
+                        Look::Later { configured } => return self.not_yet(o, Some(configured)),
                         Look::Gip(conn) => (conn, Box::new(Gip::new(about.vendor, about.product))),
                         Look::Xusb(conn) => (conn, Box::new(Xusb::default())),
                     };
+                self.arbiter.learned.wired.insert(o.link);
                 let name = about.name.unwrap_or_else(|| driver.kind().name().into());
                 self.connect(
                     o.link,
@@ -1228,6 +1388,25 @@ impl Machine {
         }
     }
 
+    /// A wired Xbox controller could not be opened. `configured`: it has no interfaces yet, and whether we have switched it
+    /// on. `None`: somebody has it. For one that was ours before that is most likely the match that is just ending.
+    fn not_yet(&mut self, mut o: Opening, configured: Option<bool>) {
+        let known = self.arbiter.learned.wired.contains(&o.link);
+        if configured.is_none() && !known {
+            return;
+        }
+        if let Some(configured) = configured {
+            o.what = What::Xbox { configured };
+        }
+        o.tries -= 1;
+        if o.tries > 0 {
+            o.due = self.now() + Duration::from_millis(100);
+            self.openings.push(o);
+        } else {
+            self.arbiter.learned.forget(o.link);
+        }
+    }
+
     /// Everything silent and as it was found, before the thread ends.
     fn finish(mut self) {
         let links: Vec<_> = self.conns.keys().copied().collect();
@@ -1236,16 +1415,14 @@ impl Machine {
         }
         for (link, s) in &self.shakers {
             if let Some(e) = self.entries.get(link) {
-                let still =
-                    s.route
-                        .packet(s.bluetooth, s.counter.wrapping_add(1), Motors::default());
-                e.device.out.send(Packet::Report(still));
+                e.device.out.send(s.still());
             }
         }
         // They get a moment. One that is just being unplugged gets no longer than that.
         let (done, wait) = mpsc::channel();
         let mut waiting = 0;
-        for link in links.iter().chain(self.shakers.keys()) {
+        let held = self.shakers.keys().chain(self.adapters.keys());
+        for link in links.iter().chain(held) {
             if let Some(e) = self.entries.get(link) {
                 let done = done.clone();
                 e.device.out.then(move || {
@@ -1422,10 +1599,16 @@ impl HidWatch {
             (ns_string!("VendorID"), i64::from(steam::VENDOR)),
             (page, i64::from(steam::PAGE)),
         ];
+        // It calls itself neither a joystick nor a gamepad.
+        let adapter = [
+            (ns_string!("VendorID"), i64::from(gc_adapter::MODEL.0)),
+            (ns_string!("ProductID"), i64::from(gc_adapter::MODEL.1)),
+        ];
         let all = NSArray::from_retained_slice(&[
             filter(&[(page, 1), (usage, 4)]),
             filter(&[(page, 1), (usage, 5)]),
             filter(&steam),
+            filter(&adapter),
         ]);
         // SAFETY: the inbox outlives the callbacks, which `drop` takes back on this same thread. The manager itself is not
         // opened: each device is opened for itself, so that one macOS refuses does not cost the others.
@@ -1540,6 +1723,7 @@ impl Drop for UsbWatch {
 mod tests {
     use super::*;
     use crate::{Input, proto::nintendo as n};
+    use hn_abi::InputHost;
 
     type Log = Arc<Mutex<Vec<String>>>;
     struct Fake {
@@ -1701,6 +1885,67 @@ mod tests {
         );
     }
 
+    /// After too many errors a wired Xbox controller may still be there.
+    #[test]
+    fn a_wired_controller_that_ends_is_looked_for_once() {
+        let mut r = Room::new();
+        r.plug(1, "first0001", Kind::Xbox360, 0, Transport::Usb);
+        r.plug(2, "silent002", Kind::Xbox360, 0, Transport::Usb);
+        r.hold(1, A);
+        // Each of the three reads that wait says so.
+        for link in [1, 1, 1, 2, 2, 2] {
+            r.machine.deal(Msg::Usb(link, None));
+        }
+        assert!(r.machine.conns.is_empty() && r.buttons() == [None; 4]);
+        let again: Vec<_> = r.machine.openings.iter().map(|o| o.link).collect();
+        assert_eq!(again, [1]);
+    }
+
+    /// On the way back from a match nobody waits a second time to learn what the lobby knew before.
+    #[test]
+    fn a_wired_controller_that_was_ours_is_looked_at_at_once_and_again_while_the_match_has_it() {
+        let mut r = Room::new();
+        r.machine.arbiter.learned.wired.insert(1);
+        for link in [1, 2] {
+            r.machine.deal(Msg::UsbFound(link));
+        }
+        let now = r.machine.now();
+        let [known, new] = std::mem::take(&mut r.machine.openings)
+            .try_into()
+            .ok()
+            .unwrap();
+        assert!(known.due <= now && new.due > now + Duration::from_secs(1));
+        // It is looked at for no shorter a time than a new one.
+        let last = |o: &Opening| o.due + Duration::from_millis(100) * u32::from(o.tries - 1);
+        assert!(last(&known) >= last(&new));
+        // Somebody has both.
+        r.machine.not_yet(new, None);
+        assert!(r.machine.openings.is_empty());
+        r.machine.not_yet(known, None);
+        for _ in 2..LOOKS_AGAIN {
+            let o = r.machine.openings.pop().unwrap();
+            assert!((o.link, o.due > now) == (1, true));
+            r.machine.not_yet(o, None);
+        }
+        let o = r.machine.openings.pop().unwrap();
+        r.machine.not_yet(o, None);
+        // Nobody gave it back: from now on it is like any other.
+        assert!(r.machine.openings.is_empty() && r.machine.arbiter.learned.wired.is_empty());
+    }
+
+    #[test]
+    fn what_was_learned_ends_with_the_cable() {
+        let mut r = Room::new();
+        for link in [1, 2] {
+            r.machine.arbiter.learned.wired.insert(link);
+            r.machine.arbiter.learned.late.insert(link);
+        }
+        r.machine.deal(Msg::Lost(1));
+        r.plug(2, "first0001", Kind::Xbox360, 0, Transport::Usb);
+        r.machine.deal(Msg::Usb(2, None));
+        assert_eq!(r.machine.arbiter.learned, Learned::NOTHING);
+    }
+
     #[test]
     fn two_joy_cons_are_one_player() {
         let mut r = Room::new();
@@ -1741,11 +1986,124 @@ mod tests {
         assert_eq!(r.buttons()[0], Some(button::B));
     }
 
+    /// At a match's start every controller is hung up on once, and has to be found again while others play already.
+    #[test]
+    fn a_player_who_is_awaited_is_listened_for() {
+        let mut r = Room::new();
+        r.plug(1, "first0001", Kind::DualShock3, 0, Transport::Usb);
+        r.hold(1, 0);
+        let one = Need {
+            playing: true,
+            ..Need::default()
+        };
+        assert_eq!(r.machine.needed(), one);
+        r.machine.deal(Msg::Awaited(true));
+        let awaited = Need {
+            awaited: true,
+            ..one
+        };
+        assert_eq!(r.machine.needed(), awaited);
+        r.machine.deal(Msg::Awaited(false));
+        assert_eq!(r.machine.needed(), one);
+    }
+
+    /// In the lobby a friend may join as long as there is a place. A match is left alone, also while its menu is open.
+    #[test]
+    fn a_friend_is_listened_for_while_there_is_a_place() {
+        let mut r = Room::new();
+        for (link, id) in [
+            (1, "first0001"),
+            (2, "second002"),
+            (3, "third0003"),
+            (4, "fourth004"),
+        ] {
+            assert!(r.machine.has_room());
+            r.plug(link, id, Kind::DualShock3, 0, Transport::Usb);
+            r.hold(link, 0);
+        }
+        assert!(!r.machine.has_room());
+        r.machine.deal(Msg::Gone(4));
+        assert!(r.machine.has_room());
+        r.machine.deal(Msg::Match(true));
+        r.machine.deal(Msg::Match(false));
+        assert!(!r.machine.has_room());
+    }
+
+    /// A Pro Controller that falls silent would keep its place and what it held last.
+    #[test]
+    fn who_fell_silent_is_noticed_while_another_one_plays() {
+        let mut r = Room::new();
+        r.plug(1, "first0001", Kind::DualShock3, 0, Transport::Usb);
+        let mut looks = 0;
+        for _ in 0..67 {
+            // The clock goes on by a report's 15 ms.
+            r.machine.began -= Duration::from_millis(15);
+            r.hold(1, A);
+            let before = r.machine.looked;
+            r.machine.tick();
+            looks += usize::from(r.machine.looked != before);
+        }
+        assert!((3..=5).contains(&looks), "{looks} in a second");
+    }
+
+    /// With two of a make nobody knows whose motors are whose, so neither is shaken.
+    #[test]
+    fn one_that_is_no_longer_shaken_is_told_to_be_still() {
+        let mut r = Room::new();
+        r.plug(1, "first0001", Kind::DualShock3, 0, Transport::Usb);
+        r.hold(1, 0);
+        let device = r.machine.device_of(1).unwrap();
+        for link in [7, 8] {
+            let shaker = Shaker {
+                device,
+                route: Route::Stadia,
+                bluetooth: true,
+                counter: 0,
+                buzz: Buzz::default(),
+            };
+            r.machine.shakers.insert(link, shaker);
+        }
+        let still = Packet::Report(vec![5, 0, 0, 0, 0]);
+        assert_eq!(r.machine.leave_shakers(&[8]), [(7, still)]);
+        assert!(r.machine.leave_shakers(&[8]).is_empty() && r.machine.shakers.len() == 1);
+    }
+
     #[test]
     fn a_filler_is_no_serial_number() {
         for none in ["", "1234567", "000000000000", "00:00:00:00:00:00"] {
             assert_eq!(usable(none.into()), None, "{none}");
         }
         assert_eq!(usable("98:B6:E9:00:00:01".into()).unwrap(), "98b6e9000001");
+    }
+
+    /// Two controllers in Nintendo's adapter are two players, and one that is pulled out leaves alone.
+    #[test]
+    fn every_socket_of_a_gamecube_adapter_is_a_controller() {
+        let mut room = Room::new();
+        room.machine.adapters.insert(9, Adapter::default());
+        let rest = [0x14, 0, 0, 128, 128, 128, 128, 30, 30];
+        let report = |shares: [[u8; 9]; 4]| {
+            let mut all = vec![0x21];
+            all.extend(shares.concat());
+            all
+        };
+        let kinds = |room: &Room| -> Vec<_> {
+            let all = room.machine.hub.devices();
+            all.iter().map(|d| (d.kind, d.player)).collect()
+        };
+        let mut second = rest;
+        second[1] = 0x02;
+        let both = report([rest, [0; 9], second, [0; 9]]);
+        room.machine.deal(Msg::Report(9, both));
+        let kind = Kind::GameCube;
+        assert_eq!(kinds(&room), [(kind, Some(0)), (kind, Some(1))]);
+        assert_eq!(room.input.pad(1).unwrap().buttons, button::A);
+        assert_eq!(room.input.pad(0).unwrap().buttons, 0);
+        let one = report([[0; 9], [0; 9], rest, [0; 9]]);
+        room.machine.deal(Msg::Report(9, one));
+        assert_eq!(kinds(&room), [(kind, Some(1))]);
+        // And with the adapter all of them.
+        room.machine.deal(Msg::Lost(9));
+        assert!(kinds(&room).is_empty() && room.machine.conns.is_empty());
     }
 }

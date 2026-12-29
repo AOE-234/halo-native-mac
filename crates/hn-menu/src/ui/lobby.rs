@@ -178,7 +178,7 @@ impl Canvas<'_> {
                 let button = room
                     .waiting_pads()
                     .first()
-                    .map_or("A", |d| d.confirm_name())
+                    .map_or("A OR ×", |d| d.confirm_name())
                     .to_owned();
                 format!("PRESS {button} TO JOIN")
             }
@@ -208,7 +208,7 @@ impl Canvas<'_> {
         }
         if let Some(i) = party.missing() {
             let words = format!(
-                "Player {}’s controller is gone. Turn it on, or press A on another one.",
+                "Player {}’s controller is gone. Turn it on, or press A or × on another one.",
                 i + 1
             );
             return (words, ALERT);
@@ -224,21 +224,43 @@ impl Canvas<'_> {
                 "Plug in a controller, or turn on one that was connected before.".into()
             }
             _ if party.seats.is_empty() => {
-                "Everybody presses the button on their own controller. The first is player 1."
-                    .into()
+                "Everybody presses A or × on their own controller. The first is player 1.".into()
             }
             Some(Zone::Continue) => match room.resumable() {
+                Some(saved) if saved.guessed => {
+                    // Whoever played on Legendary has to know before they press it.
+                    let level = Options::DIFFICULTIES.get(saved.difficulty as usize);
+                    let skulls = if saved.skulls == 0 {
+                        "without"
+                    } else {
+                        "with its"
+                    };
+                    let words = format!(
+                        "Part of this checkpoint can’t be read. It goes on in {}, {skulls} skulls.",
+                        level.unwrap_or(&"Normal")
+                    );
+                    return (words, GOLD);
+                }
                 Some(saved) => {
                     let level = Options::DIFFICULTIES.get(saved.difficulty as usize);
                     let s = if saved.players == 1 { "" } else { "s" };
+                    let made = saved.instead.as_ref().map(|when| {
+                        let minutes = saved.played.unwrap_or(0) / 60;
+                        let s = if minutes == 1 { "" } else { "s" };
+                        format!("  ·  {when}, after {minutes} minute{s} of play")
+                    });
                     format!(
-                        "From the last checkpoint  ·  {} player{s}  ·  {}",
+                        "From the last checkpoint  ·  {} player{s}  ·  {}{}",
                         saved.players,
-                        level.unwrap_or(&"Normal")
+                        level.unwrap_or(&"Normal"),
+                        made.unwrap_or_default()
                     )
                 }
                 None => String::new(),
             },
+            Some(Zone::Play) if room.chosen_checkpoint().is_some() => {
+                "Starts the mission from the beginning, not from your checkpoint.".into()
+            }
             Some(Zone::Play) if room.offers_opponents() => {
                 "Look around this map on your own. Nobody else is there.".into()
             }
@@ -340,7 +362,13 @@ impl Canvas<'_> {
             bright(28).min(22),
             TEXT,
         );
+        let waiting = room.waiting_pads();
+        let takes = waiting
+            .first()
+            .filter(|_| room.party.missing() == Some(i))
+            .map(|pad| format!("Press {} to take over", pad.confirm_name()));
         let warning = match () {
+            _ if takes.is_some() => takes.as_deref(),
             _ if !seat.online => Some("Turn it on again"),
             _ if device.is_half() => Some("Needs both Joy-Cons"),
             _ => None,
@@ -417,7 +445,11 @@ impl Canvas<'_> {
     fn empty_seat(&mut self, i: usize, rect: Rect) {
         let room = self.room;
         let waiting = room.waiting_pads();
-        let pad: Option<&&Device> = waiting.get(i - room.party.seats.len());
+        // While somebody's controller is gone, the next one that is pressed takes their place, not this one.
+        let free = room.party.missing().is_none();
+        let pad = waiting
+            .get(i - room.party.seats.len())
+            .filter(|_: &&&Device| free);
         let x = rect.x + 20.;
         let wide = rect.width - 40.;
         let (first, second, ink) = match pad {

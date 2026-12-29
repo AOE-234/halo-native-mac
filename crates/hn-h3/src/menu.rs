@@ -1,4 +1,4 @@
-//! What the user can choose, as Halo Couch's menu has it (`HALO/work/build/Content.json`), and the start options for a choice.
+//! What the player can choose, as Halo Couch's menu has it (`HALO/work/build/Content.json`), and the start options for a choice.
 use crate::{RULES, maps};
 use hn_abi::{HostError, HostResult, services::MatchOptions};
 use serde::Deserialize;

@@ -42,10 +42,16 @@ else
     print -r -- $symbols | grep -Fx "_hn_converted_$engine" > /dev/null || { print "without $engine"; continue }
     linked+=($engine)
     typeset -A made=()
+    # Halo 1 and 2: `played` has everything, and its last part what is still of use of their first lists. The list
+    # builders give the reason for every other one of those (offline/hn-h2-pipelines/src/first.rs; R14-05, N14-01).
+    # Without `played` nothing is left out, and the app says what is missing.
+    first=()
+    [[ $engine != halo[12] || ! -f $from/played/manifest.json ]] || first=($from/(part|shard)-* $from/manifest.json)
     # Not the lists and proofs of the build, nor the whole list in one package from before it was cut into pieces.
     for file in $from/**/*(.); do
+      (( ! ${first[(I)$file|${file:h}|${file:h:h}]} )) || continue
       case ${file:t} in
-        (pipelines.json) continue ;;
+        (pipelines.json|asked.json) continue ;;
         (*.mtl4archive) [[ ${file:h:t} == archive ]] || continue ;;
         (list.json|evidence.json|SHA256SUMS) continue ;;
         (*.package) [[ ${file:h} != $from || ! -f $from/manifest.json ]] || continue ;;
@@ -100,6 +106,9 @@ for game, short in zip(sys.argv[3::2], sys.argv[4::2]):
         manifest.write_text(json.dumps(data, separators=(",", ":")))
 PACK
 fi
+# Where each pipeline is, so that a match need not look through all of them.
+if [[ -f $archive/halo3.package ]]; then $program index $pipelines
+else for engine in $linked; do $program index $pipelines/$engine; done; fi
 for font in Eurostile TVNord TVNordBold Mono; do cp -c $fonts/$font.ttf $app/Contents/Resources/Fonts/; done
 if [[ -n $menu ]]; then
   found=0
@@ -139,6 +148,11 @@ cp $root/NOTICES.md $app/Contents/Resources/
 mkdir $app/Contents/Resources/Licences
 CARGO_NET_OFFLINE=true cargo metadata --manifest-path $root/Cargo.toml --locked --format-version 1 --filter-platform aarch64-apple-darwin |
   python3 -I $root/crates/hn-app/licences.py $app/Contents/Resources/Licences
+# And of what others wrote inside our own parts.
+cp $root/crates/hn-math/LICENSE-musl $app/Contents/Resources/Licences/hn-math-musl-and-Sun.txt
+cp $root/crates/hn-win32/c/LICENSE $app/Contents/Resources/Licences/hn-win32-decanter.txt
+cp $root/crates/hn-input/NOTICE.md $app/Contents/Resources/Licences/hn-input-notice.txt
+cp $root/convert/LICENSE-decanter $app/Contents/Resources/Licences/converter-decanter.txt
 cat > $app/Contents/Info.plist <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -157,7 +171,7 @@ cat > $app/Contents/Info.plist <<PLIST
 <key>NSHighResolutionCapable</key><true/>
 <key>GCSupportsControllerUserInteraction</key><true/>
 <key>NSDesktopFolderUsageDescription</key><string>Halo reads the games in your Master Chief Collection on the Desktop.</string>
-<key>NSBluetoothAlwaysUsageDescription</key><string>Halo connects Switch 2 controllers without a cable.</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>Halo uses Bluetooth to find your controllers.</string>
 </dict></plist>
 PLIST
 plutil -lint -s $app/Contents/Info.plist

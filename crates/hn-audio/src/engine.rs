@@ -20,6 +20,7 @@ use hn_abi::{
     memory::Protection,
     services::{AudioOutput, ThreadId, ThreadStart, blocking},
 };
+use std::io::Write as _;
 use std::{
     sync::{
         Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
@@ -648,7 +649,7 @@ impl Engine {
             match blocking(self.services.turns, open) {
                 Ok(output) => Some(output),
                 Err(e) => {
-                    eprintln!("sound: {e}");
+                    let _ = writeln!(std::io::stderr(), "sound: {e}");
                     unsafe { self.release_effects(ctx, effects) };
                     return Err(hresult::NO_DEVICE);
                 }
@@ -749,7 +750,8 @@ impl Engine {
             }
             if state.voices().any(|v| v.sends.iter().any(|s| s.to == id)) {
                 drop(state);
-                eprintln!(
+                let _ = writeln!(
+                    std::io::stderr(),
                     "sound: the game ends a voice that others still send to; XAudio2 keeps it, and so do we"
                 );
                 return;
@@ -1010,7 +1012,7 @@ impl Engine {
                 return self.state();
             }
             Err(e) => {
-                eprintln!("sound: {e}");
+                let _ = writeln!(std::io::stderr(), "sound: {e}");
                 if let Some(output) = &mut state.output {
                     output.keep();
                 }
@@ -1404,7 +1406,7 @@ host_fn! {
         let engine = unsafe { Arc::from_raw(engine as *const Engine) };
         let turns = engine.services.turns;
         if !clock::wake_me_on_time() {
-            eprintln!("sound: macOS refused the class of sound threads; sound may come late");
+            let _ = writeln!(std::io::stderr(), "sound: macOS refused the class of sound threads; sound may come late");
         }
         let (mut mixer, mut pacer, mut epoch) = (Mixer::default(), Pacer::new(clock::now()), 0);
         while blocking(turns, || engine.wait_for_pass(&mut pacer, &mut epoch)) {

@@ -15,8 +15,8 @@
 # this script).
 #
 # A slot is a lockf lock on build/halo-game-slot-<k>.lock, held until CMD and everything it started have ended.
-# Before taking one it waits while the user plays (Halo Couch, Smash Couch, BO2 Couch, Steam, ~/Desktop/Games) and
-# while an exclusive timing run holds build-lock. A run already started is not stopped if the user starts to play.
+# Before taking one it waits while the player plays (Halo Couch, Smash Couch, BO2 Couch, Steam, ~/Desktop/Games) and
+# while an exclusive timing run holds build-lock. A run already started is not stopped if the player starts to play.
 # A run behind the older build/halo-game.lock can be one more game beside these. Timed runs keep both kinds out: they
 # hold build-lock --exclusive, which stops new slot runs here, and use --drain for those already going.
 # Proofs (work/reports/50 and 54): 2 and 4 Halo 3 runs side by side kept the reference seeds and film;
@@ -109,5 +109,6 @@ while true; do
     print -ru2 -- "game-slot: gave up after ${wait_secs}s, $why"
     exit 75
   fi
-  sleep 0.5
+  # Each look starts about ten programs. Ten in line that looked twice a second took half of the processor (27 Dec).
+  sleep $(( 4 + RANDOM % 3 ))
 done

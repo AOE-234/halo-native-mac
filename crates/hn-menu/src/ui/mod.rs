@@ -4,10 +4,13 @@
 //! [`Artwork`] reads `Assets/` and `Fonts/` from the app's Resources folder (Halo Couch's `work/build`; game art, never
 //! in git). Without them the menu still draws, in system fonts and without pictures.
 
+mod arrival;
 mod board;
 mod connect;
 mod draw;
+mod fit;
 mod help;
+mod known;
 mod lobby;
 mod match_pages;
 mod native;

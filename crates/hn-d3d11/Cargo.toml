@@ -1,6 +1,6 @@
 [package]
 name = "hn-d3d11"
-description = "Direct3D 11 and DXGI as Halo 3 calls them, answered with Metal 4 and ready-built pipelines only"
+description = "Direct3D 11 and DXGI as the games call them, answered with Metal 4 and ready-built pipelines only"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"

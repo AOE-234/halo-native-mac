@@ -1,9 +1,6 @@
 //! Reads the parts of a 64-bit Windows image that loading needs. Works on the bytes of the file or on the mapped image;
 //! every read is checked, so a damaged file is an error in words and never a fault.
-use hn_abi::{
-    HostError, HostResult,
-    memory::{Relocation, RelocationKind},
-};
+use hn_abi::{HostError, HostResult, memory::Relocation};
 use std::ops::Range;
 
 const AMD64: u16 = 0x8664;
@@ -211,10 +208,7 @@ impl Headers {
                 match entry >> 12 {
                     0 => {} // filler
                     10 if self.size.checked_sub(8).is_some_and(|last| rva <= last) => {
-                        found.push(Relocation {
-                            rva,
-                            kind: RelocationKind::Address64,
-                        })
+                        found.push(Relocation { rva })
                     }
                     kind => return err(format!("relocation of kind {kind} at {rva:#x}")),
                 }

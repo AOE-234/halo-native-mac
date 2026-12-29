@@ -43,6 +43,9 @@ cmp $list $tmp/again.json || fail "the list depends on the captures, or changes 
 cmp $out/build.log $tmp/again.log || fail "the summary changes from run to run"
 shasum -a 256 $list
 
+step "nothing is left out that nobody has accepted"
+python3 -I $here/checks/left-out.py halo3 ${list:r}.left-out.tsv || fail "the list leaves out something new"
+
 step "every captured pipeline is in it, with the same state"
 code=0; $tool check $list $captures > $out/check.log || code=$?
 cat $out/check.log

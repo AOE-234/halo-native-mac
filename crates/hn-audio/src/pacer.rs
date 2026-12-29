@@ -16,7 +16,8 @@ const MOST: f64 = 0.02 * PASS as f64;
 #[derive(Debug)]
 pub struct Pacer {
     due: u64,
-    /// Sound that is ahead of the device when a pass is due, in nanoseconds, as it was when playing began.
+    /// Sound that is ahead of the device when a pass is due, in nanoseconds, as it was when playing began, but never less
+    /// than the ring waits for.
     ahead: Option<f64>,
 }
 
@@ -50,7 +51,9 @@ impl Pacer {
         let a_frame = 1e9 / f64::from(ring.rate());
         let unread = (ring.written() - reading.frames) as f64 * a_frame;
         let ahead = unread - (self.due as f64 - reading.at as f64);
-        let aim = *self.ahead.get_or_insert(ahead);
+        // After a pass that was far too late there is less than usual, and it must not stay so for the rest of the match.
+        let least = ring.prefill() as f64 * a_frame;
+        let aim = *self.ahead.get_or_insert(ahead.max(least));
         let step = ((ahead - aim) * FOLLOW).clamp(-MOST, MOST);
         self.due = self.due.saturating_add_signed(step as i64);
     }
@@ -66,6 +69,17 @@ mod tests {
     /// late. Gives the furthest any pass was from an ideal grid that has the device's speed, after the first second, in
     /// nanoseconds, then the gaps, and the sound left waiting at most.
     fn run(seconds: u64, drift: f64, late: impl Fn(u64) -> u64) -> (f64, u64, u64) {
+        let (furthest, gaps, waiting) = run_away(seconds, drift, late, |_| false);
+        (furthest, gaps, waiting.into_iter().max().unwrap_or(0))
+    }
+    /// The device does not call while it is `away`, by its number of the call. Gives the sound left waiting after every
+    /// pass.
+    fn run_away(
+        seconds: u64,
+        drift: f64,
+        late: impl Fn(u64) -> u64,
+        away: impl Fn(u64) -> bool,
+    ) -> (f64, u64, Vec<u64>) {
         let stats = Arc::new(Stats::default());
         let ring = Ring::new(2, 48_000, 1952, stats.clone());
         let start = 1_000_000_000u64;
@@ -73,14 +87,16 @@ mod tests {
         let callback =
             |n: u64| start as f64 + 3e6 + n as f64 * 512.0 / 48_000.0 * 1e9 * (1.0 - drift);
         let (mut n, mut pass) = (0, 0);
-        let (mut furthest, mut most) = (0.0f64, 0);
+        let (mut furthest, mut waiting) = (0.0f64, Vec::new());
         let mut base = None;
         let mut out = [0.0; 1024];
         let mut free_at = 0;
         while pacer.due() < start + seconds * 1_000_000_000 {
             let mix_at = pacer.due().max(free_at) + late(pass);
             while callback(n) < mix_at as f64 {
-                ring.render(&mut out, 2, callback(n) as u64);
+                if !away(n) {
+                    ring.render(&mut out, 2, callback(n) as u64);
+                }
                 n += 1;
             }
             if pass > 100 {
@@ -88,13 +104,14 @@ mod tests {
                 let offset = pacer.due() as f64 - ideal(pass);
                 furthest = furthest.max((offset - *base.get_or_insert(offset)).abs());
             }
-            assert!(ring.push(&[0.0; 960]));
-            most = most.max(ring.waiting());
+            // Full only while the device is away, and then the newest sound is lost.
+            assert!(ring.push(&[0.0; 960]) || away(n.saturating_sub(1)));
+            waiting.push(ring.waiting());
             pass += 1;
             free_at = mix_at + 50_000;
             pacer.passed(free_at, &ring);
         }
-        (furthest, stats.gaps.load(Relaxed), most)
+        (furthest, stats.gaps.load(Relaxed), waiting)
     }
 
     #[test]
@@ -111,6 +128,31 @@ mod tests {
             assert!(furthest < 1e6, "{furthest} ns off at {drift}");
             assert_eq!(gaps, 0);
             assert!(most < 1952 + 2 * 480, "{most} frames waiting at {drift}");
+        }
+    }
+
+    /// R21-01: headphones change (a second without calls), and a pass is late as well, because a map loads.
+    #[test]
+    fn sound_is_not_late_after_the_device_was_away() {
+        // Calls 940 to 1033 are the eleventh second.
+        let away = |n: u64| (940..1034).contains(&n);
+        for late in [0, 150_000_000, 200_000_000] {
+            let stall = |pass: u64| if pass == 1050 { late } else { 0 };
+            let (_, _, waiting) = run_away(40, 0.0, stall, away);
+            let usual = waiting[900..930].iter().max().unwrap();
+            // Half a second after the device is back, and for the rest of the match.
+            for (pass, frames) in waiting.iter().enumerate().skip(1200) {
+                assert!(
+                    *frames <= usual + 240,
+                    "{frames} frames wait at pass {pass}, usually {usual}; {late} ns late"
+                );
+            }
+            // As much in hand against a late pass as before, too.
+            let end = waiting[waiting.len() - 30..].iter().max().unwrap();
+            assert!(
+                usual.abs_diff(*end) <= 240 + 480,
+                "{end} at the end, {usual} before"
+            );
         }
     }
 

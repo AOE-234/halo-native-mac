@@ -31,7 +31,14 @@ pub fn set_user_volume(gain: f32) {
     );
 }
 
+/// What [`set_user_volume`] set last.
+pub fn user_volume() -> f32 {
+    f32::from_bits(VOLUME.load(Relaxed))
+}
+
 const FADE: u32 = 32;
+/// A reader that comes back after this long, in nanoseconds, was away: other headphones, or a Mac that slept.
+const AWAY: u64 = 100_000_000;
 pub struct Ring {
     // Reader-owned. Keep the last sample across callbacks, even for a completely empty pull.
     last: [AtomicU32; MOST_CHANNELS],
@@ -44,7 +51,11 @@ pub struct Ring {
     rate: u32,
     written: AtomicU64,
     read: AtomicU64,
-    /// Frames that have to be waiting before the first one is played.
+    /// Writer-owned: what lies before this frame is not wanted any more. See [`Ring::clear`].
+    skip: AtomicU64,
+    /// When the reader last came, on the shared clock. 0 before the first time.
+    asked: AtomicU64,
+    /// Frames that have to be waiting before the first one is played, and that are kept when the reader was away.
     prefill: u64,
     playing: AtomicBool,
     /// Off while the game has stopped the engine: an empty ring is no gap then.
@@ -58,7 +69,23 @@ pub struct Ring {
 impl Ring {
     pub fn new(channels: usize, rate: u32, prefill: u64, stats: Arc<Stats>) -> Self {
         // A quarter of a second, far more than is ever kept waiting.
-        let capacity = u64::from(rate / 4).max(4 * prefill).next_power_of_two();
+        Self::with_room(
+            channels,
+            rate,
+            prefill,
+            u64::from(rate / 4).max(4 * prefill),
+            stats,
+        )
+    }
+    /// With room for at least so many frames.
+    pub fn with_room(
+        channels: usize,
+        rate: u32,
+        prefill: u64,
+        room: u64,
+        stats: Arc<Stats>,
+    ) -> Self {
+        let capacity = room.next_power_of_two();
         Self {
             last: [const { AtomicU32::new(0) }; MOST_CHANNELS],
             fade_out: AtomicU32::new(0),
@@ -71,6 +98,8 @@ impl Ring {
             rate,
             written: AtomicU64::new(0),
             read: AtomicU64::new(0),
+            skip: AtomicU64::new(0),
+            asked: AtomicU64::new(0),
             prefill,
             playing: AtomicBool::new(false),
             fed: AtomicBool::new(true),
@@ -86,12 +115,31 @@ impl Ring {
     pub fn rate(&self) -> u32 {
         self.rate
     }
+    /// The next frame to be played.
+    fn next(&self) -> u64 {
+        self.read.load(Acquire).max(self.skip.load(Acquire))
+    }
     /// Frames waiting to be played.
     pub fn waiting(&self) -> u64 {
-        self.written.load(Acquire) - self.read.load(Acquire)
+        // In this order: `written` is then never behind `next`, whichever thread asks.
+        let next = self.next();
+        self.written.load(Acquire) - next
     }
+    pub fn prefill(&self) -> u64 {
+        self.prefill
+    }
+    /// The reader may still be at a frame that is skipped, so its place only comes free when the reader has gone on.
     pub fn room(&self) -> u64 {
-        self.capacity - self.waiting()
+        let read = self.read.load(Acquire);
+        self.capacity - (self.written.load(Acquire) - read)
+    }
+    /// Writer only: nothing that waits now is played any more.
+    pub fn clear(&self) {
+        self.skip.store(self.written.load(Relaxed), Release);
+    }
+    /// When the reader last asked for sound, whether there was any or not.
+    pub fn last_asked(&self) -> u64 {
+        self.asked.load(Relaxed)
     }
     pub fn written(&self) -> u64 {
         self.written.load(Acquire)
@@ -122,6 +170,7 @@ impl Ring {
             to.store(from.to_bits(), Relaxed);
         }
         self.written.store(at + count, Release);
+        self.stats.wrote(count, frames);
         true
     }
 
@@ -134,12 +183,24 @@ impl Ring {
     fn read_frames(&self, out: &mut [f32], out_channels: usize, at: u64, gain: f32) -> usize {
         let wanted = (out.len() / out_channels) as u64;
         self.largest_pull.fetch_max(wanted as u32, Relaxed);
-        let waiting = self.waiting();
+        let before = self.asked.swap(at, Relaxed);
+        let mut read = self.next();
+        // What has piled up while nobody listened is over. Played, it would keep all sound that much too late. Also when
+        // a device is slow to begin. A ring without a cushion (`line.rs`) holds only what its game wants to wait.
+        let away = before == 0 || at.saturating_sub(before) > AWAY;
+        let written = self.written.load(Acquire);
+        if away && self.prefill > wanted && written - read > 2 * self.prefill {
+            read = written - self.prefill;
+        }
+        if read != self.read.load(Relaxed) {
+            self.read.store(read, Release);
+            self.fade_in.store(FADE, Relaxed);
+        }
+        let waiting = written - read;
         if !self.playing.load(Relaxed) && waiting < self.prefill {
             out.fill(0.0);
             return 0;
         }
-        let read = self.read.load(Relaxed);
         let turn = self.reading[0].load(Relaxed);
         self.reading[0].store(turn + 1, Relaxed);
         std::sync::atomic::fence(Release);
@@ -337,6 +398,55 @@ mod tests {
         ring.push(&[0.5]);
         ring.render(&mut out, 1, 11);
         assert_eq!(stats.gaps.load(Relaxed), 1, "stopped on purpose");
+    }
+
+    /// R21-01: a second without headphones, while the mixer goes on.
+    #[test]
+    fn what_piled_up_while_the_device_was_away_is_not_played() {
+        const SECOND: u64 = 1_000_000_000;
+        for began in [true, false] {
+            let (ring, _) = ring(1, 1952);
+            let mut out = [0.0; 512];
+            if began {
+                ring.push(&[0.5; 1952]);
+                ring.render(&mut out, 1, SECOND);
+            }
+            while ring.push(&[0.25; 480]) {}
+            ring.push(&vec![0.75; ring.room() as usize]);
+            let full = ring.written();
+            ring.render(&mut out, 1, 2 * SECOND);
+            assert_eq!(ring.waiting(), 1952 - 512);
+            let reading = ring.reading().unwrap();
+            assert_eq!((reading.frames, reading.at), (full - 1952, 2 * SECOND));
+            // A callback that is only late plays on where it was.
+            ring.push(&[0.25; 5000]);
+            ring.render(&mut out, 1, 2 * SECOND + 90_000_000);
+            assert_eq!(ring.waiting(), 1952 - 512 + 5000 - 512);
+        }
+    }
+
+    #[test]
+    fn a_cleared_ring_plays_only_what_is_written_afterwards() {
+        let (ring, stats) = ring(1, 1);
+        assert!(ring.push(&[0.5; 1000]));
+        let mut out = [9.0; 100];
+        ring.render(&mut out, 1, 3);
+        assert_eq!(
+            (out, ring.waiting(), ring.last_asked()),
+            ([0.5; 100], 900, 3)
+        );
+        ring.clear();
+        assert_eq!(ring.waiting(), 0);
+        assert_eq!(
+            ring.written() - ring.waiting(),
+            1000,
+            "all of it counts as played"
+        );
+        assert!(ring.push(&[0.25; 50]));
+        ring.render(&mut out, 1, 4);
+        assert_eq!(out[..50], [0.25; 50]);
+        assert_eq!(out[50..], [0.0; 50]);
+        assert_eq!((ring.waiting(), stats.gaps.load(Relaxed)), (0, 1));
     }
 
     #[test]

@@ -73,15 +73,27 @@ impl Plan<'_> {
 
     fn render(&mut self, r: &RenderDesc) -> Res<(String, Option<String>)> {
         let vs = Dxbc::parse(self.shaders.get(r.vs)?)?;
-        let elements = state::elements(&by_register(r, &vs), &vs)?;
+        let ps = r.ps.map(|ps| Dxbc::parse(self.shaders.get(ps)?));
+        let ps = ps.transpose()?;
+        let mut asked = r.input_layout.clone();
+        state::as_asked(&mut asked, &vs)?;
+        if asked.len() != r.input_layout.len() {
+            return Err(format!(
+                "its layout has {} elements that vertex shader {} does not read: the graphics layer asks without them \
+                 and would never find this entry",
+                r.input_layout.len() - asked.len(),
+                r.vs
+            ));
+        }
+        let elements = state::elements_drawn(&by_register(r, &vs), &vs, ps.as_ref())?;
         if is_captured(r) {
             return Ok((
                 self.want("capture", r.vs, Variant::Capture(elements))?,
                 None,
             ));
         }
-        if let Some(ps) = r.ps {
-            let missing = Dxbc::parse(self.shaders.get(ps)?)?.reads_unwritten(&vs);
+        if let Some(ps) = &ps {
+            let missing = ps.reads_unwritten(&vs);
             if !missing.is_empty() {
                 return Err(format!(
                     "the pixel shader reads registers {missing:?}, which the vertex shader does not write: Metal refuses that"
@@ -324,7 +336,26 @@ pub fn run(args: &[String]) -> Res<()> {
 mod tests {
     use super::*;
     use hn_abi::pipeline::{Blend, DepthOutput, InputElement};
-    use hn_shaders::dxbc::{Param, Stage};
+    use hn_shaders::dxbc::{Param, Stage, container};
+
+    /// A vertex shader with these inputs from its buffers, or, without any, one that works from the number of the vertex.
+    fn code(inputs: &[&str]) -> Vec<u8> {
+        let all: Vec<_> = match inputs {
+            [] => vec![("SV_VertexID", 6u32)],
+            some => some.iter().map(|n| (*n, 0)).collect(),
+        };
+        let mut names = vec![];
+        let mut signature = [all.len() as u32, 8].map(u32::to_le_bytes).concat();
+        for (register, (name, system)) in (0u32..).zip(&all) {
+            let at = (8 + 24 * all.len() + names.len()) as u32;
+            let line = [at, 0, *system, 3, register, 0xf0f];
+            signature.extend(line.map(u32::to_le_bytes).concat());
+            names.extend(name.bytes().chain([0]));
+        }
+        signature.extend(names);
+        let shex = [0x1_0050u32, 2].map(u32::to_le_bytes).concat();
+        container(&[(*b"ISGN", &signature), (*b"SHEX", &shex)])
+    }
 
     fn vertex_shader(position: &str) -> Dxbc<'static> {
         let input = |(semantic, register): (&str, u32)| Param {
@@ -383,6 +414,57 @@ mod tests {
         assert_eq!(usual.iter().map(|e| e.register).collect::<Vec<_>>(), [0, 1]);
         assert_eq!(elements("SV_Position").unwrap(), usual);
         assert!(elements("NORMAL").unwrap_err().contains("NORMAL0"));
+    }
+
+    /// Such an entry would be built, and no draw would ever find it: the graphics layer leaves the element out.
+    #[test]
+    fn an_entry_with_an_element_that_its_shader_does_not_read_is_refused() {
+        let mut shaders = Shaders::default();
+        let element = |semantic: &str, offset| InputElement {
+            semantic: semantic.into(),
+            index: 0,
+            format: 16,
+            slot: 0,
+            offset,
+            per_instance: false,
+            step_rate: 0,
+        };
+        let whole = vec![element("POSITION", 0), element("TEXCOORD", 8)];
+        let mut made = |inputs: &[&str], input_layout: &[InputElement]| {
+            let r = RenderDesc {
+                vs: shaders.add(&code(inputs)).unwrap(),
+                hs: None,
+                ds: None,
+                ps: None,
+                input_layout: input_layout.to_vec(),
+                topology: 4,
+                rtv_formats: vec![],
+                dsv_format: 40,
+                sample_count: 1,
+                sample_mask: u32::MAX,
+                blend: Blend {
+                    alpha_to_coverage: false,
+                    independent: true,
+                    targets: vec![],
+                },
+                depth_output: DepthOutput::Metal,
+            };
+            let mut plan = Plan {
+                shaders: &shaders,
+                jobs: BTreeMap::new(),
+            };
+            plan.render(&r).map(drop)
+        };
+        made(&["POSITION", "TEXCOORD"], &whole).unwrap();
+        made(&["SV_Position", "TEXCOORD"], &whole).unwrap();
+        made(&[], &[]).unwrap();
+        for (inputs, extra) in [
+            (&["TEXCOORD"][..], "has 1 elements"),
+            (&[], "has 2 elements"),
+        ] {
+            let why = made(inputs, &whole).unwrap_err();
+            assert!(why.contains(extra), "{why}");
+        }
     }
 
     /// Two entries that are the same once harmless differences are gone. The second says something no Direct3D would

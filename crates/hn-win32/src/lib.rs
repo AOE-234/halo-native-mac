@@ -26,7 +26,7 @@ mod net;
 pub use net::idle_socket;
 mod rsa;
 mod sort;
-mod sound_devices;
+pub mod sound_devices;
 mod sound_maths;
 mod streams;
 mod table;
@@ -38,7 +38,7 @@ pub use files::{MappedFolder, PathMapper};
 pub use heap::hn_live_allocations;
 pub use modules::start_image;
 pub use table::{all_functions, provide};
-pub use time::uptime_ticks;
+pub use time::{stand_still, tick_count_ms, timer_clock, uptime_ticks};
 
 use hn_abi::{
     GuestCtx, HostError, HostFunction, HostResult, Win32Host, loud_stop,
@@ -56,7 +56,7 @@ pub struct Setup {
     pub name: String,
     /// The game's own files. Read only.
     pub game_folder: PathBuf,
-    /// The only place the game can write to.
+    /// The game writes here and in the `mapped` folders, nowhere else.
     pub user_folder: PathBuf,
     pub command_line: String,
     /// Where the game thinks a DLL lies, if not in its main folder: file name, then path from there.

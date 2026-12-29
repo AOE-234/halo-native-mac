@@ -49,6 +49,8 @@ make_game() {
   $list $g $collection $build/odst-reach/compiled $dir > $logs/$g.list.log 2>&1 || fail "$g: $(tail -3 $logs/$g.list.log)"
   local counts=($(sed -n 's/^TOTAL: \([0-9]*\) draw and \([0-9]*\) compute.*/\1 \2/p' $logs/$g.list.log))
   (( $#counts == 4 && counts[1] > 10000 && counts[2] > 20 && counts[3] > 5000 && counts[4] > 20 )) || fail "$g: counts $counts"
+  python3 -I checks/left-out.py $g $dir/left-out.tsv || fail "$g: the list leaves out something new"
+  if [[ $g == halo4 ]]; then python3 -I checks/vision.py $dir/pipelines.json || fail "Promethean Vision"; fi
   all=$(( counts[1] + counts[2] )) one=$(( counts[3] + counts[4] ))
   # The whole list and the one map do not depend on each other.
   $hnbuild convert $dir/pipelines.json $dir/pipelines.pack $dir/all.package $dir/all-metallibs > $logs/$g.convert-all.log 2>&1 &

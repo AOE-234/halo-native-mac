@@ -4,6 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
 
 pub const ENGINES: [&str; 7] = [
     "halo1",
@@ -19,6 +20,9 @@ pub type Creations = HashMap<String, Vec<Layout>>;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CollectionData {
     pub games: Vec<Title>,
+    /// What the games themselves refuse. Without it everything in the list counts as playable.
+    #[serde(skip)]
+    pub fits: Option<Arc<crate::Fits>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +82,14 @@ pub struct Layout {
     pub extra: bool,
 }
 impl Layout {
+    /// The map as it comes.
+    pub(crate) fn original() -> Self {
+        Self {
+            name: "Original".into(),
+            file: String::new(),
+            extra: false,
+        }
+    }
     pub fn personal(&self) -> bool {
         self.file.starts_with("Creations/")
     }
@@ -128,7 +140,7 @@ impl fmt::Display for LaunchProblem {
             Self::InvalidCollection => {
                 f.write_str("The game list is incomplete. Keep the app and its library together.")
             }
-            Self::WrongCount => f.write_str("Press A on a controller to join first."),
+            Self::WrongCount => f.write_str("Press A or × on a controller to join first."),
         }
     }
 }
@@ -176,6 +188,9 @@ pub struct Options {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fps: Option<i32>,
     pub volume: i32,
+    /// The Mac's speakers instead of a screen's, which may have none.
+    #[serde(skip_serializing_if = "is_off")]
+    pub speakers: bool,
     pub fov: i32,
     #[serde(deserialize_with = "read_index")]
     pub difficulty: usize,
@@ -184,6 +199,9 @@ pub struct Options {
     /// Bits of [`SKULLS`](crate::SKULLS), for campaigns. Each game uses the ones it has.
     #[serde(skip_serializing_if = "is_zero")]
     pub skulls: u64,
+}
+fn is_off(on: &bool) -> bool {
+    !on
 }
 fn is_zero(n: &u64) -> bool {
     *n == 0
@@ -195,6 +213,7 @@ impl Default for Options {
             quality: 1,
             fps: None,
             volume: 75,
+            speakers: false,
             fov: 78,
             difficulty: 1,
             more: false,
@@ -287,5 +306,12 @@ impl MatchField {
 impl fmt::Display for MatchField {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.raw_value())
+    }
+}
+
+pub(crate) fn volume_words(volume: i32) -> String {
+    match volume {
+        0 => "Muted".into(),
+        v => format!("{v}%"),
     }
 }

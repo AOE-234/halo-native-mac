@@ -90,29 +90,11 @@ host_fn! {
         status
     }
 }
-// Type 5, segment zero at 10dc64. Apple silicon has one unified pool.
-// The engine reads only the process's CommittedBytes at offset 24.
 host_fn! {
-    fn D3DKMTQueryStatistics(p: *mut u8) -> u32 {
-        use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice};
-        if p.is_null() {
-            return 0xc000000d;
-        }
-        unsafe {
-            if p.cast::<u32>().read_unaligned() != 5
-                || p.add(16).cast::<u64>().read_unaligned() != u64::MAX
-                || p.add(0x320).cast::<u32>().read_unaligned() != 0
-            {
-                return 0xc00000bb;
-            }
-            let Some(dev) = MTLCreateSystemDefaultDevice() else {
-                return 0xc0000001;
-            };
-            p.add(24)
-                .cast::<usize>()
-                .write_unaligned(dev.currentAllocatedSize());
-        }
-        0
+    /// The game asks how long the graphics chip has been at work (10dc10). macOS does not say that of one program,
+    /// and the game does not look at whether there was an answer.
+    fn D3DKMTQueryStatistics(_question: u64) -> u32 {
+        0xc000_00bb
     }
 }
 pub const DXGI: &[HostFunction] = host_table! {"dxgi.dll":CreateDXGIFactory};

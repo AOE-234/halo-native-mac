@@ -11,8 +11,8 @@ const USAGE: &str = "\
 step0-screen run --out FILE.csv [--window space|borderless] [--opaque yes|no]
                  [--pace link|next|minimum|transaction] [--drawables 2|3] [--latency N]
                  [--seconds 25] [--warmup 3] [--idle 60]
-    One full-screen run. It refuses unless the user has left the Mac alone for --idle seconds, and gives
-    the screen back at the first input. --idle 0 only with explicit user confirmation: then any key ends it.
+    One full-screen run. It refuses unless the player has left the Mac alone for --idle seconds, and gives
+    the screen back at the first input. --idle 0 only with the player's go-ahead: then any key ends it.
     --opaque yes lets macOS show the picture directly, no makes it composite.
 step0-screen gate [SECONDS]        may the screen be taken now?
 step0-screen analyze FILE.csv...   judge raw files again; 1 if any does not count
@@ -22,11 +22,29 @@ step0-screen picture N FILE.ppm    save frame N to look at
 Exit codes: 0 good, 1 error, 2 wrong use, 3 the screen may not be taken, 4 the run does not count, 5 forced stop";
 
 fn options(args: &[String]) -> Result<Options, String> {
-    let mut o = Options { space: true, opaque: false, pace: Pace::Link, drawables: 3, latency: None, seconds: 25.0, warmup: 3.0, idle: 60.0, out: String::new() };
+    let mut o = Options {
+        space: true,
+        opaque: false,
+        pace: Pace::Link,
+        drawables: 3,
+        latency: None,
+        seconds: 25.0,
+        warmup: 3.0,
+        idle: 60.0,
+        out: String::new(),
+    };
     let mut it = args.iter();
     while let Some(k) = it.next() {
-        let v = it.next().ok_or_else(|| format!("{k} needs a value"))?.as_str();
-        let num = || v.parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.0).ok_or_else(|| format!("{k}: not a number: {v}"));
+        let v = it
+            .next()
+            .ok_or_else(|| format!("{k} needs a value"))?
+            .as_str();
+        let num = || {
+            v.parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite() && *n >= 0.0)
+                .ok_or_else(|| format!("{k}: not a number: {v}"))
+        };
         match (k.as_str(), v) {
             ("--window", "space") => o.space = true,
             ("--window", "borderless") => o.space = false,
@@ -84,22 +102,29 @@ fn main() -> ExitCode {
                 Err(e) => done(Err(e)),
             }
         }
-        Some("gate") => match gate::check(rest.first().and_then(|s| s.parse().ok()).unwrap_or(60.0)) {
-            Ok(()) => {
-                println!("free");
-                ExitCode::SUCCESS
+        Some("gate") => {
+            match gate::check(rest.first().and_then(|s| s.parse().ok()).unwrap_or(60.0)) {
+                Ok(()) => {
+                    println!("free");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    println!("{e}");
+                    ExitCode::from(3)
+                }
             }
-            Err(e) => {
-                println!("{e}");
-                ExitCode::from(3)
-            }
-        },
-        Some("analyze") if !rest.is_empty() => done(analyze::table(rest)),
-        Some("headless") => done(live::headless(rest.first().and_then(|s| s.parse().ok()).unwrap_or(240))),
-        Some("provoke") => done(live::provoke()),
-        Some("picture") if rest.len() == 2 => {
-            done(rest[0].parse().map_err(|_| "not a frame number".to_owned()).and_then(|n| render::Renderer::new(render::Log::new(1))?.picture(n, &rest[1])))
         }
+        Some("analyze") if !rest.is_empty() => done(analyze::table(rest)),
+        Some("headless") => done(live::headless(
+            rest.first().and_then(|s| s.parse().ok()).unwrap_or(240),
+        )),
+        Some("provoke") => done(live::provoke()),
+        Some("picture") if rest.len() == 2 => done(
+            rest[0]
+                .parse()
+                .map_err(|_| "not a frame number".to_owned())
+                .and_then(|n| render::Renderer::new(render::Log::new(1))?.picture(n, &rest[1])),
+        ),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)

@@ -21,7 +21,7 @@ pub(super) struct Stamp {
     value: u32,
 }
 
-/// Made with the device, so before the menu.
+/// Made with the device; the warm-up before the menu has done it once ([`own_pipelines`]).
 pub(super) struct Press {
     pipeline: Retained<Obj<dyn MTLRenderPipelineState>>,
     depth: Retained<Obj<dyn MTLDepthStencilState>>,

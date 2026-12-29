@@ -58,6 +58,22 @@ impl<'a> Request<'a> {
         h.update(&w.0);
         h.finish()
     }
+
+    /// Which text it was, for one that is not in the table.
+    pub fn unknown(&self) -> String {
+        let start = String::from_utf8_lossy(&self.text[..self.text.len().min(200)]);
+        format!(
+            "D3DCompile of an unknown text: {} bytes, {} {}, flags {:#x} {:#x}, macros {}, includes {}, key {}, starts {start:?}",
+            self.text.len(),
+            self.profile,
+            self.entry,
+            self.flags1,
+            self.flags2,
+            self.has_defines,
+            self.has_include,
+            self.key(),
+        )
+    }
 }
 
 /// How a text with macros is listed: the text, a zero, and a line per macro in the engine's order. What it includes is
@@ -66,8 +82,9 @@ pub fn with_macros(source: &[u8], macros: &[String]) -> Vec<u8> {
     [source, b"\0", macros.join("\n").as_bytes()].concat()
 }
 
-/// Writes down an unknown text and its macros for the next offline build, and gives a shader to go on with.
-pub type Record = fn(&Request, &[u8], &[String]) -> Vec<u8>;
+/// Writes down an unknown text and its macros for the next offline build, and gives a shader to go on with. `None`: the
+/// engine hears that it did not compile.
+pub type Record = fn(&Request, &[u8], &[String]) -> Option<Vec<u8>>;
 
 /// One macro as it is listed: its name alone if it is only switched on.
 pub fn listed(name: String, value: &str) -> String {
@@ -137,21 +154,8 @@ impl TextShaders {
 
     /// The compiled text, or a stop with exit code 70 that says which text it was.
     pub fn require(&self, request: &Request) -> &[u8] {
-        self.find(request).unwrap_or_else(|| {
-            let start = String::from_utf8_lossy(&request.text[..request.text.len().min(200)]);
-            loud_stop(&format!(
-                "D3DCompile of an unknown text: {} bytes, {} {}, flags {:#x} {:#x}, macros {}, includes {}, key {}, starts {:?}",
-                request.text.len(),
-                request.profile,
-                request.entry,
-                request.flags1,
-                request.flags2,
-                request.has_defines,
-                request.has_include,
-                request.key(),
-                start,
-            ))
-        })
+        self.find(request)
+            .unwrap_or_else(|| loud_stop(&request.unknown()))
     }
 }
 

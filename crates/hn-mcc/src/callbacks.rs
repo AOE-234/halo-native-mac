@@ -88,6 +88,9 @@ fn clock_ms() -> u64 {
 
 host_fn! {
     fn stage(this: u64, next: i32) {
+        if matches!(next, 1 | 9) {
+            crate::ahead::pass();
+        }
         of(this).change(next);
         hn_coop::arrival::stage(next, clock_ms());
     }

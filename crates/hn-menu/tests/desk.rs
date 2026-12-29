@@ -1,5 +1,8 @@
 //! What goes from the lobby to a match and back, through the files between the two programs.
+mod by_controller;
 mod common;
+mod desk_after;
+mod desk_saving;
 use common::*;
 use hn_menu::*;
 
@@ -58,11 +61,13 @@ fn what_was_changed_in_a_match_is_there_in_the_lobby_and_stays() {
         name: "Spare".into(),
         twin: 0,
         ids: vec!["serial-9".into()],
+        kind: Some(hn_input::Kind::GameCube),
     };
     let first = Holder {
         name: "Pad 0".into(),
         twin: 0,
         ids: vec!["serial-0".into()],
+        kind: None,
     };
     let seats = vec![first, spare.clone()];
     places
@@ -77,7 +82,8 @@ fn what_was_changed_in_a_match_is_there_in_the_lobby_and_stays() {
     assert!(options.pads[1].invert && !options.pads[0].invert);
     assert_eq!(options.volume, 35);
     // Player 2 went on with a spare controller.
-    assert_eq!(room.party.seats[1].device.ids, spare.ids);
+    let theirs = &room.party.seats[1].device;
+    assert_eq!((&theirs.ids, theirs.kind), (&spare.ids, spare.kind));
     assert!(room.played && room.page == ScreenPage::Lobby);
     // The lobby's own saving does not bring the old ones back.
     desk.press(Zone::Settings);
@@ -106,6 +112,12 @@ fn the_next_mission_is_chosen_after_a_finished_one() {
     desk.returned(0, 30.);
     assert_eq!(map(&desk), 2);
     assert!(desk.front.room().notice.starts_with("Mission complete."));
+    // Something more to say does not push that away, and stands alone where there was nothing.
+    let next = desk.front.room().notice.clone();
+    desk.also("Something was missing.");
+    let room = desk.front.room();
+    assert_eq!(room.notice, format!("{next} Something was missing."));
+    assert!(room.notice_until > 38.);
     // Kept, for the case that somebody turns the Mac off now.
     let again = MatchPlan::from_memory(data(), places.recall().0, places.creations());
     assert_eq!(again.map_id, 2);
@@ -115,6 +127,48 @@ fn the_next_mission_is_chosen_after_a_finished_one() {
     places.leave(&end(true)).unwrap();
     desk.returned(0, 40.);
     assert_eq!(map(&desk), last);
+    desk.returned(0, 60.);
+    desk.also("Something was missing.");
+    assert_eq!(desk.front.room().notice, "Something was missing.");
+}
+
+/// The checkpoint that a match of mission `map` would have kept, made this many seconds after 1970.
+fn checkpoint(places: &Places, map: usize, players: usize, at: u64) -> Progress {
+    let mut p = plan();
+    mode(&mut p, "campaign");
+    p.change_map(map);
+    let saved = Progress::of(&launch(&p, players, places).unwrap()).unwrap();
+    places.note(&saved).unwrap();
+    let file = places.saved_game(&saved.name());
+    std::fs::write(&file, format!("mission {map}")).unwrap();
+    let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(at);
+    let file = std::fs::File::options().write(true).open(file).unwrap();
+    file.set_modified(when).unwrap();
+    saved
+}
+
+#[test]
+fn after_a_match_the_cursor_is_on_the_chosen_missions_own_checkpoint() {
+    let s = Scratch::new("desk-cursor");
+    let places = s.places();
+    let mut desk = desk(&places);
+    let current = |d: &Desk| d.front.room().current().unwrap();
+    desk.returned(0, 10.);
+    assert_eq!(current(&desk), Zone::Play, "there is none yet");
+    // A newer one of another mission is no reason to be led there.
+    checkpoint(&places, 4, 1, 2_000);
+    desk.returned(0, 20.);
+    assert_eq!(current(&desk), Zone::Play);
+    // Mission 1 is chosen, and has an older one, saved with two players.
+    let own = checkpoint(&places, 1, 2, 1_000);
+    desk.returned(0, 30.);
+    assert_eq!(current(&desk), Zone::Continue);
+    desk.pads(&pads(2, 0), 32.);
+    // Return, which presses what the cursor stands on.
+    desk.key(36, false, "");
+    let request = launched(&mut desk);
+    assert_eq!(request.map, Some(own.map));
+    assert_eq!(request.resume, Some(places.saved_game(&own.name())));
 }
 
 #[test]
@@ -156,6 +210,66 @@ fn a_match_that_cannot_start_leaves_the_lobby_open() {
     desk.pads(&pads(2, 0), 8.);
     desk.press(Zone::Play);
     assert_eq!(launched(&mut desk).players.len(), 2);
+}
+
+#[test]
+fn a_match_that_the_game_refuses_names_what_helps() {
+    let s = Scratch::new("desk-refused");
+    let places = s.places();
+    let mut desk = desk(&places);
+    let choose = |desk: &mut Desk, rule: &str, map: &str, layout: &str| {
+        // Not filtered here, so the lobby offers what the game refuses.
+        let plan = &mut desk.front.menu().unwrap().plan;
+        title(plan, "haloreach");
+        mode(plan, "action-sack");
+        plan.expanded(true);
+        for (field, name) in [
+            (MatchField::Rule, rule),
+            (MatchField::Map, map),
+            (MatchField::Layout, layout),
+        ] {
+            let at = plan.choices(field).iter().position(|n| n == name);
+            plan.set(field, at.unwrap_or_else(|| panic!("no {name}")));
+        }
+    };
+    let deepscream = {
+        choose(&mut desk, "Freeze Tag", "Anchor 9", "Original");
+        let mut all = desk.front.room().plan.layouts.iter();
+        let one = all.find(|l| l.file.ends_with("anchor9_deepscream9_031.mvar"));
+        one.unwrap().name.clone()
+    };
+    choose(&mut desk, "Freeze Tag", "Anchor 9", &deepscream);
+    desk.press(Zone::Play);
+    launched(&mut desk);
+    desk.refused(5.);
+    let room = desk.front.room();
+    assert!(!room.in_game && !room.played);
+    assert_eq!(room.plan.layout().name, deepscream, "the choice stays");
+    for word in ["Freeze Tag", &*deepscream, "Choose Original"] {
+        assert!(room.notice.contains(word), "{}", room.notice);
+    }
+    // The map itself: another one helps, not the layout "Original".
+    choose(&mut desk, "Freeze Tag", "Anchor 9", "Original");
+    desk.pads(&pads(2, 0), 8.);
+    desk.press(Zone::Play);
+    launched(&mut desk);
+    desk.refused(20.);
+    let notice = &desk.front.room().notice;
+    assert!(!notice.contains("Choose Original"), "{notice}");
+    assert!(notice.contains("another"), "{notice}");
+    // A film has its own map and rules.
+    let film = s.places().private().join("haloreach-1/films/last.film");
+    std::fs::create_dir_all(film.parent().unwrap()).unwrap();
+    std::fs::write(film, "all of it").unwrap();
+    desk.last_match_ended(None, 21.);
+    desk.pads(&pads(2, 0), 24.);
+    desk.press(Zone::Films);
+    desk.press(Zone::Film(0));
+    assert!(launched(&mut desk).film.is_some());
+    desk.refused(30.);
+    let notice = &desk.front.room().notice;
+    assert!(notice.contains("film"), "{notice}");
+    assert!(!notice.contains("Freeze Tag"), "{notice}");
 }
 
 #[test]
@@ -201,73 +315,165 @@ fn a_request_fits_the_screen_that_is_there() {
     request.check().unwrap();
 }
 
+/// While the files are read only the moving bar is painted again. The words above it need a whole new page.
 #[test]
-fn a_control_changed_with_left_and_right_is_kept_when_start_goes_back_to_the_game() {
-    use InputAction as A;
-    let s = Scratch::new("desk-start");
-    let places = s.places();
-    let mut desk = desk(&places);
-    desk.press(Zone::Play);
-    let request = launched(&mut desk);
-
-    // The match's own menu, in the other program. It writes the file whenever the menu asks for it, and only then.
-    let mut room = Room::new(MatchPlan::from_memory(
-        data(),
-        places.recall().0,
-        places.creations(),
-    ));
-    room.party.seats = pads(2, 0).into_iter().map(Seat::new).collect();
-    room.sync_party_size();
-    room.in_game = true;
-    let press = |room: &mut Room, action| {
-        room.accept([action]);
-        let commands = std::mem::take(&mut room.commands);
-        if commands.contains(&Command::Save) {
-            places.remember(&room.plan, true).unwrap();
-        }
-        let resumes = commands.contains(&Command::Resume);
-        room.show_menu &= !resumes;
-        resumes
+fn the_page_is_painted_anew_when_its_words_change_by_the_time_alone() {
+    let s = Scratch::new("desk-words");
+    let mut desk = Desk::new(data(), s.places(), SCREEN, 0.);
+    // When the whole page is painted, at 100 looks a second.
+    let whole = |desk: &mut Desk, from: usize, to: usize| {
+        let looks = from..to;
+        let painted = looks.filter(|n| {
+            desk.pads(&[], *n as f64 / 100.);
+            desk.take_changed()
+        });
+        painted.collect::<Vec<_>>()
     };
-    press(&mut room, A::Menu(1));
-    press(&mut room, A::North(1));
-    assert_eq!((room.page, room.seat), (ScreenPage::Controls, 1));
-    // Look sensitivity one step up, and the line below it, inverted look, turned on. Then straight back with Start.
-    press(&mut room, A::Move(1, 0));
-    press(&mut room, A::Move(0, 1));
-    press(&mut room, A::Move(1, 0));
-    assert!(press(&mut room, A::Menu(1)), "Start goes on with the game");
+    assert_eq!(whole(&mut desk, 0, 2000), [0, 500]);
+    assert!(
+        desk.front
+            .prepare
+            .detail(desk.now())
+            .contains("may be asking")
+    );
+    desk.line(&Report::Read.to_line(), 20.).unwrap();
+    assert_eq!(whole(&mut desk, 2000, 4000), [2000]);
+    assert!(
+        !desk
+            .front
+            .prepare
+            .detail(desk.now())
+            .contains("may be asking")
+    );
+}
 
-    let right = |style: &PadStyle| (style.sensitivity, style.invert) == (110, true);
-    let kept = places.recall().0.options;
-    assert!(right(&kept.pads[1]) && kept.pads[0] == PadStyle::default());
-    // A restart and the lobby have it too.
-    assert!(right(&desk.again(&request).players[1].style));
-    desk.returned(0, 50.);
-    assert!(right(&desk.front.room().plan.options.pads[1]));
-
-    // The arrows on the page, for a mouse, are the same.
-    press(&mut room, A::Menu(0));
-    press(&mut room, A::North(0));
-    assert_eq!((room.page, room.seat), (ScreenPage::Controls, 0));
-    room.act(Zone::Adjust(5, 1));
-    assert!(room.commands.contains(&Command::Save));
-    // What is at its end already changes nothing, so there is nothing to write.
-    room.plan.options.pads[0].dead_zone = 30;
-    room.commands.clear();
-    room.act(Zone::Adjust(5, 1));
-    assert!(!room.commands.contains(&Command::Save));
+/// macOS updates make the graphics anew, for minutes, on every core. The page beside it changes about once a second.
+#[test]
+fn the_page_before_the_menu_is_painted_when_it_changes() {
+    let s = Scratch::new("desk-early");
+    let mut desk = Desk::new(data(), s.places(), SCREEN, 0.);
+    let rebuild = Report::Rebuild {
+        why: Why::MacOsUpdated,
+        total: 200,
+    };
+    for report in [rebuild, Report::Built(1)] {
+        desk.line(&report.to_line(), 0.).unwrap();
+    }
+    // How often the window paints in so many seconds, at 120 looks a second.
+    let paints = |desk: &mut Desk, from: f64, seconds: f64, buttons: u16| {
+        let looks = (0..(seconds * 120.) as usize).map(|n| from + n as f64 / 120.);
+        let painted = looks.filter(|now| {
+            desk.pads(&pads(1, buttons), *now);
+            desk.take_changed() || desk.is_moving()
+        });
+        painted.count()
+    };
+    paints(&mut desk, 0., 1., 0);
+    let many = paints(&mut desk, 1., 10., 0);
+    assert!((9..=12).contains(&many), "{many} in ten seconds");
+    desk.line(&Report::Failed("disk full".into()).to_line(), 20.)
+        .unwrap();
+    paints(&mut desk, 20., 0.1, 0);
+    assert_eq!(paints(&mut desk, 21., 5., 0), 0);
+    // The bar of "Hold to quit" moves, and is gone when the button is let go of.
+    assert_eq!(paints(&mut desk, 30., 0.5, Control::EAST), 60);
+    assert_eq!(paints(&mut desk, 30.5, 1., 0), 1);
+    assert!(desk.take_outcomes().is_empty());
 }
 
 #[test]
-fn a_setting_changed_right_before_quitting_is_kept() {
-    let s = Scratch::new("desk-quit");
+fn the_menu_opens_without_a_game_whose_files_are_missing() {
+    let s = Scratch::new("desk-without");
+    let places = s.places();
+    let mut p = plan();
+    title(&mut p, "halo4");
+    mode(&mut p, "campaign");
+    places.remember(&p, true).unwrap();
+    let theirs = p.saved();
+    let mut desk = Desk::new(data(), places.clone(), SCREEN, 0.);
+    let reports = [
+        Report::Without(vec!["halo4".into()]),
+        Report::WarmUp,
+        Report::Ready,
+    ];
+    for report in reports {
+        desk.line(&report.to_line(), 60.).unwrap();
+    }
+    let room = desk.front.room();
+    let here: Vec<_> = room.plan.data.games.iter().map(|g| &*g.id).collect();
+    assert_eq!(here.len(), 6);
+    assert!(!here.contains(&"halo4"));
+    assert!(
+        room.notice.contains("Halo 4") && room.notice_until > 65.,
+        "{}",
+        room.notice
+    );
+    // What was chosen in it last is there again once the game is.
+    desk.press(Zone::Settings);
+    desk.key(53, false, "");
+    desk.quit();
+    assert_eq!(places.recall().0.games.get("halo4"), Some(&theirs));
+    // Not in the middle of something else, and never without any game.
+    let mut late = Desk::new(data(), places.clone(), SCREEN, 0.);
+    late.line(&Report::WarmUp.to_line(), 1.).unwrap();
+    let line = Report::Without(vec!["halo3".into()]).to_line();
+    assert!(late.line(&line, 2.).is_err());
+    assert_eq!(late.front.room().plan.data.games.len(), 7);
+}
+
+#[test]
+fn a_game_that_is_back_after_trying_again_is_in_the_menu() {
+    let s = Scratch::new("desk-back");
+    let places = s.places();
+    let mut p = plan();
+    title(&mut p, "halo4");
+    places.remember(&p, true).unwrap();
+    let mut desk = Desk::new(data(), places, SCREEN, 0.);
+    let say = |desk: &mut Desk, report: Report| desk.line(&report.to_line(), 60.).unwrap();
+    let both = Report::Without(vec!["halo4".into(), "halo2".into()]);
+    say(&mut desk, both);
+    say(&mut desk, Report::Failed("The drive is gone.".into()));
+    desk.press(Zone::TryAgain);
+    assert_eq!(desk.take_outcomes(), [Outcome::TryAgain]);
+    // One of the two is still missing.
+    say(&mut desk, Report::Without(vec!["halo2".into()]));
+    say(&mut desk, Report::WarmUp);
+    say(&mut desk, Report::Ready);
+    let room = desk.front.room();
+    let here: Vec<_> = room.plan.data.games.iter().map(|g| &*g.id).collect();
+    assert_eq!((here.len(), here.contains(&"halo2")), (6, false));
+    assert_eq!(room.plan.game().id, "halo4", "what was chosen last");
+    assert!(!room.notice.contains("Halo 4"), "{}", room.notice);
+    assert!(room.notice.contains("Halo 2"), "{}", room.notice);
+}
+
+#[test]
+fn what_play_would_start_is_known_before_it_is_pressed() {
+    let s = Scratch::new("desk-ahead");
     let places = s.places();
     let mut desk = desk(&places);
-    desk.press(Zone::Settings);
-    let volume = Setting::ALL.iter().position(|s| *s == Setting::Volume);
-    desk.press(Zone::Adjust(volume.unwrap(), 1));
-    desk.press(Zone::Quit);
-    assert_eq!(desk.take_outcomes(), [Outcome::Quit]);
-    assert_eq!(places.recall().0.options.volume, 80);
+    let still = |d: &mut Desk| d.next_match().map(|(_, still)| still);
+    desk.pads(&pads(2, 0), 20.);
+    let (before, _) = desk.next_match().expect("two players are there");
+    desk.pads(&pads(2, 0), 25.);
+    assert!(still(&mut desk).unwrap() >= 5.);
+    // Somebody looks at the maps: nobody knows yet what it will be.
+    desk.press(Zone::More);
+    desk.pads(&pads(2, 0), 40.);
+    assert_eq!(still(&mut desk), Some(0.));
+    desk.key(53, false, "");
+    assert_eq!(still(&mut desk), Some(0.));
+    desk.pads(&pads(2, 0), 43.);
+    assert_eq!(still(&mut desk), Some(3.));
+    // The same that Play starts then, and nothing has moved for it.
+    desk.press(Zone::Play);
+    assert_eq!(launched(&mut desk), before);
+    // A match runs, or a controller has gone.
+    desk.front.menu().unwrap().in_game = true;
+    assert!(desk.next_match().is_none());
+    desk.returned(0, 50.);
+    desk.pads(&pads(2, 0), 51.);
+    assert!(desk.next_match().is_some());
+    desk.pads(&pads(1, 0), 60.);
+    assert!(desk.next_match().is_none());
 }

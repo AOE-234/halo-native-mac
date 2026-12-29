@@ -1,19 +1,21 @@
-//! Direct3D 11 and DXGI as Halo 3 calls them, answered with Metal 4.
+//! Direct3D 11 and DXGI as the seven games call them, answered with Metal 4.
 //!
-//! * [`com`]: objects in game memory with method tables. A method Halo 3 never calls ends the program with exit code 70
-//!   and its name. So does anything it asks for that cannot be done exactly.
-//! * [`archive`]: pipelines come ready-built or not at all; a missing one ends the program with exit code 71.
+//! * [`com`]: objects in game memory with method tables. A method that is not written ends the program with exit code 70
+//!   and its name. So does anything a game asks for that cannot be done exactly.
+//! * [`archive`]: pipelines come ready-built or not at all; a missing one ends the program with exit code 71, or its
+//!   drawing is left out where [`Direct3D::leave_out`] was called.
 //! * `device`, `resource`: making buffers, textures, views, shaders and states.
 //! * `context`: what is bound, and draws, dispatches, copies, clears, maps and queries.
 //! * `gpu`: the Metal 4 queue.
 //! * [`dxgi`]: factory, adapter and swap chain. Every finished picture goes to an [`hn_abi::Presenter`]; [`PresentWith`]
 //!   makes one from a closure.
 //!
-//! Which methods: read from the calls in `halo3.dll` itself, through its device (`0x1846bb830`, `0x1846bba28`), context
+//! Which methods: first read from the calls in `halo3.dll` itself, through its device (`0x1846bb830`, `0x1846bba28`), context
 //! (`0x1846bb828`), swap chain (`0x1846bb878`) and DXGI factory (`0x1846bb860`) pointers.
 //!
-//! Mapped pointers always belong to game memory. Metal shares the game's dedicated staging pages.
-//! For ordinary dynamic buffers draws take a snapshot, only of the range they read.
+//! Mapped pointers always belong to game memory. Metal shares the game's dedicated staging pages. A dynamic buffer of
+//! up to 256 KB mapped with DISCARD is written into a page that the GPU reads directly; otherwise draws take a snapshot,
+//! only of the range they read.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod abi;
@@ -34,13 +36,14 @@ pub mod shader;
 use archive::Bindings;
 use com::{GameSide, Lock, Object, Pool, TABLES, What};
 use context::Core;
+pub use context::own_pipelines;
 use hn_abi::{
     D3D11Backend, HostError, HostResult, Presenter, ShaderArchive,
     services::{Frame, FrameRecord, GraphicsObjects},
 };
 use objc2_foundation::NSError;
 use objc2_metal::MTLCreateSystemDefaultDevice;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, atomic::Ordering::Relaxed};
 
 /// Why something was refused, in a sentence a person can read.
 pub type Res<T> = Result<T, String>;
@@ -135,6 +138,20 @@ impl Direct3D {
     /// What may be done in a shorter way for this engine. Without it, everything is done as the game asks.
     pub fn take_shortcuts(&self, known: &'static hn_abi::pipeline::Shortcuts) {
         layer().core.lock().shortcuts = known;
+    }
+
+    /// From here on a drawing that cannot be made, because its pipeline was not built ahead or because something left over
+    /// from another drawing is bound, is left out, and `tell` hears of each kind once. Nothing is compiled, and nothing is
+    /// drawn in its place. Without this it ends the program, as every check wants it. A missing compute step always does:
+    /// what it did not work out would be read by a later drawing.
+    pub fn leave_out(&self, tell: impl Fn(&str) + Send + 'static) {
+        layer().core.lock().leave_out(Box::new(tell));
+    }
+
+    /// For three seconds of play nothing has reached the picture that is shown, and a drawing that should have was left
+    /// out. Until something reaches it again.
+    pub fn is_blind(&self) -> bool {
+        layer().pictures.blind.load(Relaxed)
     }
 
     /// Has `source` asked, on the game's own thread, at every `Present`: the step the finished picture shows. In place of

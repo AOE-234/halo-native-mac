@@ -8,17 +8,20 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
 
 import cases
+import compile as compiling
 import coop
 import engine
 import facts
 import frames
 import hooks
+import idle
 import liveness
 import waits
 from capstone import x86_const as X
@@ -189,6 +192,22 @@ class Waiting(unittest.TestCase):
                 text = engine.text_of_one(lifter(), IMAGE.at[name])
                 self.assertEqual(tuple(text.count(x) for x in ("FUNCTION_HEAD;", "LOOP_HEAD;", "WAIT_AGAIN;")), wanted)
 
+    def test_a_drawing_loop_with_nothing_to_draw(self) -> None:
+        """As halo3.dll b19bc: what it reads says "not now", and it goes round again without having done anything."""
+        img = Image({"draws": "1: cmp byte ptr [r12], 0\njne 2f\nmov [r13], ebx\n2: cmp dword ptr [r14], 1\njne 1b\nret"})
+        way_round = next(i for i in frames.FrameLifter(img).code_of(0).insns if i.mnemonic == "jne")
+        at, code = way_round.address - BASE, bytes(way_round.bytes).hex()
+
+        def text() -> str:
+            return engine.text_of_one(frames.FrameLifter(img), 0)
+
+        self.assertNotIn("WAIT_AGAIN;", text())  # waits.py sees that the loop also draws
+        with unittest.mock.patch.dict(idle.JUMPS, {img.name: {at: code}}):
+            self.assertEqual(text().count("WAIT_AGAIN;"), 1)
+            self.assertIn(f"{{WAIT_AGAIN;goto L_{way_round.operands[0].imm:x};}}", text())
+        with unittest.mock.patch.dict(idle.JUMPS, {img.name: {at: "7599"}}), self.assertRaises(SystemExit):
+            text()
+
     def test_plain_leaf_omits_function_head_and_plain_with_call_keeps_it(self) -> None:
         img = Image({
             "plain_leaf": "mov rax, rcx\nadd rax, 1\nret",
@@ -201,6 +220,18 @@ class Waiting(unittest.TestCase):
                 n, lines, _plan, heads, _shape, _gaps = engine.draft_one(lf, img.at[name], block=True)
                 text = engine.registers.plain(n, lines, heads)
                 self.assertEqual(text.count("FUNCTION_HEAD;"), want_head)
+
+
+class Profile(unittest.TestCase):
+    def test_a_function_behind_one_of_ours_is_still_known(self) -> None:
+        self.assertEqual(compiling.BEHIND, hooks.ORIGINAL)
+        shown = subprocess.CompletedProcess([], 0, "  g_10:\n  f_20:\n  c.c;y0_imp_30:\n")
+        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(compiling.subprocess, "run", return_value=shown):
+            c = pathlib.Path(folder, "a.c")
+            c.write_text(f"void g_{hooks.ORIGINAL + 0x10:x}(int a){{}} void f_20(int a){{}} void y0_imp_30(int a){{}}")
+            self.assertEqual(compiling.strangers(c, [c]), [])
+            c.write_text("void f_20(int a){} void y0_imp_30(int a){}")
+            self.assertEqual(compiling.strangers(c, [c]), ["g_10"])
 
 
 class Round2Codegen(unittest.TestCase):

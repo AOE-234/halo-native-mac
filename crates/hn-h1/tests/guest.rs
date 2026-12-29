@@ -67,6 +67,7 @@ fn guest_calls() {
     if let Some(root) = std::env::var_os("HN_CE_INVENTORY") {
         shader_calls(&call, ptr, PathBuf::from(root));
     }
+    a_variant_that_is_not_there(&call);
     let original = c"C:\\Halo\\file.bin".as_ptr() as u64;
     let private = c"C:\\Users\\Player\\Documents\\copy.bin".as_ptr() as u64;
     assert_eq!(call("CopyFileA", &[original, private, 1]), 1);
@@ -126,6 +127,11 @@ fn guest_calls() {
         call("_fstat64i32", &[fd, stat.as_mut_ptr() as u64]) as i32,
         -1
     );
+    // What Bink looks for when it opens the sound of a film.
+    let library = call("LoadLibraryA", &[c"xaudio2_8.dll".as_ptr() as u64]);
+    assert_ne!(library, 0);
+    let name = c"XAudio2Create".as_ptr() as u64;
+    assert_ne!(call("GetProcAddress", &[library, name]), 0);
     let timer = call("CreateWaitableTimerA", &[0, 0, 0]);
     assert_ne!(timer, 0);
     let delay = -10_000i64;
@@ -138,7 +144,21 @@ fn guest_calls() {
     );
     assert_eq!(call("WaitForSingleObject", &[timer, 1000]), 0);
     assert_eq!(call("WaitForSingleObject", &[timer, 0]), 258);
+    // Again and again, as FMOD's feeder thread is woken: first after 1 ms, then every 10 ms.
+    let begin = std::time::Instant::now();
+    assert_eq!(
+        call(
+            "SetWaitableTimer",
+            &[timer, &raw const delay as u64, 10, 0, 0, 0]
+        ),
+        1
+    );
+    for _ in 0..5 {
+        assert_eq!(call("WaitForSingleObject", &[timer, 1000]), 0);
+    }
+    assert!(begin.elapsed() >= std::time::Duration::from_millis(35));
     assert_eq!(call("CloseHandle", &[timer]), 1);
+    its_clocks_stand_still_with_the_others(&call);
     let source = [1u16, 1, 8000, 0, 8000, 0, 1, 8, 0];
     let mut dest = [1u16, 0, 0, 0, 0, 0, 0, 0, 0];
     let (a, b) = (source.as_ptr() as u64, dest.as_mut_ptr() as u64);
@@ -400,4 +420,83 @@ fn shader_calls(call: &impl Fn(&str, &[u64]) -> u64, ctx: *mut GuestCtx, invento
     }
     assert_eq!(tested, 16);
     println!("9 CE fixed texts through D3DCompile, {tested} CE shaders through D3DReflect");
+}
+
+/// An Anniversary shader that nobody compiled ahead: with a match that goes on, CE hears what Windows says of a text that
+/// does not compile, and gets nothing.
+fn a_variant_that_is_not_there(call: &dyn Fn(&str, &[u64]) -> u64) {
+    use hn_shaders::texts::{Request, TextShaders};
+    static ASKED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(vec![]);
+    // Nine made-up probes, unless the game's own are there already.
+    let mut texts = TextShaders::default();
+    for n in 0..9u8 {
+        let code = [1u32 << 16 | 0x50, 2].map(u32::to_le_bytes).concat();
+        let shader = hn_shaders::dxbc::container(&[(*b"SHEX", &code)]);
+        texts.add(&Request::plain(&[n], "vs_5_0"), shader).unwrap();
+    }
+    let _ = hn_h1::imports::shaders::configure(&texts.write());
+    let set = hn_h1::imports::shaders::OTHERWISE.set(|request, source, macros| {
+        let source = String::from_utf8_lossy(source).into_owned();
+        let what = format!("{} {} {}", request.entry, request.profile, macros.join(" "));
+        ASKED.lock().unwrap().push((source, what));
+        None
+    });
+    assert!(set.is_ok());
+    let source = b"float4 glt;";
+    let one = c"1".as_ptr() as u64;
+    let defines = [
+        [c"GLT_FOG".as_ptr() as u64, one],
+        [c"GLT_PARALLAX_SHADOW".as_ptr() as u64, one],
+        [0, 0],
+    ];
+    let (mut out, mut errors) = (u64::MAX, u64::MAX);
+    let args = [
+        source.as_ptr() as u64,
+        source.len() as u64,
+        0,
+        defines.as_ptr() as u64,
+        1,
+        c"glt".as_ptr() as u64,
+        c"ps_5_0".as_ptr() as u64,
+        0x1002,
+        0,
+        &raw mut out as u64,
+        &raw mut errors as u64,
+    ];
+    let answer = call("D3DCompile", &args) as u32;
+    assert_eq!((answer, out, errors), (0x8000_4005, 0, 0));
+    let asked = ASKED.lock().unwrap();
+    let wanted = "glt ps_5_0 GLT_FOG GLT_PARALLAX_SHADOW";
+    assert_eq!(*asked, [("float4 glt;".to_string(), wanted.to_string())]);
+}
+
+/// A match that was loaded ahead waits, maybe for minutes. None of the time may show when it goes on: no timer is over
+/// at once, and no message is old.
+fn its_clocks_stand_still_with_the_others(call: &impl Fn(&str, &[u64]) -> u64) {
+    let mut message = [0u64; 6];
+    let message = message.as_mut_ptr();
+    let peek = || call("PeekMessageA", &[message as u64, 0, 0x113, 0x113, 1]);
+    let timer = call("CreateWaitableTimerA", &[0, 0, 0]);
+    // 30 ms.
+    let due = -300_000i64;
+    let due = &raw const due as u64;
+    assert_eq!(call("SetWaitableTimer", &[timer, due, 0, 0, 0, 0]), 1);
+    let id = call("SetTimer", &[0, 0, 30, 0]);
+    hn_win32::stand_still(true);
+    let before = call("GetTickCount64", &[]);
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    assert_eq!(call("GetTickCount64", &[]), before);
+    let over = || (call("WaitForSingleObject", &[timer, 0]), peek());
+    assert_eq!(over(), (258, 0), "it stands");
+    hn_win32::stand_still(false);
+    assert_eq!(over(), (258, 0), "the wait was counted");
+    assert_eq!(call("WaitForSingleObject", &[timer, 1000]), 0);
+    assert_eq!(call("MsgWaitForMultipleObjects", &[0, 0, 0, 1000, 16]), 0);
+    assert_eq!(peek(), 1);
+    // SAFETY: `MSG`, whose time comes after four fields of eight bytes.
+    let sent = unsafe { message.add(4).read() } as u32;
+    let now = call("GetTickCount64", &[]) as u32;
+    assert!((before as u32..=now).contains(&sent) && now - before as u32 >= 25);
+    assert_eq!(call("KillTimer", &[0, id]), 1);
+    assert_eq!(call("CloseHandle", &[timer]), 1);
 }

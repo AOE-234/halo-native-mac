@@ -1,9 +1,13 @@
-// Use the real version-70 callbacks in this private runner. Mcc::start does
-// not expose its session to classic launchers. Compile its original modules
-// here without opening or patching the shared host for the other titles.
+// Use the real version-70 callbacks in this private runner: it compiles the
+// original modules here, without opening or patching the shared host. It dates
+// from before `Mcc::with_classic`, through which the app now hands its session
+// to the classic launchers (`hn-app/src/play.rs`).
 macro_rules! note {
     ($($arg:tt)*) => { eprintln!("[mcc] {}", format_args!($($arg)*)) };
 }
+#[allow(dead_code)]
+#[path = "../../hn-mcc/src/ahead.rs"]
+mod ahead;
 #[path = "../../hn-mcc/src/callbacks.rs"]
 mod callbacks;
 mod deferred;
@@ -14,6 +18,9 @@ mod engine;
 #[allow(dead_code)]
 #[path = "../../hn-mcc/src/folders.rs"]
 mod folders;
+#[allow(dead_code)]
+#[path = "../../hn-mcc/src/frame_time.rs"]
+mod frame_time;
 mod misses;
 #[allow(dead_code)]
 #[path = "../../hn-mcc/src/options.rs"]
@@ -179,7 +186,7 @@ fn load(ce: bool, folders: &Folders, input: Arc<Input>) -> HostResult<()> {
     // SAFETY: immutable image descriptors from the converter. Verify slots
     // and hashes before binding any of the title-specific entry points.
     if ce {
-        hn_h1::audio::configure(AudioOutput::Silent)?;
+        hn_h1::audio::configure(&TURNS, AudioOutput::Silent)?;
         hn_h1::imports::install(&hn_eh::functions())?;
         let images = unsafe {
             [
@@ -348,9 +355,6 @@ fn start(
             let started = unsafe { spec.start(ctx, &Loader, b)? };
             note!("started worker {:#x}", started.first_thread);
             loop {
-                if ce {
-                    hn_h1::audio::service();
-                }
                 // SAFETY: wait on this launch's guest handle, yielding the turn.
                 let done = match unsafe { call_guest(ctx, wait.call, &[started.first_thread, 5]) }
                     as u32
@@ -450,7 +454,10 @@ fn run() -> HostResult<()> {
         env!("CARGO_PKG_VERSION")
     };
     let mut shards = folder::confirm(&data, &os_build()?, version)?;
-    let base_count: usize = shards.iter().map(|(_, pkg)| pkg.entries.len()).sum();
+    let base_count: usize = {
+        let counts = shards.iter().map(|(_, package)| package.count());
+        counts.map(|c| c.map(|c| c.0)).sum::<Result<_, _>>()?
+    };
     if base_count != if ce { 9152 } else { 13030 } {
         return Err(HostError(format!("unexpected archive size {base_count}")));
     }

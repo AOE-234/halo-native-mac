@@ -1,0 +1,17 @@
+{
+  "seats": [
+    {
+      "name": "Made-up Controller",
+      "twin": 1,
+      "ids": [
+        "made-up-1"
+      ]
+    },
+    {
+      "name": "Another Controller",
+      "twin": 0,
+      "ids": []
+    }
+  ],
+  "completed": true
+}

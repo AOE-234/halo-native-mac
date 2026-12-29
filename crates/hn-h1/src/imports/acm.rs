@@ -1,5 +1,5 @@
-//! Synchronous Audio Compression Manager path used by fmodex64 at
-//! 0x403bc–0x40433 and 0x40a54–0x40ac4. One hn-audio decoder for both APIs.
+//! Synchronous Audio Compression Manager path used by FMOD's code inside `halo1.dll` (`fmodex64.dll` has it at
+//! 0x403bc–0x40433 and 0x40a54–0x40ac4, but that file is never called). One hn-audio decoder for both APIs.
 use super::*;
 use hn_audio::source::{BufferDesc, Fetch, Format, Samples, Source};
 use std::{collections::BTreeMap, sync::Mutex};

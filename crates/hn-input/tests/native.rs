@@ -211,13 +211,15 @@ fn a_lobby_sees_what_is_there() {
     let (controller, pad) = controller();
     // SAFETY: the framework's constant, and plain setters.
     unsafe {
+        // Before it comes, and not after: a value that an app sets itself is never reported, only read when the controller
+        // comes. A real controller's reports go another way, which needs one.
+        pad.buttonA().setValue(1.);
         announce(GCControllerDidConnectNotification, &controller);
         let new = native.hub().devices().pop().unwrap();
         assert_eq!(
             (native.hub().devices().len(), new.kind),
             (before + 1, Kind::Generic)
         );
-        pad.buttonA().setValue(1.);
         soon("the press", || {
             let device = native
                 .hub()

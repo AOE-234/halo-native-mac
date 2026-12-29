@@ -211,6 +211,12 @@ fn pause(failures: u32) -> Duration {
     Duration::from_secs(1 << failures.clamp(1, 4) >> 1)
 }
 
+/// Whether to use the whole controller in place of a part of it that does not work. One that has worked gets some more
+/// tries: engines stop by themselves at times.
+fn give_up(worked: bool, failures: u32) -> bool {
+    failures >= if worked { 4 } else { 1 }
+}
+
 struct Engine {
     engine: Retained<CHHapticEngine>,
     /// It stopped by itself.
@@ -284,9 +290,11 @@ impl Engine {
         }
         let strength = strength(value);
         // SAFETY: as in `pulse`. Time 0 means now.
-        self.players.iter().all(|p| {
+        let tell = |p: &Player| {
             !self.is_dead() && self.call(|| unsafe { p.send(&strength, 0.) }.is_ok()) == Some(true)
-        })
+        };
+        // Each of them is told, and only the last one's answer counts: the one before has ended most of the time.
+        self.players.iter().fold(true, |_, p| tell(p))
     }
     /// A call on the engine or a player. After an exception it counts as stopped.
     fn call<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
@@ -311,10 +319,14 @@ struct Motor {
     place: &'static GCHapticsLocality,
     engine: Option<Engine>,
     wanted: f32,
+    /// Its engine has started at least once.
+    worked: bool,
     failures: u32,
     retry: Option<Instant>,
     /// Since when it has had nothing to do.
     idle: Instant,
+    /// Not used any more, for [`Pads::leaving`].
+    left: Vec<Engine>,
 }
 impl Motor {
     fn new(haptics: &Retained<GCDeviceHaptics>, place: &'static GCHapticsLocality) -> Self {
@@ -324,24 +336,39 @@ impl Motor {
             place,
             engine: None,
             wanted: 0.,
+            worked: false,
             failures: 0,
             retry: None,
             idle: now,
+            left: vec![],
         };
         // Ahead of the first rumble, which would come late otherwise.
         this.start(now);
+        // A match that had to stop at once could not turn its motors down. Nothing to hear or feel of this one.
+        if let Some(engine) = &mut this.engine {
+            engine.pulse(0., now);
+        }
         this
     }
     fn start(&mut self, now: Instant) {
         self.engine = Engine::start(&self.haptics, self.place);
-        if self.engine.is_none() {
+        if self.engine.is_some() {
+            self.worked = true;
+        } else {
             self.failed(now);
         }
     }
     fn failed(&mut self, now: Instant) {
-        self.engine = None;
+        self.let_go(now);
         self.failures += 1;
         self.retry = Some(now + pause(self.failures));
+    }
+    /// Its engine plays its last pulse to the end, turned down as far as it still listens.
+    fn let_go(&mut self, now: Instant) {
+        if let Some(engine) = self.engine.take() {
+            engine.turn(0., now);
+            self.left.push(engine);
+        }
     }
     fn set(&mut self, value: u16, now: Instant) {
         let value = f32::from(value) / 65535.;
@@ -438,10 +465,15 @@ impl Pad {
         if self
             .motors
             .iter()
-            .any(|m| m.failures > 0 && !std::ptr::eq(m.place, default))
+            .any(|m| give_up(m.worked, m.failures) && !std::ptr::eq(m.place, default))
         {
-            // Some name handles that then do not work.
-            self.motors = vec![Motor::new(&self.haptics, default)];
+            // Some name handles that then do not work. One that worked and has now failed four times is treated the same.
+            let mut whole = Motor::new(&self.haptics, default);
+            for mut motor in std::mem::take(&mut self.motors) {
+                motor.let_go(now);
+                whole.left.append(&mut motor.left);
+            }
+            self.motors = vec![whole];
             self.set(wanted, now);
             return Some(now);
         }
@@ -477,23 +509,27 @@ unsafe impl Send for Pads {}
 impl Pads {
     fn leave(&mut self, player: usize) {
         let now = Instant::now();
-        if let Some(mut pad) = self.pads[player].take() {
-            pad.set(Motors::default(), now);
-            self.leaving
-                .extend(pad.motors.into_iter().filter_map(|m| m.engine));
+        if let Some(pad) = self.pads[player].take() {
+            for mut motor in pad.motors {
+                motor.let_go(now);
+                self.leaving.append(&mut motor.left);
+            }
         }
     }
     fn work(&mut self) -> Option<Instant> {
         let now = Instant::now();
-        self.leaving.retain(|e| !e.is_dead() && e.is_playing(now));
-        let mut next = self.leaving.iter().filter_map(|e| e.end).min();
+        let mut next = None;
         for (pad, wanted) in self.pads.iter_mut().zip(self.wanted) {
-            let at = pad
-                .as_mut()
-                .and_then(|p| p.work(now, self.in_match, wanted));
+            let Some(pad) = pad else { continue };
+            let at = pad.work(now, self.in_match, wanted);
             next = [next, at].into_iter().flatten().min();
+            for motor in &mut pad.motors {
+                self.leaving.append(&mut motor.left);
+            }
         }
-        next
+        self.leaving.retain(|e| !e.is_dead() && e.is_playing(now));
+        let gone = self.leaving.iter().filter_map(|e| e.end).min();
+        [next, gone].into_iter().flatten().min()
     }
 }
 
@@ -614,7 +650,175 @@ impl MotorSink for Haptics {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use objc2::{ClassType, runtime::AnyClass, sel};
+    use block2::DynBlock;
+    use objc2::{
+        ClassType, DefinedClass, define_class, msg_send,
+        runtime::{AnyClass, AnyObject},
+        sel,
+    };
+    use std::sync::atomic::AtomicUsize;
+
+    /// What the motors of a made-up controller were told.
+    #[derive(Default)]
+    struct Log {
+        /// The strength of every pulse, as the framework describes it.
+        pulses: Mutex<Vec<String>>,
+        /// Which pulse was told another strength, by number.
+        turned: Mutex<Vec<usize>>,
+        /// These answer that with an error.
+        refuse: Mutex<Vec<usize>>,
+        stopped: AtomicUsize,
+    }
+    define_class!(
+        // SAFETY: NSObject has no conditions for subclasses, and none of these has a `Drop`.
+        #[unsafe(super(NSObject))]
+        #[ivars = (usize, Arc<Log>)]
+        struct FakePlayer;
+        impl FakePlayer {
+            #[unsafe(method(startAtTime:error:))]
+            fn start(&self, _at: f64, _why: *mut *mut NSError) -> bool {
+                true
+            }
+            #[unsafe(method(sendParameters:atTime:error:))]
+            fn send(&self, _all: &NSArray, _at: f64, _why: *mut *mut NSError) -> bool {
+                let (n, log) = self.ivars();
+                log.turned.lock().unwrap().push(*n);
+                !log.refuse.lock().unwrap().contains(n)
+            }
+        }
+    );
+    define_class!(
+        // SAFETY: as above.
+        #[unsafe(super(NSObject))]
+        #[ivars = Arc<Log>]
+        struct FakeEngine;
+        impl FakeEngine {
+            #[unsafe(method(setPlaysHapticsOnly:))]
+            fn only(&self, _on: bool) {}
+            #[unsafe(method(setAutoShutdownEnabled:))]
+            fn shutdown(&self, _on: bool) {}
+            #[unsafe(method(setStoppedHandler:))]
+            fn on_stop(&self, _f: &DynBlock<dyn Fn(isize)>) {}
+            #[unsafe(method(setResetHandler:))]
+            fn on_reset(&self, _f: &DynBlock<dyn Fn()>) {}
+            #[unsafe(method(currentTime))]
+            fn time(&self) -> f64 {
+                0.
+            }
+            #[unsafe(method(startAndReturnError:))]
+            fn start(&self, _why: *mut *mut NSError) -> bool {
+                true
+            }
+            #[unsafe(method(stopWithCompletionHandler:))]
+            fn stop(&self, _done: Option<&DynBlock<dyn Fn(*mut NSError)>>) {
+                self.ivars().stopped.fetch_add(1, SeqCst);
+            }
+            #[unsafe(method_id(createPlayerWithPattern:error:))]
+            fn player(&self, pattern: &AnyObject, _why: *mut *mut NSError) -> Retained<FakePlayer> {
+                let log = self.ivars().clone();
+                let mut pulses = log.pulses.lock().unwrap();
+                pulses.push(described(pattern));
+                let n = pulses.len() - 1;
+                drop(pulses);
+                let this = FakePlayer::alloc().set_ivars((n, log));
+                // SAFETY: NSObject's initialiser.
+                unsafe { msg_send![super(this), init] }
+            }
+        }
+    );
+    define_class!(
+        // SAFETY: as above.
+        #[unsafe(super(NSObject))]
+        #[ivars = Arc<Log>]
+        struct FakeHaptics;
+        impl FakeHaptics {
+            #[unsafe(method_id(createEngineWithLocality:))]
+            fn engine(&self, _place: &NSString) -> Retained<FakeEngine> {
+                let this = FakeEngine::alloc().set_ivars(self.ivars().clone());
+                // SAFETY: NSObject's initialiser.
+                unsafe { msg_send![super(this), init] }
+            }
+        }
+    );
+    fn described(pattern: &AnyObject) -> String {
+        let none = std::ptr::null_mut::<*mut NSError>();
+        // SAFETY: the header's signature. It gives a dictionary or nil.
+        let all: Option<Retained<NSObject>> =
+            unsafe { msg_send![pattern, exportDictionaryAndReturnError: none] };
+        format!("{:?}", all.unwrap())
+    }
+    fn motor(log: &Arc<Log>) -> Motor {
+        let this = FakeHaptics::alloc().set_ivars(log.clone());
+        // SAFETY: NSObject's initialiser. It has the one method that `Engine::start_it` calls.
+        let haptics = unsafe {
+            let this: Retained<FakeHaptics> = msg_send![super(this), init];
+            Retained::cast_unchecked::<GCDeviceHaptics>(this)
+        };
+        // SAFETY: the framework's own constant.
+        Motor::new(&haptics, unsafe { GCHapticsLocalityDefault })
+    }
+    /// It has rumbled until a second pulse was made, and the first one is over. Gives the time then.
+    fn rumbles(motor: &mut Motor, log: &Log) -> Instant {
+        let mut now = Instant::now();
+        motor.set(20_000, now);
+        while log.pulses.lock().unwrap().len() < 2 {
+            now = motor.work(now, true).unwrap();
+        }
+        let end = motor.engine.as_ref().unwrap().end.unwrap();
+        log.turned.lock().unwrap().clear();
+        end - PULSE / 2
+    }
+    fn stopped(log: &Log) -> usize {
+        log.stopped.load(SeqCst)
+    }
+
+    #[test]
+    fn a_pulse_that_is_over_does_not_cost_the_one_that_plays() {
+        let log = Arc::<Log>::default();
+        let mut motor = motor(&log);
+        let now = rumbles(&mut motor, &log);
+        *log.refuse.lock().unwrap() = vec![0];
+        motor.set(60_000, now);
+        assert_eq!(*log.turned.lock().unwrap(), [0, 1], "both are told");
+        assert_eq!((motor.failures, stopped(&log)), (0, 0));
+        assert!(motor.engine.is_some());
+    }
+
+    #[test]
+    fn an_engine_that_fails_plays_its_last_pulse_to_the_end() {
+        let log = Arc::<Log>::default();
+        let mut motor = motor(&log);
+        let now = rumbles(&mut motor, &log);
+        let haptics = motor.haptics.clone();
+        *log.refuse.lock().unwrap() = vec![0, 1];
+        motor.set(60_000, now);
+        assert_eq!(motor.failures, 1);
+        let mut pads = Pads::default();
+        let motors = vec![motor];
+        pads.pads[0] = Some(Pad { haptics, motors });
+        pads.wanted[0] = Motors {
+            low: 60_000,
+            high: 0,
+        };
+        pads.work();
+        assert_eq!(stopped(&log), 0, "it was cut off in the middle");
+        std::thread::sleep((now + PULSE / 2).saturating_duration_since(Instant::now()));
+        std::thread::sleep(Duration::from_millis(5));
+        pads.work();
+        assert_eq!(stopped(&log), 1, "it is let go of when it is over");
+    }
+
+    /// The match before may have ended with its motors on.
+    #[test]
+    fn whoever_gets_a_controller_turns_its_motors_down_once() {
+        let log = Arc::<Log>::default();
+        let mut motor = motor(&log);
+        let silence = described(&pulse(0.).unwrap());
+        assert_ne!(silence, described(&pulse(1.).unwrap()));
+        assert_eq!(*log.pulses.lock().unwrap(), [silence]);
+        motor.work(Instant::now(), true);
+        assert_eq!(log.pulses.lock().unwrap().len(), 1);
+    }
 
     /// As far as this goes without a controller that has motors: the framework takes our pattern and strengths, and it
     /// has every method we call on an engine.
@@ -661,5 +865,15 @@ mod tests {
         let retry = now + Duration::from_secs(4);
         assert_eq!(next_pulse(0.5, None, Some(retry), now), Next::At(retry));
         assert_eq!([1, 2, 3, 4, 9].map(|n| pause(n).as_secs()), [1, 2, 4, 8, 8]);
+    }
+
+    /// A DualSense would lose its separate heavy and light rumble otherwise.
+    #[test]
+    fn an_engine_that_stopped_once_keeps_its_place() {
+        assert_eq!(
+            [0, 1, 3, 4].map(|n| give_up(true, n)),
+            [false, false, false, true]
+        );
+        assert_eq!([0, 1].map(|n| give_up(false, n)), [false, true]);
     }
 }

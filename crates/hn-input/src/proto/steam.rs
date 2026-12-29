@@ -341,8 +341,11 @@ mod tests {
         (r[11], r[12]) = (255, 51);
         let got = feed(&mut pad, ms(0), &r).pad.unwrap();
         assert_eq!((got.left_trigger, got.right_trigger), (1., 0.2));
-        survives_anything(|| Box::new(Steam::new(WIRED)));
-        survives_anything(|| Box::new(Steam::new(BLUETOOTH)));
+        survives_anything(&[1, 0, 1], Steam::new(WIRED));
+        survives_anything(
+            &[PIECE_REPORT, IS_PIECE | IS_LAST, 4],
+            Steam::new(BLUETOOTH),
+        );
     }
 
     #[test]

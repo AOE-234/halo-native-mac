@@ -119,6 +119,10 @@ impl<'a> Reader<'a> {
         }
         (0..n).map(|_| one(self)).collect()
     }
+    /// How many bytes are not read yet.
+    pub fn left(&self) -> usize {
+        self.rest.len()
+    }
     pub fn end(&self) -> Res<()> {
         match self.rest.len() {
             0 => Ok(()),

@@ -15,6 +15,7 @@ use std::{
     collections::HashSet,
     fs,
     io::Write,
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::mpsc::{Sender, channel},
 };
@@ -54,6 +55,8 @@ impl Notes {
         let mut out = fs::OpenOptions::new()
             .create(true)
             .append(true)
+            // A link leads to somebody else's file.
+            .custom_flags(libc::O_NOFOLLOW)
             .open(file)
             .map_err(named)?;
         // Older versions could leave short lines in the middle. Only trim
@@ -118,6 +121,9 @@ mod tests {
         );
         // The newest lines count when there is no room for all, and the first file goes before the second.
         assert_eq!(read(std::slice::from_ref(&own), 1), HashSet::from([7]));
+        let link = file(&folder, 119);
+        std::os::unix::fs::symlink(&own, &link).unwrap();
+        assert!(Notes::open(&link).is_err(), "it writes through a link");
         fs::write(&shipped, "0000000000000002\nnot a mark at all\n").unwrap();
         assert_eq!(read(&[shipped, own], 2), HashSet::from([2, 7]));
         fs::remove_dir_all(folder).unwrap();

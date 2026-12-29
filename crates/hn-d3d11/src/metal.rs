@@ -31,19 +31,21 @@ impl Bindings for Archive {
     }
 
     fn bindings(&self, desc: &PipelineDesc) -> Option<PipelineBinding> {
-        let (package, entry) = self.entry(desc)?;
-        // A package is not opened if an entry points past its functions.
-        let function = |i: u32| binding(&package.functions[i as usize]);
-        Some(match &entry.recipe {
+        let listed = self.entry(desc)?;
+        let function = |i: u32| listed.function(i).ok().map(|f| binding(&f));
+        Some(match &listed.entry.recipe {
             Recipe::Compute { function: f } => PipelineBinding {
-                first: function(*f),
+                first: function(*f)?,
                 pixel: None,
             },
             Recipe::Render {
                 vertex, fragment, ..
             } => PipelineBinding {
-                first: function(*vertex),
-                pixel: fragment.map(function),
+                first: function(*vertex)?,
+                pixel: match fragment {
+                    Some(f) => Some(function(*f)?),
+                    None => None,
+                },
             },
         })
     }

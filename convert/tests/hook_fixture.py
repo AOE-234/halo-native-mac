@@ -1,4 +1,5 @@
-"""Writes a hook list for the nine places in docs/plan.md, 3, until the referee has its own (referee/hooks, R1.2).
+"""Writes a hook list for the nine places in docs/plan.md, 3. Written before the referee had its own
+(referee/hooks/halo3.toml); checks/P1.1.zsh still uses this one.
 
   hook_fixture.py DLL OUT.toml
 

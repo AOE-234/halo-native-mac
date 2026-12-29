@@ -22,8 +22,8 @@ use std::{
     time::Duration,
 };
 
-/// Game stacks go here and up; hn-image's thread blocks are below. Nothing breaks if the two meet: macOS only gives out
-/// memory that is free.
+/// Game stacks go here and up; hn-image's thread blocks are above, in the last 4 GB of `THREADS`. Nothing breaks if the
+/// two meet: macOS only gives out memory that is free.
 const GAME_STACKS: u64 = THREADS.start + (THREADS.end - THREADS.start) / 2;
 /// What Windows gives when a program asks for 0.
 const USUAL_STACK: u64 = 1 << 20;

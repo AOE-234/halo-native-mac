@@ -3,6 +3,7 @@
 # (one archive cannot hold a whole game: docs/tried.md).
 # usage: checks/SHARDED-ARCHIVES.zsh reach|gh|h4     one game at a time. Exit 0: all passed. Runs no game, opens no window.
 # needs: build/{reach,gh,h4}/pipelines.json, build/odst-reach/{texts,compiled}, build/step0-shaders, build/p1-6 (control)
+# HN_BUILD: another build folder with the same contents, for work beside others.
 # leaves: build/{game}-archive/{manifest.json,shard-NN/} and build/sharded-build/logs. Remove build/sharded-build/target
 #         when the last game is done.
 #
@@ -15,7 +16,7 @@ zmodload zsh/datetime
 here=${0:A:h:h}
 source $here/checks/lib/common.zsh
 main=$(git -C $here rev-parse --path-format=absolute --git-common-dir); main=${main:h}
-B=$main/build work=$main/build/sharded-build
+B=${HN_BUILD:-$main/build}; B=${B:A}; work=$B/sharded-build
 lock="$HOME/bin/build-lock.zsh"
 collection="$HOME/Desktop/Projects/Halo/Library/Halo The Master Chief Collection"
 export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=$work/target CARGO_NET_OFFLINE=true
@@ -30,7 +31,7 @@ room() { (( $(df -g $B | awk 'NR==2 {print $4}') > 100 )) || fail "less than 100
 
 game=${1:-} part=${2:-all}
 [[ $game == (reach|gh|h4) ]] || fail "usage: checks/SHARDED-ARCHIVES.zsh reach|gh|h4"
-typeset -A wanted=(reach 50927 gh 46923 h4 87986)
+typeset -A wanted=(reach 52383 gh 47982 h4 89046)
 logs=$work/logs/$game new=$work/new-$game out=$B/$game-archive
 package=$game.package
 
@@ -68,8 +69,20 @@ part_build() {
     python3 -I $here/offline/hn-h4-gh-pipelines/more_shards.py split $new/lists/pipelines.json $out $new/more $game > $logs/more.log 2>&1 ||
       fail "$(<$logs/more.log)"
     grep -q ' listed, 0 new in 0 shards$' $logs/more.log || fail "not in the archive, add them with more_shards.zsh: $(tail -1 $logs/more.log)"
-    python3 -I -c 'import json, sys; m = json.load(open(sys.argv[1])); sys.exit(not m["pipelines"] == sum(s["pipelines"] for s in m["shards"]) == int(sys.argv[2]))' \
-      $out/manifest.json $wanted[$game] || fail "the archive does not have $wanted[$game] pipelines"
+    # A short archive (offline/shorten.zsh) has fewer, and beside each piece what was asked for.
+    python3 -I - $out $wanted[$game] <<'P' || fail "the archive was not made for $wanted[$game] pipelines"
+import json, pathlib, sys
+out = pathlib.Path(sys.argv[1])
+m = json.loads((out / "manifest.json").read_text())
+count = lambda file: len(json.loads(file.read_text())["pipelines"])
+asked = 0
+for s in m["shards"]:
+    piece = out / s["dir"]
+    assert count(piece / "pipelines.json") == s["pipelines"], s["dir"]
+    whole = piece / "asked.json"
+    asked += count(whole) if whole.is_file() else s["pipelines"]
+sys.exit(not (m["pipelines"] == sum(s["pipelines"] for s in m["shards"]) and asked == int(sys.argv[2])))
+P
     pass "$(<$logs/more.log): all in the archive's $wanted[$game]"
     rm -rf $new $out.new
     return
@@ -153,6 +166,8 @@ assert sum(s["pipelines"] for s in shards) == total
 P
   # The texts the engine compiles at its start lie beside the shards.
   if [[ -f $out/startup.texts ]]; then cp $out/startup.texts $out.new/; fi
+  # So do the notes of what each map draws with (crates/hn-metal/src/drawn.rs). They name pipelines, not shards.
+  if [[ -d $out/drawn ]]; then cp -cR $out/drawn $out.new/drawn; fi
   rm -rf $out.old
   if [[ -d $out ]]; then mv $out $out.old; fi
   mv $out.new $out; rm -rf $out.old $new

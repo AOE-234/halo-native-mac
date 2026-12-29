@@ -1,8 +1,8 @@
 # Measured facts (24 December 2026)
 
-Measured on the local Mac from the original files with the scripts in `tools/measure/`. Run them with `uv run tools/measure/NAME.py "GAME LIBRARY"`. They only read.
+Measured on the player's Mac from the original files with the scripts in `tools/measure/`. Run them with `uv run tools/measure/NAME.py "GAME LIBRARY"`. They only read.
 
-Game library (read-only): `$HOME/Desktop/Projects/Halo/Library/Halo The Master Chief Collection`, build `2025.08.16.178512.1-Release`.
+Game library (read-only): `~/Desktop/Projects/Halo/Library/Halo The Master Chief Collection`, build `2025.08.16.178512.1-Release`.
 
 ## The Mac
 

@@ -1,6 +1,6 @@
 [package]
 name = "hn-hooks-default"
-description = "The hook library in the app the user gets: every hook runs what would have run without it"
+description = "The hook library in the app the player gets: every hook runs what would have run without it"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

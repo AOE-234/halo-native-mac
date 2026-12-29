@@ -2,7 +2,11 @@
 //!
 //! macOS ends a program that touches Bluetooth without a sentence for the player in its Info.plist
 //! (`NSBluetoothAlwaysUsageDescription`), so without one nothing here starts. It asks the player the first time, so it
-//! starts by itself only when they have said yes before, and otherwise when they open the guide for these controllers.
+//! starts by itself only when they have said yes before, and otherwise on the page that says so.
+//!
+//! A controller that calls this Mac is answered whenever we listen. One whose round button is held may be meant for a
+//! console next door: it is only noted, and only while the guide is open ([`callers`]). It is taken when
+//! [`finding`](crate::finding) says so ([`Radio::allow`]).
 //!
 //! All of CoreBluetooth's objects stay on one queue. Everybody else sends to it.
 use super::{
@@ -10,6 +14,8 @@ use super::{
     runner::{Inbox, Msg, fast_queue, new_link},
 };
 use crate::{
+    Kind,
+    finding::{Caller, Spot},
     pairing::Bluetooth,
     proto::{
         Send as Packet,
@@ -32,7 +38,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU8, Ordering::*},
     },
     time::{Duration, Instant},
@@ -96,6 +102,42 @@ pub fn is_allowed() -> bool {
     may_ask() && authorization() == 3
 }
 
+/// Those whose round button is held, and when each was heard last.
+static CALLING: Mutex<Vec<(Caller, Instant)>> = Mutex::new(Vec::new());
+/// They call many times a second.
+const STILL_CALLING: Duration = Duration::from_millis(2500);
+fn calling() -> MutexGuard<'static, Vec<(Caller, Instant)>> {
+    CALLING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+/// Two that call in turn keep their places, as the page has a button for each.
+fn note(all: &mut Vec<(Caller, Instant)>, caller: Caller, now: Instant) {
+    match all.iter_mut().find(|(c, _)| c.spot == caller.spot) {
+        Some(old) => *old = (caller, now),
+        None => all.push((caller, now)),
+    }
+}
+/// New Switch 2 controllers that want to be paired now.
+pub fn callers() -> Vec<Caller> {
+    let mut all = calling();
+    all.retain(|(_, at)| at.elapsed() < STILL_CALLING);
+    all.iter().map(|(c, _)| c.clone()).collect()
+}
+/// Always the same number for the same controller, as long as macOS has the same name for it. Never a Bluetooth address.
+fn spot(key: &str) -> Spot {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    key.hash(&mut hasher);
+    Spot::new(hasher.finish() | 1 << 63)
+}
+/// Whether to answer a controller that is calling now.
+fn answers(welcome: Welcome, guide_open: bool, allowed: bool) -> bool {
+    match welcome {
+        Welcome::No => false,
+        Welcome::Back => true,
+        Welcome::Pair | Welcome::Guest => guide_open && allowed,
+    }
+}
+
 /// How much to listen. Listening takes air time from the controllers that play.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Need {
@@ -103,9 +145,17 @@ pub struct Need {
     pub in_match: bool,
     /// Somebody has a controller.
     pub playing: bool,
-    /// One dropped off a moment ago.
+    /// In the menus, and somebody could still join.
+    pub room: bool,
+    /// Somebody's controller is not there.
+    pub awaited: bool,
+    /// One dropped off a moment ago, or is awaited since a moment ago.
     pub missing: bool,
 }
+/// How long everything is done to get one back. After that the players who are there get most of the air time.
+const MOMENT: Duration = Duration::from_secs(60);
+/// For somebody who is awaited, and for a friend who may join in the menus: heard within two seconds.
+const FOR_SOMEBODY: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 const PULSE: Duration = Duration::from_millis(400);
 const EVERY: Duration = Duration::from_secs(12);
 /// Whether to listen now, and when to look again. `at`: time since the listening in turns began.
@@ -114,15 +164,18 @@ fn listen(need: Need, at: Duration) -> (bool, Duration) {
     if need.guide_open || need.missing || !need.playing && !need.in_match {
         return (true, look);
     }
-    if need.in_match {
-        return (false, look);
-    }
-    // In the menus with everyone there: a thirtieth of the time is enough to be joined by a friend.
-    let turn = Duration::from_nanos((at.as_nanos() % EVERY.as_nanos()) as u64);
-    if turn < PULSE {
-        (true, PULSE - turn)
+    let [pulse, every] = match need {
+        Need { awaited: true, .. } => FOR_SOMEBODY,
+        Need { in_match: true, .. } => return (false, look),
+        Need { room: true, .. } => FOR_SOMEBODY,
+        // Everyone is there: a thirtieth of the time is enough.
+        _ => [PULSE, EVERY],
+    };
+    let turn = Duration::from_nanos((at.as_nanos() % every.as_nanos()) as u64);
+    if turn < pulse {
+        (true, pulse - turn)
     } else {
-        (false, EVERY - turn)
+        (false, every - turn)
     }
 }
 
@@ -148,10 +201,30 @@ struct Air {
     /// Have played here since the app started, by the name Bluetooth has for them.
     known: HashSet<String>,
     tried: HashMap<String, Instant>,
+    /// The new one that may be paired.
+    allowed: Option<Spot>,
     need: Need,
     lost: Option<Instant>,
+    /// Since when somebody is awaited.
+    awaited: Option<Instant>,
     turns: Option<Instant>,
     scanning: bool,
+}
+impl Air {
+    /// True when it is another one.
+    fn set_need(&mut self, need: Need) -> bool {
+        self.awaited = need
+            .awaited
+            .then(|| self.awaited.unwrap_or_else(Instant::now));
+        std::mem::replace(&mut self.need, need) != need
+    }
+    fn need(&self) -> Need {
+        let lately = |since: Option<Instant>| since.is_some_and(|at| at.elapsed() < MOMENT);
+        Need {
+            missing: lately(self.lost) || lately(self.awaited),
+            ..self.need
+        }
+    }
 }
 struct Ivars {
     air: RefCell<Air>,
@@ -347,17 +420,8 @@ impl Delegate {
         let Some(manager) = air.manager.clone().filter(|_| STATE.load(Acquire) == 2) else {
             return Duration::from_millis(1500);
         };
-        let missing = air
-            .lost
-            .is_some_and(|at| at.elapsed() < Duration::from_secs(60));
         let turns = air.turns.get_or_insert_with(Instant::now).elapsed();
-        let (on, next) = listen(
-            Need {
-                missing,
-                ..air.need
-            },
-            turns,
-        );
+        let (on, next) = listen(air.need(), turns);
         if on == air.scanning {
             return next;
         }
@@ -396,8 +460,19 @@ impl Delegate {
             .tried
             .get(&key)
             .is_some_and(|at| at.elapsed() < Duration::from_secs(3));
-        if welcome == Welcome::No || lately || air.sessions.iter().any(|s| *s.peripheral == *p) {
+        let here = air.sessions.iter().any(|s| *s.peripheral == *p);
+        let new = matches!(welcome, Welcome::Pair | Welcome::Guest);
+        let (spot, open) = (spot(&key), air.need.guide_open);
+        if new && open && !here {
+            let kind = Kind::from_device(0x057e, advert.product, "", true);
+            let known = false;
+            note(&mut calling(), Caller { spot, kind, known }, Instant::now());
+        }
+        if here || lately || !answers(welcome, open, air.allowed == Some(spot)) {
             return;
+        }
+        if new {
+            air.allowed = None;
         }
         air.tried.insert(key, Instant::now());
         air.sessions.push(Session {
@@ -608,10 +683,23 @@ impl Radio {
     }
     pub fn need(&self, need: Need) {
         Delegate::on_queue(&self.delegate, move |this| {
-            let changed = std::mem::replace(&mut this.ivars().air.borrow_mut().need, need) != need;
+            let changed = {
+                let mut air = this.ivars().air.borrow_mut();
+                if !need.guide_open {
+                    air.allowed = None;
+                    calling().clear();
+                }
+                air.set_need(need)
+            };
             if changed {
                 this.scan();
             }
+        });
+    }
+    /// This new one may be paired, at its next call. `None`: nobody.
+    pub fn allow(&self, spot: Option<Spot>) {
+        Delegate::on_queue(&self.delegate, move |this| {
+            this.ivars().air.borrow_mut().allowed = spot;
         });
     }
     pub fn send(&self, link: u64, packet: Packet) {
@@ -689,6 +777,33 @@ mod tests {
         assert_eq!(state(), Bluetooth::NotPossible);
     }
 
+    /// Somebody next door holds the round button to pair theirs with a console.
+    #[test]
+    fn a_new_controller_is_taken_only_on_the_page_and_only_when_chosen() {
+        for new in [Welcome::Pair, Welcome::Guest] {
+            assert!(!answers(new, false, false) && !answers(new, false, true));
+            assert!(!answers(new, true, false) && answers(new, true, true));
+        }
+        // One of ours wakes this Mac at any time. One that calls a console never does.
+        assert!(answers(Welcome::Back, false, false));
+        assert!(!answers(Welcome::No, true, true));
+        assert_ne!(spot("A"), spot("B"));
+        assert_eq!(spot("A"), spot("A"));
+    }
+
+    #[test]
+    fn two_that_call_in_turn_keep_their_places() {
+        let mut all = vec![];
+        for name in ["A", "B", "A", "B", "B", "A"] {
+            let (spot, kind) = (spot(name), Kind::Switch2Pro);
+            let known = false;
+            note(&mut all, Caller { spot, kind, known }, Instant::now());
+            let spots: Vec<_> = all.iter().map(|(c, _)| c.spot).collect();
+            assert_eq!(spots[0], super::spot("A"));
+            assert!(spots.len() == 1 || spots[1..] == [super::spot("B")]);
+        }
+    }
+
     #[test]
     fn listening_leaves_the_air_to_the_players() {
         let ms = Duration::from_millis;
@@ -725,6 +840,53 @@ mod tests {
             )
             .0
         );
+    }
+
+    /// A match begins as a program of its own, which has lost nobody yet.
+    #[test]
+    fn somebody_who_is_awaited_is_heard_whenever_they_press() {
+        let ms = Duration::from_millis;
+        let heard = |air: &Air| {
+            let looks = (0..12_000).step_by(100);
+            looks.filter(|at| listen(air.need(), ms(*at)).0).count()
+        };
+        let mut air = Air::default();
+        let playing = Need {
+            playing: true,
+            ..Need::default()
+        };
+        assert!(air.set_need(playing));
+        assert_eq!(heard(&air), 4, "of 120");
+        // With a place free a friend's is heard within two seconds, but not while a match is on.
+        let room = Need {
+            room: true,
+            ..playing
+        };
+        air.set_need(room);
+        assert_eq!(heard(&air), 40);
+        assert_eq!(listen(air.need(), ms(1000)), (false, ms(2000)));
+        air.set_need(Need {
+            in_match: true,
+            ..room
+        });
+        assert_eq!(heard(&air), 0);
+        let awaited = Need {
+            awaited: true,
+            ..playing
+        };
+        assert!(air.set_need(awaited) && !air.set_need(awaited));
+        assert_eq!(heard(&air), 120);
+        // Whoever went on without them plays with less in the way, and they still are found within three seconds.
+        air.awaited = Instant::now().checked_sub(MOMENT);
+        air.set_need(Need {
+            in_match: true,
+            ..awaited
+        });
+        assert_eq!(heard(&air), 40);
+        assert_eq!(listen(air.need(), ms(3100)), (true, ms(900)));
+        assert_eq!(listen(air.need(), ms(5000)), (false, ms(1000)));
+        air.set_need(playing);
+        assert_eq!(heard(&air), 4);
     }
 
     #[test]

@@ -1,250 +1,342 @@
-//! Both halo1 and fmodex import WinMM directly. Keep FMOD's mixer and feed its
-//! interleaved PCM into hn-audio. Only the game thread touches WAVEHDRs.
-//! The integration loop must call service() on its turn, including while loading.
-use hn_abi::{HostFunction, HostResult, host_fn, host_table, services::AudioOutput};
+//! Halo CE's sound. Its FMOD, which is part of `halo1.dll`, mixes by itself and plays through WASAPI. It finds the device in
+//! `hn_win32::sound_devices` and opens it here.
+//!
+//! * FMOD opens it three times: once when it starts, and twice because the game then tells it which device to use
+//!   (abb7f4). There is one [`Line`] for the whole match, and `Initialize` only empties it.
+//! * After that a game thread of FMOD's ("FMOD (WASAPI) feeder thread") asks every 10 ms how much waits, and fills it up.
+//!   **That number is FMOD's only clock**, so it follows the output exactly ([`hn_audio::line`]).
+//! * FMOD is not told when headphones come or go: macOS moves the output along, and at most 40 ms ever wait.
+//!
+//! What FMOD never calls stops by name. The number of old wave devices is looked at every second, and FMOD opens its
+//! device again whenever it changes, so it always stays 1 to play and 0 to record.
+use hn_abi::{
+    GuestCtx, HostFunction, HostResult, TurnScheduler, host_fn, host_table, loud_stop,
+    services::AudioOutput,
+};
 use hn_audio::{
-    coreaudio::{Fresh, Kind, Unit},
-    ring::Ring,
+    line::Line,
+    report,
+    source::{Format, Samples},
 };
+use hn_win32::sound_devices::{self, add_ref, guid, query_interface, release};
 use std::{
-    collections::VecDeque,
-    sync::{Arc, Mutex, OnceLock},
-    time::Instant,
+    ptr::null_mut,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
+    },
 };
-const HANDLE: u64 = 0x43450001;
-const INVALID: u32 = 5;
-const BAD_FORMAT: u32 = 32;
-const PLAYING: u32 = 33;
-const UNPREPARED: u32 = 34;
-static OUTPUT: OnceLock<AudioOutput> = OnceLock::new();
-static PLAYER: Mutex<Option<Player>> = Mutex::new(None);
-pub fn configure(mode: AudioOutput) -> HostResult<()> {
-    OUTPUT
-        .set(mode)
-        .map_err(|_| "CE audio already configured".to_string().into())
+
+const OK: u32 = 0;
+/// `S_FALSE`: not this format, but one much like it.
+const NEARLY: u32 = 1;
+const POINTER: u32 = 0x8000_4003;
+const OUT_OF_MEMORY: u32 = 0x8007_000E;
+// `AUDCLNT_E_...`
+const NOT_INITIALIZED: u32 = 0x8889_0001;
+const TOO_LARGE: u32 = 0x8889_0006;
+const UNSUPPORTED_FORMAT: u32 = 0x8889_0008;
+const INVALID_SIZE: u32 = 0x8889_0009;
+
+const CLIENT: u128 = guid(
+    0x1cb9_ad4c,
+    0xdbfa,
+    0x4c32,
+    [0xb1, 0x78, 0xc2, 0xf5, 0x68, 0xa7, 0x03, 0xb2],
+);
+const RENDER_CLIENT: u128 = guid(
+    0xf294_acfc,
+    0x3146,
+    0x4483,
+    [0xa7, 0xbf, 0xad, 0xdc, 0xa7, 0xc2, 0x60, 0xe2],
+);
+
+const RATE: u32 = 48_000;
+const CHANNELS: usize = 2;
+/// What FMOD keeps full: 40 ms, four of its periods.
+const FRAMES: u32 = 1920;
+/// Two channels of floats, the larger of the two kinds of sample.
+const MOST_BYTES: usize = 4 * CHANNELS;
+/// In units of 100 ns: 10 ms.
+const PERIOD: i64 = 100_000;
+
+static OUTPUT: OnceLock<(&'static dyn TurnScheduler, AudioOutput)> = OnceLock::new();
+static LINE: OnceLock<Line> = OnceLock::new();
+/// Game memory for one full buffer, which FMOD writes into.
+static PIECE: AtomicU64 = AtomicU64::new(0);
+/// FMOD opens the device with 16-bit numbers first. From then on it mixes in floats (116fa5b) and opens it with those.
+static FLOATS: AtomicBool = AtomicBool::new(false);
+/// Frames that the last `GetBuffer` handed out.
+static HANDED_OUT: AtomicU32 = AtomicU32::new(0);
+
+/// Before the images are loaded: from now on there is a sound device to find.
+pub fn configure(turns: &'static dyn TurnScheduler, output: AudioOutput) -> HostResult<()> {
+    if OUTPUT.set((turns, output)).is_err() {
+        return Err("CE audio already configured".to_string().into());
+    }
+    sound_devices::one_sound_device(activate)
 }
-struct Player {
-    ring: Arc<Ring>,
-    unit: Option<Unit>,
-    bytes: usize,
-    pending: VecDeque<(usize, u64)>,
-    at: Instant,
+
+fn activate(ctx: *mut GuestCtx, iid: u128, out: *mut u64) -> u32 {
+    if iid != CLIENT {
+        return sound_devices::NO_INTERFACE;
+    }
+    // SAFETY: the device's `Activate` gives the game's variable, in the game's turn.
+    unsafe { sound_devices::create(ctx, CLIENT, &CLIENT_METHODS, out) }
 }
-impl Player {
-    fn new(rate: u32, channels: usize, bytes: usize) -> HostResult<Self> {
-        let ring = Arc::new(Ring::new(channels, rate, 0, Arc::default()));
-        let unit = match OUTPUT.get().unwrap_or(&AudioOutput::Silent) {
-            AudioOutput::Silent => None,
-            AudioOutput::Speakers => {
-                Some(Fresh::new(Kind::Speakers)?.connect(ring.clone(), channels)?)
-            }
-        };
-        Ok(Self {
-            ring,
-            unit,
-            bytes,
-            pending: VecDeque::new(),
-            at: Instant::now(),
-        })
-    }
-    fn service(&mut self, reset: bool) -> u64 {
-        if self.unit.is_none() {
-            let delta = self.at.elapsed().as_nanos() * u128::from(self.ring.rate()) / 1_000_000_000;
-            if delta > 0 {
-                self.at += std::time::Duration::from_nanos(
-                    (delta * 1_000_000_000 / u128::from(self.ring.rate())) as u64,
-                );
-                let mut frames = self.ring.waiting().min(delta as u64) as usize;
-                let mut buf = [0.; 1024];
-                while frames > 0 {
-                    let n = frames.min(512);
-                    self.ring.render(
-                        &mut buf[..n * self.ring.channels()],
-                        self.ring.channels(),
-                        0,
-                    );
-                    frames -= n;
-                }
-            }
-        }
-        let played = self.ring.written() - self.ring.waiting();
-        while self
-            .pending
-            .front()
-            .is_some_and(|&(_, end)| reset || end <= played)
-        {
-            if let Some((at, _)) = self.pending.pop_front() {
-                // SAFETY: WinMM owns a queued header until completion or reset.
-                unsafe {
-                    let flags = (at + 24) as *mut u32;
-                    flags.write_unaligned((flags.read_unaligned() & !16) | 1);
-                }
-            }
-        }
-        played
-    }
-}
-fn with_player(h: u64, f: impl FnOnce(&mut Player) -> u32) -> u32 {
-    if h != HANDLE {
-        return INVALID;
-    }
-    let mut lock = PLAYER.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(p) = lock.as_mut() else {
-        return INVALID;
-    };
-    p.service(false);
-    f(p)
-}
-pub fn service() {
-    with_player(HANDLE, |_| 0);
-}
-host_fn! {fn waveOutGetNumDevs()->u32{1}}
-host_fn! {fn waveInGetDevCapsA()->u32{2}}
-fn caps(id: usize, dest: *mut u8, size: u32, wide: bool) -> u32 {
-    if id != 0 && id != HANDLE as usize && id as u32 != u32::MAX {
-        return 2;
-    }
-    if dest.is_null() {
-        return 11;
-    }
-    let mut data = [0u8; 84];
-    let end = if wide { 72 } else { 40 };
-    data[4..8].copy_from_slice(&0x100u32.to_le_bytes());
-    for (i, b) in b"Core Audio".iter().enumerate() {
-        data[8 + i * if wide { 2 } else { 1 }] = *b;
-    }
-    data[end..end + 4].copy_from_slice(&0x0088_0888u32.to_le_bytes());
-    data[end + 4] = 2;
-    // SAFETY: caller provides this many bytes of WAVEOUTCAPS.
-    unsafe {
-        dest.copy_from_nonoverlapping(data.as_ptr(), (size as usize).min(end + 12));
-    }
-    0
-}
-host_fn! {fn waveOutGetDevCapsA(id:usize,dest:*mut u8,size:u32)->u32{caps(id,dest,size,false)}}
-host_fn! {fn waveOutGetDevCapsW(id:usize,dest:*mut u8,size:u32)->u32{caps(id,dest,size,true)}}
-host_fn! {fn waveOutOpen(out:*mut u64,id:u32,format:*const u8,_callback:u64,_instance:u64,flags:u32)->u32{
- if !matches!(id,0|u32::MAX){return 2}
- if format.is_null(){return 11}
- if flags&0x70000!=0{return 8} // only polling, never promise a callback we cannot make
- // SAFETY: WAVEFORMATEX's common prefix.
- let word=|i:usize|unsafe{format.add(i).cast::<u16>().read_unaligned()};
- let channels=word(2) as usize;
- let rate=unsafe{format.add(4).cast::<u32>().read_unaligned()};
- let bytes=match unsafe{hn_audio::source::Format::read(format as u64)}.map(|f|f.samples){Ok(hn_audio::source::Samples::Pcm16)=>2,Ok(hn_audio::source::Samples::Float)=>4,_=>return BAD_FORMAT};
- if !(1..=2).contains(&channels)||!(8000..=96000).contains(&rate)||word(12) as usize!=bytes*channels{return BAD_FORMAT}
- if flags&1!=0{return 0}
- if out.is_null(){return 11}
- let mut player=PLAYER.lock().unwrap_or_else(|e|e.into_inner());
- if player.is_some(){return 4}
- let Ok(next)=Player::new(rate,channels,bytes) else{return 6};
- *player=Some(next);
- unsafe{out.write_unaligned(HANDLE)};0
-}}
-fn header(h: u64, ptr: *mut u8, size: u32, op: u32) -> u32 {
-    if ptr.is_null() || size < 48 {
-        return 11;
-    }
-    with_player(h, |p| {
-        // SAFETY: the header, data and flags are owned by the game until queued.
-        unsafe {
-            let flags = ptr.add(24).cast::<u32>();
-            let old = flags.read_unaligned();
-            if old & 16 != 0 {
-                return PLAYING;
-            }
-            match op {
-                0 => flags.write_unaligned(old | 2),
-                1 => flags.write_unaligned(old & !2),
-                _ => {
-                    if old & 2 == 0 {
-                        return UNPREPARED;
-                    }
-                    if old & 12 != 0 {
-                        return 8;
-                    }
-                    let data = ptr.cast::<*const u8>().read_unaligned();
-                    let len = ptr.add(8).cast::<u32>().read_unaligned() as usize;
-                    let stride = p.bytes * p.ring.channels();
-                    if data.is_null() || !len.is_multiple_of(stride) {
-                        return 11;
-                    }
-                    if (len / stride) as u64 > p.ring.room() {
-                        return 7;
-                    }
-                    let raw = std::slice::from_raw_parts(data, len);
-                    let frames: Vec<f32> = if p.bytes == 2 {
-                        raw.as_chunks::<2>()
-                            .0
-                            .iter()
-                            .map(|b| i16::from_le_bytes(*b) as f32 / 32768.)
-                            .collect()
-                    } else {
-                        raw.as_chunks::<4>()
-                            .0
-                            .iter()
-                            .map(|b| f32::from_le_bytes(*b))
-                            .collect()
-                    };
-                    if !p.ring.push(&frames) {
-                        return 7;
-                    }
-                    flags.write_unaligned((old | 16) & !1);
-                    p.pending.push_back((ptr as usize, p.ring.written()));
-                }
-            }
-            0
-        }
-    })
-}
-host_fn! {fn waveOutPrepareHeader(h:u64,ptr:*mut u8,size:u32)->u32{header(h,ptr,size,0)}}
-host_fn! {fn waveOutUnprepareHeader(h:u64,ptr:*mut u8,size:u32)->u32{header(h,ptr,size,1)}}
-host_fn! {fn waveOutWrite(h:u64,ptr:*mut u8,size:u32)->u32{header(h,ptr,size,2)}}
-host_fn! {fn waveOutGetPosition(h:u64,ptr:*mut u32,size:u32)->u32{
- if ptr.is_null()||size<8{return 11}
- with_player(h,|p|{
- let n=p.service(false);
- // SAFETY: caller supplied an MMTIME buffer with at least two words.
- unsafe{let (kind,value)=match ptr.read_unaligned(){2=>(2,n),4=>(4,n*(p.bytes*p.ring.channels()) as u64),_=>(1,n*1000/u64::from(p.ring.rate()))};
- ptr.write_unaligned(kind);ptr.add(1).write_unaligned(value as u32);}0
- })
-}}
-host_fn! {fn waveOutReset(h:u64)->u32{with_player(h,|p|{
- let Ok(next)=Player::new(p.ring.rate(),p.ring.channels(),p.bytes) else{return 6};
- p.service(true);*p=next;0
-})}}
-host_fn! {fn waveOutClose(h:u64)->u32{
- if h!=HANDLE{return INVALID}
- let mut lock=PLAYER.lock().unwrap_or_else(|e|e.into_inner());
- let Some(p)=lock.as_mut() else{return INVALID};
- p.service(false);if !p.pending.is_empty(){return PLAYING}
- *lock=None;0
-}}
-pub static FUNCTIONS: &[HostFunction] = host_table! {"winmm.dll":waveOutGetNumDevs,waveInGetDevCapsA,waveOutGetDevCapsA,waveOutGetDevCapsW,waveOutOpen,waveOutPrepareHeader,waveOutUnprepareHeader,waveOutWrite,waveOutGetPosition,waveOutReset,waveOutClose};
+
+#[cfg(not(test))]
+use hn_audio::clock::now;
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn pcm_reaches_ring_and_reset_returns_header() {
-        let mut player = Player::new(48000, 2, 2).unwrap();
-        // No physical device. Exercise the actual guest WAVEHDR path.
-        assert!(player.unit.is_none());
-        player.at = Instant::now();
-        *PLAYER.lock().unwrap() = Some(player);
-        let data = [-32768i16, 16384, 8192, 0];
-        let mut hdr = [0u64; 6];
-        hdr[0] = data.as_ptr() as u64;
-        hdr[1] = 8;
-        let ptr = hdr.as_mut_ptr().cast();
-        assert_eq!(header(HANDLE, ptr, 48, 0), 0);
-        assert_eq!(header(HANDLE, ptr, 48, 2), 0);
-        let mut guard = PLAYER.lock().unwrap();
-        let p = guard.as_mut().unwrap();
-        let mut out = [0.; 4];
-        p.ring.render(&mut out, 2, 0);
-        assert_eq!(out, [-1., 0.5, 0.25, 0.]);
-        p.service(true);
-        assert_eq!(hdr[3] & 19, 3);
-        *guard = None;
+static MADE_UP: AtomicU64 = AtomicU64::new(1);
+#[cfg(test)]
+fn now() -> u64 {
+    MADE_UP.load(Relaxed)
+}
+
+/// Whether it has floats, or the answer to a format that cannot be played.
+///
+/// # Safety
+/// Null, or a `WAVEFORMATEX` with what belongs to it.
+unsafe fn fits(format: *const u8) -> Result<bool, u32> {
+    if format.is_null() {
+        return Err(POINTER);
+    }
+    // SAFETY: the caller's promise.
+    let f = unsafe { Format::read(format as u64) }.map_err(|_| UNSUPPORTED_FORMAT)?;
+    match f.samples {
+        Samples::Pcm16 | Samples::Float if f.channels == CHANNELS => {}
+        _ => return Err(UNSUPPORTED_FORMAT),
+    }
+    // FMOD then takes the rate of `GetMixFormat` and converts by itself.
+    if f.rate != RATE {
+        return Err(NEARLY);
+    }
+    Ok(f.samples == Samples::Float)
+}
+
+// --- IAudioClient ---
+
+host_fn! {
+    /// Shared, without a window for events. Everything else would be a promise that nobody keeps.
+    fn initialize[ctx](_this: u64, mode: u32, flags: u32, _length: i64, _period: i64, format: *const u8, _session: u64) -> u32 {
+        if mode != 0 || flags != 0 {
+            loud_stop(&format!("IAudioClient::Initialize: mode {mode}, flags {flags:#x}"));
+        }
+        // SAFETY: the game's format.
+        match unsafe { fits(format) } {
+            Ok(floats) => FLOATS.store(floats, Relaxed),
+            Err(NEARLY) => return UNSUPPORTED_FORMAT,
+            Err(why) => return why,
+        }
+        if PIECE.load(Relaxed) == 0 {
+            let Some(at) = sound_devices::task_memory(ctx, &[0; FRAMES as usize * MOST_BYTES]) else {
+                return OUT_OF_MEMORY;
+            };
+            PIECE.store(at, Relaxed);
+        }
+        match LINE.get() {
+            // Opening the Mac's output again would cost time and could click.
+            Some(line) => line.clear(),
+            None => {
+                let Some(&(turns, output)) = OUTPUT.get() else {
+                    loud_stop("IAudioClient::Initialize before hn_h1::audio::configure")
+                };
+                let line = Line::open(turns, output, RATE, CHANNELS, report::way("WASAPI"), now());
+                if LINE.set(line).is_err() {
+                    loud_stop("IAudioClient::Initialize on two threads at once");
+                }
+            }
+        }
+        OK
     }
 }
+host_fn! {
+    fn buffer_size(_this: u64, out: *mut u32) -> u32 {
+        if out.is_null() {
+            return POINTER;
+        }
+        // SAFETY: the game's variable.
+        unsafe { out.write_unaligned(FRAMES) };
+        OK
+    }
+}
+host_fn! {
+    fn current_padding(_this: u64, out: *mut u32) -> u32 {
+        if out.is_null() {
+            return POINTER;
+        }
+        let Some(line) = LINE.get() else { return NOT_INITIALIZED };
+        // SAFETY: the game's variable.
+        unsafe { out.write_unaligned(line.waiting(now()) as u32) };
+        OK
+    }
+}
+host_fn! {
+    fn is_format_supported(_this: u64, mode: u32, format: *const u8, closest: *mut u64) -> u32 {
+        const SHARED: u32 = 0;
+        if !closest.is_null() {
+            // SAFETY: the game's variable.
+            unsafe { closest.write_unaligned(0) };
+        }
+        if mode != SHARED {
+            return UNSUPPORTED_FORMAT;
+        }
+        // SAFETY: the game's format.
+        unsafe { fits(format) }.err().unwrap_or(OK)
+    }
+}
+/// `WAVEFORMATEXTENSIBLE`, always in this long form, because FMOD reads the speakers at 0x14 without asking for the
+/// length: 2 channels of 32-bit floats, front left and right. Two also on a Mac with more, so that FMOD mixes for stereo.
+const MIX_FORMAT: [u8; 40] = [
+    0xfe, 0xff, 2, 0, 0x80, 0xbb, 0, 0, 0x00, 0xdc, 0x05, 0, 8, 0, 32, 0, 22, 0, 32, 0, 3, 0, 0, 0,
+    3, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71,
+];
+host_fn! {
+    fn mix_format[ctx](_this: u64, out: *mut u64) -> u32 {
+        if out.is_null() {
+            return POINTER;
+        }
+        let format = sound_devices::task_memory(ctx, &MIX_FORMAT);
+        // SAFETY: the game's variable.
+        unsafe { out.write_unaligned(format.unwrap_or(0)) };
+        if format.is_some() { OK } else { OUT_OF_MEMORY }
+    }
+}
+host_fn! {
+    fn device_period(_this: u64, usual: *mut i64, least: *mut i64) -> u32 {
+        for out in [usual, least] {
+            if !out.is_null() {
+                // SAFETY: the game's variables.
+                unsafe { out.write_unaligned(PERIOD) };
+            }
+        }
+        OK
+    }
+}
+/// The output goes on all the time. Between `Stop` and `Start` an empty line is no gap.
+fn fed(yes: bool) -> u32 {
+    let Some(line) = LINE.get() else {
+        return NOT_INITIALIZED;
+    };
+    line.set_fed(yes);
+    OK
+}
+host_fn! { fn start(_this: u64) -> u32 { fed(true) } }
+host_fn! { fn stop(_this: u64) -> u32 { fed(false) } }
+host_fn! {
+    fn get_service[ctx](_this: u64, iid: *const u128, out: *mut u64) -> u32 {
+        if iid.is_null() || out.is_null() {
+            return POINTER;
+        }
+        // SAFETY: the game's id and variable, in its turn.
+        unsafe {
+            out.write_unaligned(0);
+            if iid.read_unaligned() != RENDER_CLIENT {
+                return sound_devices::NO_INTERFACE;
+            }
+            sound_devices::create(ctx, RENDER_CLIENT, &RENDER_METHODS, out)
+        }
+    }
+}
+
+// --- IAudioRenderClient ---
+
+host_fn! {
+    /// `frames` can be 0. The first call after `Initialize` takes all, and FMOD writes nothing into it, so it is empty.
+    fn get_buffer(_this: u64, frames: u32, out: *mut *mut u8) -> u32 {
+        if out.is_null() {
+            return POINTER;
+        }
+        let Some(line) = LINE.get() else { return NOT_INITIALIZED };
+        let free = u64::from(FRAMES).saturating_sub(line.waiting(now()));
+        // SAFETY: the game's variable, and the block of `FRAMES` frames that `initialize` made.
+        unsafe {
+            if u64::from(frames) > free {
+                out.write_unaligned(null_mut());
+                return TOO_LARGE;
+            }
+            let piece = PIECE.load(Relaxed) as *mut u8;
+            piece.write_bytes(0, frames as usize * MOST_BYTES);
+            HANDED_OUT.store(frames, Relaxed);
+            out.write_unaligned(piece);
+        }
+        OK
+    }
+}
+host_fn! {
+    fn release_buffer(_this: u64, frames: u32, flags: u32) -> u32 {
+        if flags != 0 {
+            loud_stop(&format!("IAudioRenderClient::ReleaseBuffer: flags {flags:#x}"));
+        }
+        let Some(line) = LINE.get() else { return NOT_INITIALIZED };
+        if frames > HANDED_OUT.swap(0, Relaxed) {
+            return INVALID_SIZE;
+        }
+        let now = now();
+        let piece = PIECE.load(Relaxed);
+        let floats = FLOATS.load(Relaxed);
+        let mut part = [0.0f32; 480 * CHANNELS];
+        let mut done = 0;
+        while done < frames as usize {
+            let n = (frames as usize - done).min(480);
+            for (k, to) in part[..n * CHANNELS].iter_mut().enumerate() {
+                let at = done * CHANNELS + k;
+                // SAFETY: inside the frames that `get_buffer` handed out.
+                *to = unsafe {
+                    if floats {
+                        (piece as *const f32).add(at).read_unaligned()
+                    } else {
+                        f32::from((piece as *const i16).add(at).read_unaligned()) / 32768.0
+                    }
+                };
+            }
+            // There is room for a whole second. Only an output that asks for nothing while FMOD opens it again and
+            // again could fill that, and then nobody hears this piece either.
+            line.write(&part[..n * CHANNELS], now);
+            done += n;
+        }
+        OK
+    }
+}
+
+/// Methods that FMOD never calls.
+macro_rules! never_called {
+    ($($call:ident: $name:literal),* $(,)?) => {$(
+        unsafe extern "C-unwind" fn $call(_: *mut GuestCtx) {
+            loud_stop(concat!("unfinished function AudioSes.dll!", $name))
+        }
+    )*};
+}
+never_called! {
+    latency: "IAudioClient::GetStreamLatency", reset: "IAudioClient::Reset",
+    event_handle: "IAudioClient::SetEventHandle",
+}
+macro_rules! methods {
+    ($of:literal: $($name:literal => $call:ident),* $(,)?) => {
+        [$(HostFunction { dll: "AudioSes.dll", name: concat!($of, "::", $name), call: $call, finished: true }),*]
+    };
+}
+// In the order of Microsoft's `audioclient.h`.
+static CLIENT_METHODS: [HostFunction; 15] = methods! { "IAudioClient":
+    "QueryInterface" => query_interface, "AddRef" => add_ref, "Release" => release,
+    "Initialize" => initialize, "GetBufferSize" => buffer_size, "GetStreamLatency" => latency,
+    "GetCurrentPadding" => current_padding, "IsFormatSupported" => is_format_supported,
+    "GetMixFormat" => mix_format, "GetDevicePeriod" => device_period, "Start" => start, "Stop" => stop,
+    "Reset" => reset, "SetEventHandle" => event_handle, "GetService" => get_service,
+};
+static RENDER_METHODS: [HostFunction; 5] = methods! { "IAudioRenderClient":
+    "QueryInterface" => query_interface, "AddRef" => add_ref, "Release" => release,
+    "GetBuffer" => get_buffer, "ReleaseBuffer" => release_buffer,
+};
+
+// --- WinMM ---
+
+host_fn! { fn waveOutGetNumDevs() -> u32 { 1 } }
+host_fn! { fn waveInGetDevCapsA() -> u32 { 2 } }
+/// FMOD's WinMM output is never taken, so hn-win32's "no such device" is right for the rest.
+pub static FUNCTIONS: &[HostFunction] =
+    host_table! {"winmm.dll":waveOutGetNumDevs,waveInGetDevCapsA};
+
+#[cfg(test)]
+mod tests;

@@ -1,4 +1,4 @@
-//! the user's own game files, only read, and a private folder that is gone after the test.
+//! The player's own files, only read, and a private folder that is gone after the test.
 #![allow(dead_code)]
 use hn_menu::*;
 use std::{
@@ -10,10 +10,7 @@ use std::{
 /// Halo Couch's project folder. `HN_HALO_FOLDER` names another one.
 pub fn halo() -> PathBuf {
     std::env::var_os("HN_HALO_FOLDER").map_or_else(
-        || {
-            Path::new(&std::env::var_os("HOME").unwrap())
-                .join("Desktop/Projects/Halo")
-        },
+        || Path::new(&std::env::var_os("HOME").unwrap()).join("Desktop/Projects/Halo"),
         PathBuf::from,
     )
 }

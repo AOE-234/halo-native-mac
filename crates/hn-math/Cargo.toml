@@ -1,6 +1,6 @@
 [package]
 name = "hn-math"
-description = "The 22 C-runtime maths functions Halo 3 imports, and Intel's two reciprocal estimates"
+description = "The 22 C-runtime maths functions the games import, and Intel's two reciprocal estimates"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"

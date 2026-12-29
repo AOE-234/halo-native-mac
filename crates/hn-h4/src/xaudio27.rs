@@ -21,6 +21,10 @@ pub const CLSID_XAUDIO2_DEBUG: [u8; 16] = [
 pub const IID_IXAUDIO2: [u8; 16] = [
     0x58, 0x1f, 0xcf, 0x8b, 0xe7, 0x9f, 0x83, 0x45, 0x8a, 0xc6, 0xe2, 0xad, 0xc4, 0x65, 0xc8, 0xbb,
 ];
+/// DirectSound, `{3901CC3F-84B5-4FA4-BA35-AA8172B8A09B}`: the engine's second way to sound, when XAudio has no output.
+pub const CLSID_DIRECTSOUND: [u8; 16] = [
+    0x3f, 0xcc, 0x01, 0x39, 0xb5, 0x84, 0xa4, 0x4f, 0xba, 0x35, 0xaa, 0x81, 0x72, 0xb8, 0xa0, 0x9b,
+];
 pub const IID_IUNKNOWN: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
 
 /// `XAUDIO2_DEVICE_DETAILS`: two names of 256 characters, a role and a `WAVEFORMATEXTENSIBLE`, packed.
@@ -227,13 +231,17 @@ unsafe fn create(ctx: *mut GuestCtx, out: u64) -> u32 {
 }
 
 host_fn! {
-    /// `ole32.dll`'s: XAudio 2.7 here, every other class as before.
+    /// `ole32.dll`'s: XAudio 2.7 here, a no for DirectSound, which there is none of, and every other class as before.
+    /// The engine takes the no and goes on in silence.
     fn CoCreateInstance[ctx](class: u64, outer: u64, context: u32, interface: u64, out: u64) -> u32 {
         const NO_AGGREGATION: u32 = 0x8004_0110;
+        const NOT_REGISTERED: u32 = 0x8004_0154;
         // SAFETY: the game's two class numbers, 16 bytes each.
         let read = |at: u64| (at != 0).then(|| unsafe { (at as *const [u8; 16]).read_unaligned() });
-        let ours = matches!(read(class), Some(CLSID_XAUDIO2 | CLSID_XAUDIO2_DEBUG));
-        if !ours {
+        let class_is = read(class);
+        let ours = matches!(class_is, Some(CLSID_XAUDIO2 | CLSID_XAUDIO2_DEBUG));
+        let refused = class_is == Some(CLSID_DIRECTSOUND);
+        if !ours && !refused {
             let Some(other) = adapter().other_classes else {
                 loud_stop("CoCreateInstance for an unknown class");
             };
@@ -247,6 +255,9 @@ host_fn! {
         }
         // SAFETY: the game's pointer.
         unsafe { (out as *mut u64).write_unaligned(0) };
+        if refused {
+            return NOT_REGISTERED;
+        }
         if outer != 0 {
             return NO_AGGREGATION;
         }

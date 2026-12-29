@@ -2,10 +2,11 @@
 //! A timer worker only signals an event under k32_dlk. It never touches
 //! a guest pointer, guest context, or the turn scheduler.
 use super::*;
+use hn_win32::timer_clock;
 use std::{
     collections::BTreeMap,
     sync::{Mutex, mpsc},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 #[repr(C)]
@@ -72,8 +73,10 @@ host_fn! {fn LoadLibraryExW[ctx](name:u64,file:u64,flags:u32)->u64{
  kernel!(ctx,"LoadLibraryW",&[name])
 }}
 
+#[derive(Clone, Copy)]
 struct Arm {
-    at: Instant,
+    /// By [`timer_clock`].
+    at: Duration,
     period: Duration,
     generation: u64,
 }
@@ -102,9 +105,11 @@ fn run_timer(h: u64, rx: mpsc::Receiver<Arm>, current: Arc<AtomicU64>) {
             }
             continue;
         };
-        match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+        match rx.recv_timeout(at.saturating_sub(timer_clock())) {
             Ok(new) => next = Some(new),
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            // The game stood still meanwhile, and the timer with it.
+            Err(mpsc::RecvTimeoutError::Timeout) if timer_clock() < at => {}
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 locked(|| unsafe {
                     // CloseHandle joins the worker before recycling its event.
@@ -117,7 +122,7 @@ fn run_timer(h: u64, rx: mpsc::Receiver<Arm>, current: Arc<AtomicU64>) {
                 next = if period.is_zero() {
                     None
                 } else {
-                    let now = Instant::now();
+                    let now = timer_clock();
                     Some(Arm {
                         at: if at + period > now {
                             at + period
@@ -150,7 +155,7 @@ host_fn! {fn SetWaitableTimer[ctx](h:u64,due:*const i64,period:i32,callback:u64,
  let due=unsafe{due.read_unaligned()};
  let ticks=if due<0{due.unsigned_abs()}else{(due as u64).saturating_sub(unsafe{k32_filetime_now()})};
  let delay=Duration::new(ticks/10_000_000,(ticks%10_000_000)as u32*100);
- let Some(at)=Instant::now().checked_add(delay)else{return fail(ctx,87)};
+ let Some(at)=timer_clock().checked_add(delay)else{return fail(ctx,87)};
  let map=TIMERS.lock().unwrap_or_else(|e|e.into_inner());
  let Some(timer)=map.get(&h)else{return fail(ctx,6)};
  let generation=timer.generation.fetch_add(1,Ordering::AcqRel).wrapping_add(1);

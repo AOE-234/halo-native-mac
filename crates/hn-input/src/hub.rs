@@ -16,9 +16,9 @@ use std::{
 /// One connection of one controller. A controller that comes back gets a new one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DeviceId(u64);
-#[cfg(test)]
 impl DeviceId {
-    pub(crate) fn for_tests(n: u64) -> Self {
+    /// For the tests of a menu.
+    pub fn made_up(n: u64) -> Self {
         Self(n)
     }
 }
@@ -79,9 +79,9 @@ pub struct DeviceStatus {
     /// Whether one is down now.
     pub held: bool,
 }
-#[cfg(test)]
 impl DeviceStatus {
-    pub(crate) fn for_tests() -> Self {
+    /// For the tests of a menu, which have no [`Hub`].
+    pub fn made_up() -> Self {
         Self {
             id: DeviceId(0),
             name: String::new(),

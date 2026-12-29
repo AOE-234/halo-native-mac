@@ -1,0 +1,7 @@
+# the shadow mask between two splits, only on the highest quality, 0.12 seconds into the mission: pipeline not built ahead (found by hand on 29 December)
+# words: --engine halo2 --smooth --mode 1 --map 31 --insertion 0 --mission -1 --players 1 --seed 4660 --end-tick 1500 --width 1920 --height 1080 --quality 2
+60,0,32768,0,0,0,0,0,0
+66,0,0,0,0,0,0,0,0
+300,0,0,0,0,0,32767,0,0
+600,0,0,0,0,0,0,12000,0
+780,0,0,0,0,0,0,0,0

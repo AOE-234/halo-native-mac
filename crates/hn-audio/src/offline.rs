@@ -3,7 +3,7 @@ use crate::{
     engine::{Engine, Mixer},
     ring::Ring,
 };
-use hn_abi::{GuestCtx, HostResult};
+use hn_abi::GuestCtx;
 use std::sync::Arc;
 
 pub struct Offline {
@@ -12,11 +12,11 @@ pub struct Offline {
 }
 
 impl Offline {
-    pub(crate) fn new(engine: Arc<Engine>) -> HostResult<Self> {
-        Ok(Self {
+    pub(crate) fn new(engine: Arc<Engine>) -> Self {
+        Self {
             engine,
             mixer: Mixer::default(),
-        })
+        }
     }
 
     /// The game address of the `IXAudio2`.

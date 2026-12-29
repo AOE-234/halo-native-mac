@@ -1,4 +1,4 @@
-//! Every Halo 4 map the user can play, from Halo Couch's list (`HALO/work/catalog/curation/maps.tsv`). Films are left out.
+//! Every Halo 4 map the player can play, from Halo Couch's list (`HALO/work/catalog/curation/maps.tsv`). Films are left out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Campaign,

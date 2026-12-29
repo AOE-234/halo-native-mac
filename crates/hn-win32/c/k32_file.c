@@ -503,15 +503,17 @@ static void h_CreateIoCompletionPort(y0_ctx* c) {
     pthread_mutex_unlock(&k32_dlk);
     RET(c, port ? port : k32_handle_add(p));
 }
+// The game's clock for the limits of waits: it stands still while a loaded match waits to be played (time.rs).
+uint64_t k32_uptime_ns(void);
 static int iocp_pop(hobj* p, uint32_t ms, uint64_t* out) {
     pthread_mutex_lock(&k32_dlk);
     struct timespec rel = { ms / 1000, (long)(ms % 1000) * 1000000 };
-    uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    uint64_t start = k32_uptime_ns();
     while (!p->data) {
         if (ms == 0) { pthread_mutex_unlock(&k32_dlk); return 0; }
         if (ms == 0xffffffffu) k32_sleep(&iocp_cv, &k32_dlk, NULL);
         else {
-            uint64_t el = clock_gettime_nsec_np(CLOCK_MONOTONIC) - start;
+            uint64_t el = k32_uptime_ns() - start;
             if (el >= (uint64_t)ms * 1000000ull) { pthread_mutex_unlock(&k32_dlk); return 0; }
             uint64_t left = (uint64_t)ms * 1000000ull - el;
             rel.tv_sec = (time_t)(left / 1000000000ull);
@@ -729,7 +731,11 @@ static int move_file_host(const char* a, const char* b, int replace) {
     if (!busy && exists && !same) busy = open_without_share((uint64_t)dst.st_dev, dst.st_ino, 4);
     pthread_mutex_unlock(&file_m);
     if (busy) { SETERR(32); return 0; }
-    if (rename(a, b)) {
+    // Another thread may have made the target since we looked: macOS looks again and renames in one step. A disk that cannot
+    // do that (ENOTSUP) gets the ordinary way.
+    int failed = replace || same ? -1 : renamex_np(a, b, RENAME_EXCL);
+    if (failed && (replace || same || errno == ENOTSUP)) failed = rename(a, b);
+    if (failed) {
         SETERR(errno == ENOENT ? missing_err(b) : k32_errno(errno));
         return 0;
     }
@@ -847,13 +853,9 @@ static int find_emit(hobj* o, uint8_t* out) {
     memcpy(out + 32, &lo, 4);
     if (o->wide) k32_u2w(f->name, (uint16_t*)(out + 44), 260);
     else {
-        uint16_t w[260];
-        k32_u2w(f->name, w, 260);
-        int bad = 0;
-        size_t i = 0;
-        for (; w[i] && i < 259; i++) { uint8_t ch; if (!k32_w_to_acp(w[i], &ch)) { ch = '?'; bad = 1; } out[44 + i] = ch; }
-        out[44 + i] = 0;
-        (void)bad;
+        // As CreateFileA and the others take it: UTF-8.
+        _Static_assert(sizeof f->name <= 260, "it fits, with its zero");
+        memcpy(out + 44, f->name, strlen(f->name));
     }
     return 1;
 }

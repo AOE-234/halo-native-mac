@@ -641,7 +641,6 @@ static void user_init(void) {
 }
 static const locdef* user_loc(void) { pthread_once(&user_once, user_init); return user_locdef; }
 static const locdef* ui_loc(void) { pthread_once(&user_once, user_init); return ui_locdef[0]; }
-static __thread uint32_t thread_ui;
 static const locdef* loc_by_lcid(uint32_t lcid) {
     if (lcid == 0x400 || lcid == 0x800 || lcid == 0 || lcid == 0xc00 || lcid == 0x1000 || lcid == 0x1400) return user_loc();
     if (lcid == 0x7f) return &locs[NLOCS - 1];
@@ -812,7 +811,7 @@ static int locale_info(const locdef* L, uint32_t type, void* out, int cap, int w
 }
 static void h_GetLocaleInfoA(y0_ctx* c) { RET(c, (uint32_t)locale_info(loc_by_lcid((uint32_t)c->rcx), (uint32_t)c->rdx, (void*)c->r8, (int32_t)c->r9, 0)); }
 static void h_GetLocaleInfoEx(y0_ctx* c) { RET(c, (uint32_t)locale_info(loc_by_name((const uint16_t*)c->rcx), (uint32_t)c->rdx, (void*)c->r8, (int32_t)c->r9, 1)); }
-static void h_GetThreadUILanguage(y0_ctx* c) { RET(c, thread_ui ? thread_ui : ui_loc()->lcid & 0xffff); }
+static void h_GetThreadUILanguage(y0_ctx* c) { RET(c, ui_loc()->lcid & 0xffff); }
 
 static const struct { uint32_t code; const char* msg; } sysmsg[] = {
     { 0, "The operation completed successfully." }, { 1, "Incorrect function." }, { 2, "The system cannot find the file specified." },

@@ -6,16 +6,19 @@
 //! ```
 //! `TEXTS_FOLDER` holds the texts the engines compile when they start, as `tools/step0-shaders/d3dcompile_audit.py` saves
 //! them, and `COMPILED_FOLDER` their compiled form. Writes `pipelines.json` (every map), `starter.json` (the first map
-//! played: h100, m10) and `shaders.pack` (the shaders both need), which `hn-build convert` reads.
+//! played: h100, m10) and `shaders.pack` (the shaders both need), which `hn-build convert` reads, and `left-out.tsv`,
+//! what the rules did not list, for `checks/left-out.py`.
 //!
 //! * **ODST:** Halo 3's rules with ODST's record layouts (`build.rs`) and the passes ODST adds (`odst_rules.rs`).
 //! * **Reach:** its own tag records (`reach_tags.rs`), tables (`reach_tables.rs`) and rules (`reach_rules.rs`).
 //!
 //! There is no recording of either game, so nothing here was compared with one. What guards the lists instead: a tag
-//! kind, vertex type, blend mode or numbered shader without a rule stops the program, and `unused_shaders` in the file
-//! says for every compiled shader that no pipeline uses where it sits.
+//! kind, vertex type, blend mode or numbered shader without a rule stops the program, and every compiled shader that no
+//! pipeline uses is left out by a name that says where it sits.
 mod coverage;
 mod layouts;
+#[path = "../../hn-pipelines/src/left_out.rs"]
+mod left_out;
 #[allow(dead_code)]
 #[path = "../../hn-pipelines/src/list.rs"]
 mod list;
@@ -222,7 +225,6 @@ fn odst_json(
     json!({
         "schema": 1,
         "engine": "halo3odst",
-        "complete": true,
         "startup_texts": texts,
         "maps": only.map_or(maps, |m| &maps[m..=m]),
         "rules": BTreeMap::from(Rule::ALL),
@@ -294,9 +296,8 @@ fn odst(folder: &Path, texts: &Path, compiled: &Path, out: &Path) -> Result<()> 
     let unused = coverage::Unused::new(&codes, &sources, all.pipelines.keys());
     let (notes, vertex, pixel) = startup_shaders(&ODST_TEXTS, texts, compiled, &mut codes)?;
     rules::text(&vertex, &pixel, &mut all);
-    let mut layouts = layouts::Layouts::default();
     for (desc, uses) in std::mem::take(&mut all.pipelines) {
-        let desc = layouts.as_drawn(desc, &codes)?;
+        let desc = layouts::as_asked(desc, &codes)?;
         all.pipelines.entry(desc).or_default().merge(uses);
     }
     let starter = names
@@ -309,6 +310,9 @@ fn odst(folder: &Path, texts: &Path, compiled: &Path, out: &Path) -> Result<()> 
         &odst_json(&all, &names, &notes, &unused, None),
     )?;
     let first = odst_json(&all, &names, &notes, &unused, Some(starter));
+    let mut kinds = unused.and(&all.skipped);
+    left_out::bare_shapes(left_out::bound(all.pipelines.keys()), &mut kinds);
+    left_out::write(&out.join("left-out.tsv"), &kinds)?;
     write(&out.join("starter.json"), &first)?;
     println!(
         "ODST: {} pipelines from {} maps, {} in h100; {} startup texts; {packed} shaders used, {} not",

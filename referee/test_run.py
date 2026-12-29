@@ -33,12 +33,12 @@ for program in (
 for program in (
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     f"{run.DESKTOP}/Projects/Smash Native/target/debug/build-script-build",
-    f"{run.DESKTOP}/Projects/build-tools/build-lock.zsh",
+    f"{run.DESKTOP}/Projects/prev Pan Fix/tools/build-lock.zsh",
     "/usr/bin/python3",
 ):
     assert not run.is_game(program), program
 
-# Hidden runs do not mind interactive keyboard use. They mind his games, before and during the run.
+# Hidden runs do not mind the player at the keyboard. They mind his games, before and during the run.
 with mac(0):
     assert run.in_the_way(False, 180) == "" and run.must_stop(False) == ""
     assert "in use" in run.in_the_way(True, 120) and "using" in run.must_stop(True)

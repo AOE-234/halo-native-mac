@@ -110,6 +110,88 @@ fn keys(m: &[u8]) -> Result<BTreeSet<(Key, [u8; 50])>> {
     }
     Ok(found)
 }
+/// What a map's pieces hand to their shaders: the class of the shader, the kind of the vertices (0 for the level, 4 for
+/// models, whose vertices follow bones), and whether a second stream with the light map comes along.
+pub type Piece = ([u8; 4], u32, bool);
+/// Every kind of piece in a map, and how many there are of it.
+pub fn pieces(m: &[u8]) -> Result<BTreeMap<Piece, usize>> {
+    let start = word(m, 16)?;
+    let base = word(m, start)?.checked_sub(40).ok_or("map base")?;
+    // An empty list has no address.
+    let tag = |a: usize, len: usize| -> Result<&[u8]> {
+        if len == 0 {
+            return Ok(&[]);
+        }
+        let p = start + a.checked_sub(base).ok_or("tag address")?;
+        Ok(m.get(p..p + len).ok_or("tag past end")?)
+    };
+    let rows = tag(base + 40, word(m, start + 12)? * 32)?
+        .as_chunks::<32>()
+        .0;
+    let class = |id: usize| -> Result<[u8; 4]> {
+        let row = rows
+            .iter()
+            .find(|r| word(&r[..], 12).is_ok_and(|n| n == id));
+        let [a, b, c, d, ..] = *row.ok_or("a piece with an unknown shader")?;
+        Ok([d, c, b, a])
+    };
+    let mut found = BTreeMap::new();
+    let mut add = |piece| *found.entry(piece).or_default() += 1;
+    let mut models = 0;
+    for row in rows {
+        let data = word(row, 20)?;
+        match &row[..4] {
+            b"2dom" => {
+                let t = tag(data, 232)?;
+                let (shaders, regions) = (word(t, 220)?, word(t, 208)?);
+                let shaders = tag(word(t, 224)?, 32 * shaders)?.as_chunks::<32>().0;
+                for region in tag(word(t, 212)?, 48 * regions)?.as_chunks::<48>().0 {
+                    let parts = tag(word(region, 40)?, 132 * word(region, 36)?)?;
+                    for part in parts.as_chunks::<132>().0 {
+                        let n = usize::from(u16::from_le_bytes([part[4], part[5]]));
+                        let shader = shaders.get(n).ok_or("a part with no shader")?;
+                        add((class(word(shader, 12)?)?, word(part, 84)? as u32, false));
+                        models += 1;
+                    }
+                }
+            }
+            b"rncs" => {
+                let t = tag(data, 1452)?;
+                for section in tag(word(t, 1448)?, 32 * word(t, 1444)?)?
+                    .as_chunks::<32>()
+                    .0
+                {
+                    let (from, size, address) =
+                        (word(section, 0)?, word(section, 4)?, word(section, 8)?);
+                    let own = m.get(from..from + size).ok_or("a section past the end")?;
+                    let at = |a: usize, len: usize| -> Result<&[u8]> {
+                        if len == 0 {
+                            return Ok(&[]);
+                        }
+                        let p = a.checked_sub(address).ok_or("section address")?;
+                        Ok(own.get(p..p + len).ok_or("past the section")?)
+                    };
+                    let bsp = at(word(own, 0)?, 268)?;
+                    let lights = at(word(bsp, 264)?, 32 * word(bsp, 260)?)?;
+                    for light in lights.as_chunks::<32>().0 {
+                        let materials = at(word(light, 24)?, 256 * word(light, 20)?)?;
+                        for material in materials.as_chunks::<256>().0 {
+                            let kind = word(material, 176)? as u32 & 0xffff;
+                            add((class(word(material, 12)?)?, kind, word(material, 200)? != 0));
+                        }
+                    }
+                }
+            }
+            // The first Halo's own form of a model. The Mac's maps have none.
+            b"edom" => return Err("a model of the old form".into()),
+            _ => {}
+        }
+    }
+    if models == 0 {
+        return Err("no models".into());
+    }
+    Ok(found)
+}
 #[derive(Debug, Clone, Copy, PartialOrd, Ord, PartialEq, Eq, serde::Serialize)]
 pub struct Surface {
     pub pixel: ShaderId,

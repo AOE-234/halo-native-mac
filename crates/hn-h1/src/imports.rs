@@ -5,6 +5,7 @@ use hn_abi::{
     GuestCtx, GuestFn, HostFunction, Win32Host, call_guest, host_fn, host_table, loud_stop,
 };
 use hn_win32::Windows;
+use std::io::Write as _;
 use std::sync::OnceLock;
 
 macro_rules! names {
@@ -85,7 +86,7 @@ host_fn! {fn _recalloc[ctx](ptr:u64,count:u64,size:u64)->u64{
  kernel!(ctx,"HeapReAlloc",&[heap,8,ptr,n])
 }}
 host_fn! {fn CoInitialize[ctx](reserved:u64)->u32{shared!(ctx,"ole32.dll","CoInitializeEx",&[reserved,2]) as u32}}
-host_fn! {fn GetTickCount64()->u64{unsafe{clock_gettime_nsec_np(libc::CLOCK_MONOTONIC)/1_000_000}}}
+host_fn! {fn GetTickCount64()->u64{hn_win32::tick_count_ms()}}
 host_fn! {fn GetProcessAffinityMask[ctx](h:u64,p:*mut u64,s:*mut u64)->u32{
  if h!=u64::MAX||p.is_null()||s.is_null(){kernel!(ctx,"SetLastError",&[6]);return 0}
  let n=std::thread::available_parallelism().map_or(1,usize::from).min(64);
@@ -98,7 +99,7 @@ host_fn! {fn GetDriveTypeA(root:*const u8)->u32{
  if path.first().is_some_and(|c|c.eq_ignore_ascii_case(&b'c'))&&path.get(1)==Some(&b':'){3}else{1}
 }}
 host_fn! {fn OutputDebugStringW(msg:*const u16){
- if !msg.is_null(){let units=unsafe{crate::crt::wide(msg)};eprintln!("[CE] {}",String::from_utf16_lossy(units));}
+ if !msg.is_null(){let units=unsafe{crate::crt::wide(msg)};let _ = writeln!(std::io::stderr(), "[CE] {}",String::from_utf16_lossy(units));}
 }}
 host_fn! {fn D3DPERF_SetMarker(_color:u32,_name:u64){/* no performance capture */}}
 host_fn! {fn D3DPERF_EndEvent()->i32{-1}}
@@ -205,6 +206,15 @@ pub fn functions(extra: &[HostFunction]) -> Vec<HostFunction> {
     result.extend_from_slice(gdi::DELETE);
     result.extend_from_slice(gdi::RELEASE);
     result.extend_from_slice(streams::CLOSE);
+    // Bink loads it by name when it makes its own sound (bink2w64 2af49). The function is the same as in the 2.9 that
+    // the other engines bring along.
+    let create = hn_audio::XAUDIO2_9REDIST
+        .iter()
+        .find(|f| f.name == "XAudio2Create");
+    result.extend(create.map(|&f| HostFunction {
+        dll: "XAudio2_8.dll",
+        ..f
+    }));
     for &f in audio::FUNCTIONS {
         if !result
             .iter()
@@ -214,9 +224,6 @@ pub fn functions(extra: &[HostFunction]) -> Vec<HostFunction> {
         }
     }
     result
-}
-unsafe extern "C" {
-    fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64;
 }
 
 /// Bind after hn-eh is available. Missing exception hooks are a boot error,

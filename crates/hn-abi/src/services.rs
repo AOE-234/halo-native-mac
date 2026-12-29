@@ -122,11 +122,24 @@ pub trait ImageLoader: Send + Sync {
 
 // --- hn-win32 ---
 
+/// What an import from another of the game's own files gets in place of the function it names.
+#[derive(Clone, Copy, Debug)]
+pub enum InFront {
+    /// Ours. It can reach the one behind it with [`ImageLoader::export`].
+    Ours(HostFunction),
+    /// Another function of the same file.
+    Export(&'static str),
+}
+
 /// Windows functions and game memory.
 pub trait Win32Host: Send + Sync {
     /// The function behind an import. Every import gets one: those not written yet stop by name when called. `None`
     /// means that nobody has heard of it, and loading fails.
     fn function(&self, dll: &str, name: &str) -> Option<HostFunction>;
+    /// For an import from a file that is loaded and converted, which nearly always gets that file's own function: `None`.
+    fn in_front_of(&self, _dll: &str, _name: &str) -> Option<InFront> {
+        None
+    }
     /// Whole pages of zeroed game memory, anywhere in [`HEAP`](crate::memory::HEAP) or at a fixed place.
     fn allocate(
         &self,
@@ -160,13 +173,15 @@ pub trait ShaderArchive: Send + Sync {
     fn count(&self) -> usize;
     /// The pipeline, or a stop that prints its full description. Nothing else is ever drawn in its place.
     fn require(&self, desc: &PipelineDesc) -> Pipeline {
-        self.find(desc).unwrap_or_else(|| {
-            stop(
-                EXIT_MISSING_PIPELINE,
-                &format!("pipeline not built ahead: {desc:?}"),
-            )
-        })
+        self.find(desc)
+            .unwrap_or_else(|| stop(EXIT_MISSING_PIPELINE, &not_built_ahead(desc)))
     }
+}
+
+/// How a missing pipeline is written down, in the stop and in the list of what a match left out: all that the list
+/// builders need to add it.
+pub fn not_built_ahead(desc: &PipelineDesc) -> String {
+    format!("pipeline not built ahead: {desc:?}")
 }
 
 // --- hn-d3d11 ---

@@ -15,19 +15,21 @@
 //! * [`AudioOutput::Silent`] (`--mute`) differs only behind the ring: see [`output`].
 //! * **The hook for the Waves files** is XAudio2's own: the game puts an effect object of its own in a voice's effect
 //!   chain, and its `Process` calls `WavesFX_Process` through a pointer from `GetProcAddress`. [`effects`] makes that call
-//!   and times it. As soon as the converted files are loaded, nothing here has to change.
+//!   and times it.
 //! * What XAudio2 can do and this cannot stops by name: xWMA and XMA sound, passes of 1024 frames, the volume meter and
 //!   `CreateFX`, more than 8 channels.
 //!
 //! Not known, so decided here: rates change along straight lines, and levels change over one pass. The reverb is our own
 //! ([`reverb`]).
-mod clock;
+pub mod clock;
 mod com;
 pub mod coreaudio;
+pub mod device;
 pub mod dsp;
 pub mod effects;
 mod engine;
 mod guest;
+pub mod line;
 mod offline;
 pub mod output;
 pub mod pacer;
@@ -40,7 +42,7 @@ pub mod x3d;
 pub use com::{XAUDIO2_9REDIST, hresult};
 pub use offline::Offline;
 pub use report::{Spread, TurnReport};
-pub use ring::set_user_volume;
+pub use ring::{set_user_volume, user_volume};
 
 use engine::Engine;
 use hn_abi::{AudioHost, HostResult, ImageLoader, TurnScheduler, Win32Host, services::AudioOutput};
@@ -84,7 +86,8 @@ impl XAudioHost {
     }
 
     /// Makes this the sound of the game. Call once, before any game code runs. An error if there is one already.
-    pub fn install(self, output: AudioOutput) -> HostResult<&'static Self> {
+    pub fn install(mut self, output: AudioOutput) -> HostResult<&'static Self> {
+        self.stats = report::way("XAudio2");
         if INSTALLED.set((self, output)).is_err() {
             return Err("the game already has its sound".to_string().into());
         }
@@ -102,7 +105,8 @@ impl XAudioHost {
 
     /// An engine without a mixer thread: whoever has it takes the passes. For checks and recordings. Call with the turn.
     pub fn create_offline(&self) -> HostResult<Offline> {
-        Offline::new(Engine::create(self.services, self.stats.clone(), None)?)
+        let engine = Engine::create(self.services, self.stats.clone(), None)?;
+        Ok(Offline::new(engine))
     }
 }
 

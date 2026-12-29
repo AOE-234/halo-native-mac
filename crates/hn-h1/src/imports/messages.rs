@@ -1,11 +1,11 @@
 //! The one-window game pump. Message timers are delivered by the calling
 //! thread, never by a macOS callback. Waits release the game turn via Sleep.
 use super::*;
-use hn_win32::user32::WINDOW;
+use hn_win32::{tick_count_ms, timer_clock, user32::WINDOW};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, VecDeque},
-    time::{Duration, Instant},
+    time::Duration,
 };
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -22,7 +22,8 @@ struct Message {
 }
 const _: () = assert!(std::mem::size_of::<Message>() == 48);
 struct Timer {
-    at: Instant,
+    /// By [`timer_clock`], as every time here.
+    at: Duration,
     period: Duration,
     callback: u64,
 }
@@ -39,7 +40,7 @@ fn message(h: u64, id: u32, w: u64, l: u64) -> Message {
         id,
         w,
         l,
-        time: (unsafe { clock_gettime_nsec_np(libc::CLOCK_MONOTONIC) } / 1_000_000) as u32,
+        time: tick_count_ms() as u32,
         ..Default::default()
     }
 }
@@ -54,7 +55,7 @@ fn post(m: Message) -> bool {
 }
 fn peek(window: u64, min: u32, max: u32, remove: bool, mask: u32) -> Option<Message> {
     PUMP.with_borrow_mut(|pump| {
-        let now = Instant::now();
+        let now = timer_clock();
         let Pump { posts, timers, .. } = pump;
         for (&(hwnd, id), t) in timers {
             if now >= t.at
@@ -109,7 +110,7 @@ host_fn! {fn SetTimer[ctx](h:u64,id:u64,ms:u32,callback:u64)->u64{
  PUMP.with_borrow_mut(|p|{
  let mut id=id;
  if h==0&&!p.timers.contains_key(&(h,id)){p.serial=p.serial.wrapping_add(1).max(1);id=p.serial}
- p.timers.insert((h,id),Timer{at:Instant::now()+period,period,callback});
+ p.timers.insert((h,id),Timer{at:timer_clock()+period,period,callback});
  id.max(1)
  })
 }}
@@ -119,7 +120,7 @@ host_fn! {fn WaitMessage[ctx]()->u32{
 }}
 host_fn! {fn MsgWaitForMultipleObjects[ctx](n:u32,handles:u64,all:u32,ms:u32,mask:u32)->u32{
  if n>63||(n!=0&&handles==0){fail(ctx,87);return u32::MAX}
- let start=Instant::now();
+ let start=timer_clock();
  loop{
  let event=mask!=0&&peek(0,0,0,false,mask).is_some();
  if n!=0&&(all==0||event){
@@ -127,7 +128,7 @@ host_fn! {fn MsgWaitForMultipleObjects[ctx](n:u32,handles:u64,all:u32,ms:u32,mas
  if r!=258{return r}
  }
  if event&&(all==0||n==0){return n}
- if ms!=u32::MAX&&start.elapsed()>=Duration::from_millis(ms.into()){return 258}
+ if ms!=u32::MAX&&timer_clock()-start>=Duration::from_millis(ms.into()){return 258}
  kernel!(ctx,"Sleep",&[1]);
  }
 }}

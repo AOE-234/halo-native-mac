@@ -6,8 +6,8 @@ convert/flow.py loses these when the index's limit is out of its sight (sign-ext
 checked at all). The places are read from the table in the DLL: as many as the `cmp index, N` / `ja` before it says, up
 to the table of bytes that indexes it if there is one, and otherwise for as long as they stay inside the function. A
 place too few would stop loudly in the game, because the converted code still computes the address and looks it up. A
-jump of any other shape stays unanswered, and the build stops on it as before. The integrator should move this into
-convert/flow.py.
+jump of any other shape stays unanswered, and the build stops on it as before. It has not been moved into
+convert/flow.py, where it would belong.
 """
 
 import bisect

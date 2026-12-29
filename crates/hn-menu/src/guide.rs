@@ -70,7 +70,7 @@ impl Room {
             && self.party.seats.len() >= 3
     }
     pub fn mission_tip(&self) -> Option<&'static str> {
-        if self.plan.mode().id != "campaign" || self.party.seats.len() < 2 {
+        if self.film || self.plan.mode().id != "campaign" || self.party.seats.len() < 2 {
             return None;
         }
         match (self.plan.game().id.as_str(), self.plan.level().id) {

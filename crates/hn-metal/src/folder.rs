@@ -1,11 +1,8 @@
 //! A folder of ready-built pipelines, in one of two forms. One archive: `<game>.package` and `archive/`. Several, because
 //! one archive cannot hold a large game: `manifest.json`, and per shard a folder with the same two things. Everything is
 //! confirmed here without touching Metal; [`Archive::open_all`](crate::archive::Archive::open_all) then takes it as one.
-use crate::{Res, archive::Confirmed, stamp::Stamp};
-use hn_shaders::{
-    package::Package,
-    sha256::{Digest, confirm_file},
-};
+use crate::{Res, archive::Confirmed, sealed::Sealed, seen::Seen, stamp::Stamp};
+use hn_shaders::sha256::{Digest, sha256};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -13,11 +10,14 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const MANIFEST: &str = "manifest.json";
+pub const MANIFEST: &str = "manifest.json";
 const SCHEMA: u32 = 1;
 /// In a bundle the package sum covers the body. The checked magic and
 /// embedded digest account for every other byte. Legacy manifests hash the entire file.
 const BUNDLE: u32 = 2;
+
+type Built = Res<(Confirmed, Sealed)>;
+type Shards = Vec<(Confirmed, Sealed)>;
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -87,11 +87,8 @@ fn only_package(dir: &Path) -> Res<String> {
     }
 }
 
-fn package(path: &Path) -> Res<Package> {
-    Package::read(&read(path)?).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-fn shard(root: &Path, s: Shard, os: &str, app: &str, schema: u32) -> Res<(Confirmed, Package)> {
+fn shard(root: &Path, s: Shard, want: (&str, &str), schema: u32, seen: &Seen) -> Built {
+    let (os, app) = want;
     let dir = root.join(inside(&s.dir)?);
     let (name, sums) = match (s.sha256, s.package) {
         (Sums::Files(sums), Some(name)) => (name, sums),
@@ -119,8 +116,7 @@ fn shard(root: &Path, s: Shard, os: &str, app: &str, schema: u32) -> Res<(Confir
         }
     }
     let packed = dir.join(inside(&name)?);
-    let raw = read(&packed)?;
-    let package = Package::read(&raw).map_err(|e| format!("{}: {e}", packed.display()))?;
+    let package = Sealed::open(&packed, seen)?;
     for (file, sum) in &sums {
         let path = dir.join(inside(file)?);
         let sum = Digest::parse(sum)
@@ -129,7 +125,7 @@ fn shard(root: &Path, s: Shard, os: &str, app: &str, schema: u32) -> Res<(Confir
             let got = if schema == BUNDLE {
                 package.digest
             } else {
-                hn_shaders::sha256::sha256(&raw)
+                sha256(&package.file)
             };
             if got != sum {
                 return Err(format!(
@@ -138,31 +134,31 @@ fn shard(root: &Path, s: Shard, os: &str, app: &str, schema: u32) -> Res<(Confir
                 ));
             }
         } else if *file != archive {
-            confirm_file(&path, sum)?;
+            seen.confirm(&path, sum)?;
         } else if sum != stamp.checksum {
-            // Its bytes are confirmed against the stamp's sum by `Confirmed::new`, once.
+            // Its bytes are confirmed against the stamp's sum by `Confirmed::seen`, once.
             return Err(format!(
                 "{}: the manifest and the stamp disagree, not opened",
                 path.display()
             ));
         }
     }
-    drop(raw);
-    if package.names() != s.pipelines {
+    let names = package.count()?.1;
+    if names != s.pipelines {
         return Err(format!(
             "{}: {} pipelines, the manifest says {}",
             dir.display(),
-            package.names(),
+            names,
             s.pipelines
         ));
     }
-    let confirmed = Confirmed::new(&dir.join("archive"), &package, os, app)?;
+    let confirmed = Confirmed::seen(&dir.join("archive"), package.digest, os, app, seen)?;
     Ok((confirmed, package))
 }
 
-fn manifest(list: &Path) -> Res<Manifest> {
+fn parse(list: &Path, raw: &[u8]) -> Res<Manifest> {
     let manifest: Manifest =
-        serde_json::from_slice(&read(list)?).map_err(|e| format!("{}: {e}", list.display()))?;
+        serde_json::from_slice(raw).map_err(|e| format!("{}: {e}", list.display()))?;
     let total: usize = manifest
         .shards
         .iter()
@@ -190,7 +186,7 @@ pub fn parts(dir: &Path) -> Res<Vec<(PathBuf, PathBuf)>> {
     if !list.is_file() {
         return Ok(vec![(dir.to_owned(), dir.join(only_package(dir)?))]);
     }
-    let manifest = manifest(&list)?;
+    let manifest = parse(&list, &read(&list)?)?;
     let part = |s: Shard| {
         let own = dir.join(inside(&s.dir)?);
         let package = match &s.package {
@@ -202,29 +198,49 @@ pub fn parts(dir: &Path) -> Res<Vec<(PathBuf, PathBuf)>> {
     manifest.shards.into_iter().map(part).collect()
 }
 
+/// Whether there is an archive here at all, whole or not.
+pub fn holds_archives(dir: &Path) -> bool {
+    let package = |f: std::fs::DirEntry| f.path().extension().is_some_and(|e| e == "package");
+    dir.join(MANIFEST).is_file()
+        || fs::read_dir(dir).is_ok_and(|mut all| all.any(|f| f.is_ok_and(package)))
+}
+
 /// Every archive of the folder with its package. Any file that is not what was built refuses the whole folder.
-pub fn confirm(dir: &Path, os: &str, app: &str) -> Res<Vec<(Confirmed, Package)>> {
+pub fn confirm(dir: &Path, os: &str, app: &str) -> Res<Vec<(Confirmed, Sealed)>> {
+    confirm_seen(dir, os, app, &Seen::default())
+}
+
+/// The same, without summing up again what `seen` knows. It then also knows what was good now.
+pub fn confirm_seen(dir: &Path, os: &str, app: &str, seen: &Seen) -> Res<Shards> {
     let list = dir.join(MANIFEST);
     if !list
         .try_exists()
         .map_err(|e| format!("{}: {e}", list.display()))?
     {
-        let package = package(&dir.join(only_package(dir)?))?;
-        let confirmed = Confirmed::new(&dir.join("archive"), &package, os, app)?;
+        let package = Sealed::open(&dir.join(only_package(dir)?), seen)?;
+        let confirmed = Confirmed::seen(&dir.join("archive"), package.digest, os, app, seen)?;
         return Ok(vec![(confirmed, package)]);
     }
-    let manifest = manifest(&list)?;
+    let before = Seen::before(&list);
+    let raw = read(&list)?;
+    let all = shards(dir, parse(&list, &raw)?, os, app, seen)?;
+    // Only a list that everything in the folder was compared with.
+    seen.note(&list, before, sha256(&raw));
+    Ok(all)
+}
+
+fn shards(dir: &Path, manifest: Manifest, os: &str, app: &str, seen: &Seen) -> Res<Shards> {
     let schema = manifest.schema;
     if manifest.shards.len() <= 1 {
         return manifest
             .shards
             .into_iter()
-            .map(|s| shard(dir, s, os, app, schema))
+            .map(|s| shard(dir, s, (os, app), schema, seen))
             .collect();
     }
     let workers = manifest.shards.len().min(8);
     let queue = std::sync::Mutex::new(manifest.shards.into_iter().enumerate());
-    let mut done: Vec<(usize, Res<(Confirmed, Package)>)> = std::thread::scope(|scope| {
+    let mut done: Vec<(usize, Built)> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..workers)
             .map(|_| {
                 scope.spawn(|| {
@@ -235,7 +251,7 @@ pub fn confirm(dir: &Path, os: &str, app: &str) -> Res<Vec<(Confirmed, Package)>
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .next();
                         let Some((i, s)) = next else { break };
-                        mine.push((i, shard(dir, s, os, app, schema)));
+                        mine.push((i, shard(dir, s, (os, app), schema, seen)));
                     }
                     mine
                 })
@@ -258,7 +274,7 @@ pub fn confirm(dir: &Path, os: &str, app: &str) -> Res<Vec<(Confirmed, Package)>
 mod tests {
     use super::*;
     use crate::stamp::Key;
-    use hn_shaders::sha256::sha256;
+    use hn_shaders::package::Package;
 
     struct Folder(PathBuf);
     impl Folder {
@@ -440,14 +456,14 @@ mod tests {
         for dir in std::env::split_paths(&folders) {
             let shards = confirm(&dir, &os, "0.1.0").unwrap();
             let count = shards.len();
-            let entries: usize = shards.iter().map(|s| s.1.entries.len()).sum();
+            let entries: usize = shards.iter().map(|s| s.1.count().unwrap().0).sum();
             let archive = crate::archive::Archive::open_all(&device, shards).unwrap();
             assert_eq!(archive.missing().count(), 0, "{}", dir.display());
             assert_eq!(archive.entries().count(), entries);
             println!(
                 "{}: {count} archives, {entries} pipelines, 0 missing, {:?}",
                 dir.display(),
-                archive.total
+                archive.times().0
             );
         }
     }

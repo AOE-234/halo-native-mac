@@ -1,6 +1,6 @@
 //! The presenter off screen, through the trait, with pictures made by hand. Opens no window.
 use hn_abi::{HostError, Presenter, services::Frame};
-use hn_present::{FrameInfo, MetalPresenter, Mode, Order, Queue, Setup, Texture};
+use hn_present::{FrameInfo, MetalPresenter, Mode, Queue, Setup, Texture};
 use objc2::rc::Retained;
 use objc2_metal::*;
 use std::{
@@ -181,24 +181,6 @@ fn a_picture_in_the_screens_own_order_is_copied_as_it_is() {
 }
 
 #[test]
-fn the_composited_mode_never_lets_the_games_alpha_through() {
-    let q = queue();
-    for format in [MTLPixelFormat::BGRA8Unorm, MTLPixelFormat::RGBA8Unorm] {
-        let (presenter, seen) = off_screen(Setup {
-            mode: Mode::SpaceComposited,
-            ..setup(&q, format)
-        });
-        let t = texture(&q, W, H, format, MTLTextureUsage::ShaderRead);
-        fill(&t, &pixels(9));
-        presenter.present(frame(&t, 0)).unwrap();
-        assert!(
-            seen.lock().unwrap()[0].1
-                == as_screen(&pixels(9), format == MTLPixelFormat::RGBA8Unorm)
-        );
-    }
-}
-
-#[test]
 fn a_picture_that_was_not_agreed_on_is_refused_by_name() {
     let q = queue();
     let (presenter, seen) = off_screen(setup(&q, MTLPixelFormat::RGBA8Unorm));
@@ -280,7 +262,7 @@ fn each_mode_gets_its_layer() {
     for mode in Mode::ALL {
         for (format, plain_copy) in [
             (MTLPixelFormat::RGBA8Unorm, false),
-            (MTLPixelFormat::BGRA8Unorm, mode.opaque()),
+            (MTLPixelFormat::BGRA8Unorm, true),
         ] {
             let presenter = MetalPresenter::on_screen(Setup {
                 mode,
@@ -288,10 +270,7 @@ fn each_mode_gets_its_layer() {
             })
             .unwrap();
             let layer = presenter.layer().unwrap();
-            assert_eq!(
-                (layer.maximumDrawableCount(), layer.isOpaque()),
-                (3, mode.opaque())
-            );
+            assert_eq!((layer.maximumDrawableCount(), layer.isOpaque()), (3, true));
             assert!(layer.displaySyncEnabled() && !layer.presentsWithTransaction());
             assert_eq!(layer.framebufferOnly(), !plain_copy);
             assert_eq!(
@@ -302,65 +281,4 @@ fn each_mode_gets_its_layer() {
     }
     let (off, _) = off_screen(setup(&q, MTLPixelFormat::RGBA8Unorm));
     assert!(off.layer().is_none() && off.next_drawable().is_none());
-}
-
-/// For a Metal 4 queue, which does not keep the order by itself.
-#[test]
-fn with_an_order_a_picture_is_read_only_when_it_is_ready() {
-    let q = queue();
-    let event = || q.device().newSharedEvent().unwrap();
-    let (ready, copied) = (event(), event());
-    let order = Some(Order {
-        ready: ready.clone(),
-        copied: copied.clone(),
-    });
-    let (presenter, seen) = off_screen(Setup {
-        order,
-        ..setup(&q, MTLPixelFormat::RGBA8Unorm)
-    });
-    let t = texture(
-        &q,
-        W,
-        H,
-        MTLPixelFormat::RGBA8Unorm,
-        MTLTextureUsage::ShaderRead,
-    );
-    fill(&t, &pixels(1));
-    std::thread::scope(|s| {
-        // Plays the game's queue, which finishes the picture late.
-        s.spawn(|| {
-            std::thread::sleep(Duration::from_millis(50));
-            // Let go first and complain afterwards, or a failure would leave the other thread waiting for ever.
-            let early = !seen.lock().unwrap().is_empty() || copied.signaledValue() != 0;
-            ready.setSignaledValue(1);
-            assert!(!early, "it did not wait");
-        });
-        presenter.present(frame(&t, 0)).unwrap();
-    });
-    assert!(seen.lock().unwrap()[0].1 == as_screen(&pixels(1), true));
-    assert!(copied.waitUntilSignaledValue_timeoutMS(1, 1000));
-}
-
-#[test]
-fn a_pipeline_from_the_archive_is_used_as_it_is() {
-    let q = queue();
-    let d = hn_present::convert_descriptor(&q.device()).unwrap();
-    let built = q
-        .device()
-        .newRenderPipelineStateWithDescriptor_error(&d)
-        .unwrap();
-    let (presenter, seen) = off_screen(Setup {
-        convert: Some(built),
-        ..setup(&q, MTLPixelFormat::RGBA8Unorm)
-    });
-    let t = texture(
-        &q,
-        W,
-        H,
-        MTLPixelFormat::RGBA8Unorm,
-        MTLTextureUsage::ShaderRead,
-    );
-    fill(&t, &pixels(3));
-    presenter.present(frame(&t, 0)).unwrap();
-    assert!(seen.lock().unwrap()[0].1 == as_screen(&pixels(3), true));
 }

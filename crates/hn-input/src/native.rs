@@ -11,8 +11,9 @@ use crate::{
     PLAYERS, RawPad, Taken, Transport,
     arbiter::Listed,
     button,
+    finding::{Heard, Pair},
     haptics::{Carry, Haptics},
-    mac::{self, Msg, Runner, Told, Which},
+    mac::{self, Classic, Msg, Runner, Told, Which},
     pairing::{Bluetooth, Effect},
     proto::erm::Route,
     seating::Table,
@@ -28,6 +29,7 @@ use objc2::{
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSString, ns_string};
 use objc2_game_controller::*;
 use std::{
+    cell::{Cell, RefCell},
     ptr::{NonNull, null_mut},
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
@@ -126,6 +128,8 @@ struct Shared {
     front: AtomicBool,
     /// Listens while it is not.
     background: AtomicBool,
+    /// Somebody's controller is not there.
+    awaited: AtomicBool,
     runner: OnceLock<Box<dyn Fn(Msg) + Send + Sync>>,
 }
 #[derive(Default)]
@@ -155,6 +159,11 @@ pub struct Native {
     shared: Arc<Shared>,
     watching: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
     keyboard: bool,
+    classic: RefCell<Classic>,
+    /// The guide is open.
+    listening: Cell<bool>,
+    /// The last one to be paired is a Switch 2 controller.
+    pairs_switch_2: Cell<bool>,
 }
 
 /// The framework names a Nintendo controller's buttons by their letters, and every other one's by their place, as on an
@@ -714,6 +723,7 @@ impl Native {
             lit: Mutex::default(),
             front: AtomicBool::new(true),
             background: AtomicBool::new(options.background),
+            awaited: AtomicBool::new(false),
             runner: OnceLock::new(),
         });
         input.set_motor_sink(Some(Box::new(Sink(Arc::downgrade(&shared)))));
@@ -759,6 +769,9 @@ impl Native {
             shared,
             watching: vec![],
             keyboard: options.keyboard_player.is_some(),
+            classic: RefCell::new(Classic::new()),
+            listening: Cell::new(false),
+            pairs_switch_2: Cell::new(false),
         };
         // SAFETY: documented calls. The objects in the announcements are of the class their names promise.
         unsafe {
@@ -774,6 +787,7 @@ impl Native {
             for controller in GCController::controllers() {
                 this.shared.connect(&controller);
             }
+            this.shared.post(Msg::AllListed);
             // AppKit's names, so that this crate need not bring AppKit into tools without a window.
             let (front, back) = (
                 ns_string!("NSApplicationDidBecomeActiveNotification"),
@@ -803,7 +817,7 @@ impl Native {
         this
     }
 
-    /// For settings: dead zones, keys, whose keyboard it is.
+    /// For settings: the controllers that are there, changing players' places, whose keyboard it is.
     pub fn hub(&self) -> &Hub {
         &self.shared.hub
     }
@@ -825,28 +839,54 @@ impl Native {
         self.shared.front.load(SeqCst)
     }
 
-    /// Looks for wireless controllers that are ready to pair, until `stop_looking`. Only when the player asks for it.
-    pub fn look_for_controllers(&self) {
-        // SAFETY: a null handler means that nobody is told when the search ends.
-        unsafe { GCController::startWirelessControllerDiscoveryWithCompletionHandler(None) }
-    }
-    pub fn stop_looking(&self) {
-        // SAFETY: no conditions.
-        unsafe { GCController::stopWirelessControllerDiscovery() }
-    }
-
-    /// Does what a [`Pairing`](crate::pairing::Pairing) guide asks for.
+    /// Does what a [`Pairing`](crate::pairing::Pairing) guide or its [`Finder`](crate::finding::Finder) asks for.
     pub fn carry_out(&self, effect: Effect) {
+        let classic = || self.classic.borrow_mut();
         match effect {
-            Effect::LookForControllers => self.look_for_controllers(),
-            Effect::ListenForSwitch2 => self.shared.post(Msg::Guide(true)),
+            Effect::Listen => {
+                self.listening.set(true);
+                self.shared.post(Msg::Guide(true));
+            }
+            Effect::Search => classic().search(true),
+            Effect::StopSearch => classic().search(false),
+            Effect::Pair(spot) => {
+                let switch_2 = mac::switch_2_callers().iter().any(|c| c.spot == spot);
+                self.pairs_switch_2.set(switch_2);
+                match switch_2 {
+                    true => self.shared.post(Msg::Allow(Some(spot))),
+                    false => classic().pair(spot),
+                }
+            }
+            Effect::Call => classic().call(),
+            Effect::GiveUp => {
+                self.shared.post(Msg::Allow(None));
+                classic().give_up();
+            }
             Effect::StopLooking => {
-                self.stop_looking();
+                self.listening.set(false);
+                classic().stop();
                 self.shared.post(Msg::Guide(false));
             }
             Effect::OpenBluetoothSettings => {
                 mac::open_bluetooth_settings();
             }
+        }
+    }
+    /// What Bluetooth hears, for the guide. Call it at every turn while the guide is open: the search goes on by it.
+    pub fn air(&self) -> Heard {
+        if !self.listening.get() {
+            return Heard::default();
+        }
+        let (mut callers, pair, listed) = self.classic.borrow_mut().look();
+        callers.extend(mac::switch_2_callers());
+        Heard {
+            callers,
+            // For these there is no word of its own: they come, or they do not.
+            pair: match self.pairs_switch_2.get() {
+                true => Pair::Busy,
+                false => pair,
+            },
+            listed,
         }
     }
     /// What is known of the Mac's Bluetooth, for the guide.
@@ -857,6 +897,12 @@ impl Native {
     pub fn set_in_match(&self, on: bool) {
         self.shared.haptics.set_in_match(on);
         self.shared.post(Msg::Match(on));
+    }
+    /// Somebody's controller is not there: wireless ones are listened for more, also while others play.
+    pub fn set_awaited(&self, on: bool) {
+        if self.shared.awaited.swap(on, SeqCst) != on {
+            self.shared.post(Msg::Awaited(on));
+        }
     }
 
     /// # Safety

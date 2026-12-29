@@ -2,10 +2,14 @@
 //! steps, and a small state machine that a menu draws. It knows no Apple type. [`Native`](crate::Native) carries out
 //! the [`Effect`]s, and [`Hub::devices`](crate::Hub::devices) says which controllers there are.
 //!
-//! The steps and their words are Smash Native's controller guide (`ctrl_guide.h`), which the user's friends already know.
-//! macOS pairs Xbox, PlayStation and Switch 1 controllers itself, in System Settings; a Switch 2 controller is paired
-//! by this app; anything on a cable just works.
-use crate::{DeviceId, DeviceStatus, Kind, PLAYERS};
+//! The steps began as Smash Native's controller guide (`ctrl_guide.h`), which the player's friends already know. While the guide
+//! is open this app listens ([`finding`](crate::finding)). It pairs Switch 2 controllers itself. Whether it does so with
+//! PlayStation and Switch 1 ones too is [`PAIRS_CLASSIC`], and each of the two has its own steps. Newer Xbox controllers can be paired only in the Mac's own settings, so their page says
+//! so at once. Anything on a cable just works, and whatever was paired before comes back when its button is pressed.
+use crate::{
+    DeviceId, DeviceStatus, Kind, PLAYERS,
+    finding::{PAIRS_CLASSIC, Spot},
+};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -18,7 +22,7 @@ pub enum Method {
     Cable,
 }
 impl Method {
-    /// The cable first: it is the only way that never needs a mouse.
+    /// The cable first: it is the one way that never fails.
     pub const ALL: [Self; 6] = [
         Self::Cable,
         Self::Xbox,
@@ -28,15 +32,42 @@ impl Method {
         Self::Switch2,
     ];
     pub fn guide(self) -> &'static Guide {
-        // In the order they are declared in.
-        &GUIDES[self as usize]
+        self.guide_for(PAIRS_CLASSIC)
     }
-    fn effects(self) -> &'static [Effect] {
+    /// `classic`: this app pairs PlayStation and Switch 1 controllers itself.
+    pub fn guide_for(self, classic: bool) -> &'static Guide {
         match self {
-            Self::Switch2 => &[Effect::ListenForSwitch2],
-            Self::Cable => &[],
-            _ => &[Effect::LookForControllers],
+            Self::PlayStation if !classic => &ON_THE_MAC[0],
+            Self::SwitchPro if !classic => &ON_THE_MAC[1],
+            Self::JoyCon if !classic => &ON_THE_MAC[2],
+            // In the order they are declared in.
+            _ => &GUIDES[self as usize],
         }
+    }
+    /// Whose steps to show for this kind.
+    pub fn of(kind: Kind) -> Self {
+        match kind {
+            Kind::Xbox | Kind::Xbox360 => Self::Xbox,
+            Kind::DualSense | Kind::DualShock4 => Self::PlayStation,
+            Kind::SwitchPro => Self::SwitchPro,
+            Kind::JoyCons | Kind::JoyConLeft | Kind::JoyConRight => Self::JoyCon,
+            Kind::Switch2Pro
+            | Kind::GameCube
+            | Kind::JoyCons2
+            | Kind::JoyCon2Left
+            | Kind::JoyCon2Right => Self::Switch2,
+            Kind::DualShock3 | Kind::Steam | Kind::Generic | Kind::KeyboardMouse => Self::Cable,
+        }
+    }
+}
+
+/// What to press on a controller that was connected before. Every evening begins with this.
+pub fn wake(kind: Kind) -> &'static str {
+    match Method::of(kind) {
+        Method::Xbox => "Press the Xbox button on it.",
+        Method::PlayStation => "Press the PS button on it.",
+        Method::SwitchPro | Method::Switch2 | Method::JoyCon => "Press any button on it.",
+        Method::Cable => "Turn it on, or plug it in.",
     }
 }
 
@@ -45,6 +76,9 @@ impl Method {
 pub enum Finish {
     /// The player clicks Connect in the Mac's Bluetooth settings. Offer a button for [`Effect::OpenBluetoothSettings`].
     BluetoothSettings,
+    /// This app pairs it through macOS. Nobody has seen that with every controller, so when nothing comes the Mac's settings
+    /// are offered after all.
+    Here,
     ByItself,
 }
 
@@ -64,6 +98,8 @@ pub struct Guide {
     /// A name and what there is to know about it.
     pub notes: &'static [(&'static str, &'static str)],
     pub finish: Finish,
+    /// All of it in one line, for the page that shows every kind.
+    pub brief: &'static str,
 }
 
 const fn step(a: &'static str, b: &'static str, text: &'static str) -> Step {
@@ -95,26 +131,24 @@ static GUIDES: [Guide; 6] = [
         title: "Connect an Xbox controller",
         steps: [
             step(
-                "Press Xbox",
-                "to turn on",
-                "Press the Xbox button to turn it on.",
+                "Plug it in",
+                "to play now",
+                "Plug it into your Mac with its USB cable and press any button. This always works.",
+            ),
+            step(
+                "Or no cable:",
+                "once on the Mac",
+                "Only your Mac itself can connect a newer Xbox controller without a cable. It has to be done once, in its Bluetooth settings.",
             ),
             step(
                 "Hold top button",
-                "until Xbox flashes",
-                "Hold the small round button beside the USB socket on its top edge, until the Xbox button flashes fast.",
-            ),
-            step(
                 "Click Connect",
-                "in Bluetooth",
-                "On your Mac, open System Settings, then Bluetooth. Click Connect next to its name.",
+                "Hold the small round button beside its USB socket until the Xbox button flashes fast. Then click Connect next to its name on the Mac.",
             ),
         ],
-        notes: &[
-            WITH_A_CABLE,
-            ("Next time", "Press the Xbox button. It connects by itself."),
-        ],
+        notes: &[("Next time", "Press the Xbox button. It connects by itself.")],
         finish: Finish::BluetoothSettings,
+        brief: "Plug it in. To play without a cable it has to be connected once on the Mac.",
     },
     Guide {
         method: Method::PlayStation,
@@ -132,9 +166,9 @@ static GUIDES: [Guide; 6] = [
                 "On a PS5 controller, hold PS and Create together until the light flashes. On a PS4 controller, hold PS and Share.",
             ),
             step(
-                "Click Connect",
-                "in Bluetooth",
-                "On your Mac, open System Settings, then Bluetooth. Click Connect next to its name.",
+                "Let go.",
+                "It connects here",
+                "Halo shows its name below, then connects it. If another controller is already connected, use it to pick the new one.",
             ),
         ],
         notes: &[
@@ -142,7 +176,8 @@ static GUIDES: [Guide; 6] = [
             ("Next time", "Press the PS button. It connects by itself."),
             ("A PS3 controller", "It works with a cable only."),
         ],
-        finish: Finish::BluetoothSettings,
+        finish: Finish::Here,
+        brief: "Unplug it. Hold PS and Create until the light flashes. On PS4: PS and Share.",
     },
     Guide {
         method: Method::SwitchPro,
@@ -150,26 +185,27 @@ static GUIDES: [Guide; 6] = [
         title: "Connect a Switch 1 Pro Controller",
         steps: [
             step(
-                "Open Bluetooth",
-                "settings",
-                "On your Mac, open System Settings, then Bluetooth.",
+                "Unplug it",
+                "",
+                "Pull out its cable, if there is one. Keep it away from a Switch that is on.",
             ),
             step(
                 "Hold top button",
                 "until lights flash",
-                "Hold the small round button beside the USB socket on the controller's top edge, until the lights at its bottom flash.",
+                "Hold the small round button beside the USB socket on the controller’s top edge, until the lights at its bottom flash.",
             ),
             step(
-                "Click Connect",
-                "on your Mac",
-                "Click Connect next to Pro Controller on your Mac.",
+                "Let go.",
+                "It connects here",
+                "Halo shows its name below, then connects it. If another controller is already connected, use it to pick the new one.",
             ),
         ],
         notes: &[
             WITH_A_CABLE,
             ("Next time", "Just press any button. It connects by itself."),
         ],
-        finish: Finish::BluetoothSettings,
+        finish: Finish::Here,
+        brief: "Hold the small round button on its top edge until the lights flash.",
     },
     Guide {
         method: Method::JoyCon,
@@ -177,23 +213,24 @@ static GUIDES: [Guide; 6] = [
         title: "Connect a Switch 1 Joy-Con",
         steps: [
             step(
-                "Open Bluetooth",
-                "settings",
-                "On your Mac, open System Settings, then Bluetooth.",
+                "Take it off",
+                "the Switch",
+                "Slide the Joy-Con off the Switch or its grip.",
             ),
             step(
                 "Hold side button",
                 "until lights flash",
-                "Hold the small round button on the Joy-Con's flat side, between the four lights and the SR button on a left one, the SL button on a right one, until its lights flash.",
+                "Hold the small round button on the Joy-Con’s flat side, between the four lights and the SR button on a left one, the SL button on a right one, until its lights flash.",
             ),
             step(
-                "Click Connect",
-                "on your Mac",
-                "Click Connect next to its name on your Mac. Repeat for the other Joy-Con.",
+                "Let go.",
+                "Then the other",
+                "Halo shows its name below, then connects it. If another controller is already connected, use it to pick the new one. Then the other Joy-Con: one at a time.",
             ),
         ],
         notes: &TWO_JOY_CONS,
-        finish: Finish::BluetoothSettings,
+        finish: Finish::Here,
+        brief: "Hold the small round button on the flat side until the lights flash. One at a time.",
     },
     Guide {
         method: Method::Switch2,
@@ -212,12 +249,13 @@ static GUIDES: [Guide; 6] = [
             ),
             step(
                 "Let go.",
-                "It connects",
-                "Let go. It connects automatically. Repeat for the other Joy-Con. Next time, just press any button.",
+                "It connects here",
+                "Halo shows its name below, then connects it. If another controller is already connected, use it to pick the new one. Then the other Joy-Con: one at a time.",
             ),
         ],
         notes: &TWO_JOY_CONS,
         finish: Finish::ByItself,
+        brief: "Hold the small round button until the lights move. Joy-Con 2: one at a time.",
     },
     Guide {
         method: Method::Cable,
@@ -242,13 +280,93 @@ static GUIDES: [Guide; 6] = [
         ],
         notes: &[(
             "Works this way",
-            "Xbox, PlayStation, Switch and Switch 2 controllers, 8BitDo and most other gamepads.",
+            "Xbox, PlayStation, Switch and Switch 2 controllers, 8BitDo, Nintendo’s GameCube adapter and most other gamepads.",
         )],
         finish: Finish::ByItself,
+        brief: "Works with every kind, at once: plug it in and press any button.",
     },
 ];
 
-/// Whether this app can use Bluetooth, which only Switch 2 controllers need. macOS pairs all others without asking.
+const PLUG_IN: Step = step(
+    "Plug it in",
+    "to play now",
+    "Plug it into your Mac with its USB cable and press any button. This always works.",
+);
+/// The same three while only the Mac's own settings pair them.
+static ON_THE_MAC: [Guide; 3] = [
+    Guide {
+        method: Method::PlayStation,
+        tab: "PlayStation",
+        title: "Connect a PS5 or PS4 controller",
+        steps: [
+            PLUG_IN,
+            step(
+                "Or no cable:",
+                "Hold PS + Create",
+                "Unplug it. Hold PS for ten seconds, until its light goes out. Then hold PS and Create until the light flashes. On a PS4 controller: PS and Share.",
+            ),
+            step(
+                "Click Connect",
+                "on the Mac, once",
+                "Open your Mac’s Bluetooth settings with the button below, and click Connect next to its name. This has to be done only once.",
+            ),
+        ],
+        notes: &[
+            ("Next time", "Press the PS button. It connects by itself."),
+            ("A PS3 controller", "It works with a cable only."),
+        ],
+        finish: Finish::BluetoothSettings,
+        brief: "Plug it in. To play without a cable it has to be connected once on the Mac.",
+    },
+    Guide {
+        method: Method::SwitchPro,
+        tab: "Switch Pro",
+        title: "Connect a Switch 1 Pro Controller",
+        steps: [
+            PLUG_IN,
+            step(
+                "Or no cable:",
+                "Hold top button",
+                "Unplug it. Hold the small round button beside the USB socket on its top edge, until the lights at its bottom flash.",
+            ),
+            step(
+                "Click Connect",
+                "on the Mac, once",
+                "Open your Mac’s Bluetooth settings with the button below, and click Connect next to Pro Controller. This has to be done only once.",
+            ),
+        ],
+        notes: &[("Next time", "Just press any button. It connects by itself.")],
+        finish: Finish::BluetoothSettings,
+        brief: "Plug it in. To play without a cable it has to be connected once on the Mac.",
+    },
+    Guide {
+        method: Method::JoyCon,
+        tab: "Joy-Con",
+        title: "Connect a Switch 1 Joy-Con",
+        steps: [
+            step(
+                "Take it off",
+                "the Switch",
+                "Slide the Joy-Con off the Switch or its grip. It has no socket for a cable.",
+            ),
+            step(
+                "Hold side button",
+                "until lights flash",
+                "Hold the small round button on the Joy-Con’s flat side, between the four lights and the SR button on a left one, the SL button on a right one, until its lights flash.",
+            ),
+            step(
+                "Click Connect",
+                "on the Mac, once",
+                "Open your Mac’s Bluetooth settings with the button below, and click Connect next to its name. Then the other Joy-Con. This has to be done only once.",
+            ),
+        ],
+        notes: &TWO_JOY_CONS,
+        finish: Finish::BluetoothSettings,
+        brief: "It has to be connected once on the Mac, in its Bluetooth settings.",
+    },
+];
+
+/// Whether this app can use Bluetooth. Without it a new controller has to be connected in the Mac's own settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Bluetooth {
     #[default]
@@ -266,9 +384,19 @@ pub enum Bluetooth {
 /// Something for [`Native::carry_out`](crate::Native::carry_out).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
-    LookForControllers,
-    /// Uses Bluetooth from this app, so macOS asks the player the first time.
-    ListenForSwitch2,
+    /// Uses Bluetooth from this app, so macOS asks the player the first time. New Switch 2 controllers are heard from here
+    /// on, but not taken.
+    Listen,
+    /// Search for all others too: [`finding`](crate::finding) decides.
+    Search,
+    StopSearch,
+    /// Only what [`Finder`](crate::finding::Finder) gives. Whoever carries it out looks once more whether it may.
+    Pair(Spot),
+    /// Call the one that was paired this moment and has not come. Never any other.
+    Call,
+    /// End a pairing that has not worked. One that has is left alone.
+    GiveUp,
+    /// Ends all of the above.
     StopLooking,
     OpenBluetoothSettings,
 }
@@ -311,17 +439,36 @@ const LATE: Duration = Duration::from_secs(45);
 const WELCOME: Duration = Duration::from_millis(2500);
 
 /// The guide, from opened to closed.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Pairing {
+    /// [`PAIRS_CLASSIC`]. The tests go through both.
+    classic: bool,
     stage: Stage,
     since: Duration,
     method: Option<Method>,
-    /// Every controller that is no newcomer any more.
-    met: Vec<DeviceId>,
-    looking: bool,
+    /// Every controller that is no newcomer any more, and what it was then.
+    met: Vec<(DeviceId, Kind)>,
+}
+
+impl Default for Pairing {
+    fn default() -> Self {
+        Self::new(PAIRS_CLASSIC)
+    }
 }
 
 impl Pairing {
+    pub fn new(classic: bool) -> Self {
+        Self {
+            classic,
+            stage: Stage::Closed,
+            since: Duration::ZERO,
+            method: None,
+            met: vec![],
+        }
+    }
+    pub fn guide_of(&self, method: Method) -> &'static Guide {
+        method.guide_for(self.classic)
+    }
     pub fn stage(&self) -> &Stage {
         &self.stage
     }
@@ -331,7 +478,7 @@ impl Pairing {
     /// The words for the page that is open.
     pub fn guide(&self) -> Option<&'static Guide> {
         match &self.stage {
-            Stage::Connect { method, .. } => Some(method.guide()),
+            Stage::Connect { method, .. } => Some(self.guide_of(*method)),
             _ => None,
         }
     }
@@ -340,7 +487,7 @@ impl Pairing {
     pub fn event(&mut self, event: Event, now: Duration, devices: &[DeviceStatus]) -> Vec<Effect> {
         match event {
             Event::Open if !self.is_open() => {
-                self.met = devices.iter().map(|d| d.id).collect();
+                self.met = devices.iter().map(|d| (d.id, d.kind)).collect();
                 self.go(Stage::Choose, now)
             }
             Event::Choose(method) if self.is_open() => self.connect(method, now),
@@ -373,25 +520,16 @@ impl Pairing {
         )
     }
 
+    /// The page listens from the moment it opens until it is closed, whatever it shows.
     fn go(&mut self, stage: Stage, now: Duration) -> Vec<Effect> {
-        let mut effects = vec![];
-        let connect = match stage {
-            Stage::Connect { method, .. } => method.effects(),
-            _ => &[],
+        let effects = match (self.is_open(), stage != Stage::Closed) {
+            (false, true) => vec![Effect::Listen],
+            (true, false) => {
+                self.met.clear();
+                vec![Effect::StopLooking]
+            }
+            _ => vec![],
         };
-        // The search goes on while somebody is being welcomed: the second Joy-Con comes right after the first.
-        let ends = matches!(stage, Stage::Closed | Stage::Choose) || !connect.is_empty();
-        if self.looking && ends {
-            effects.push(Effect::StopLooking);
-            self.looking = false;
-        }
-        if !connect.is_empty() {
-            effects.extend_from_slice(connect);
-            self.looking = true;
-        }
-        if stage == Stage::Closed {
-            self.met.clear();
-        }
         (self.stage, self.since) = (stage, now);
         effects
     }
@@ -401,11 +539,14 @@ impl Pairing {
         if !self.is_open() {
             return vec![];
         }
-        let fresh = devices.iter().rfind(|d| !self.met.contains(&d.id));
+        let fresh = devices.iter().rfind(|d| {
+            let before = self.met.iter().find(|(id, _)| *id == d.id);
+            before.is_none_or(|(_, kind)| kind.is_sideways() && !d.kind.is_sideways())
+        });
         self.met.clear();
-        self.met.extend(devices.iter().map(|d| d.id));
+        self.met.extend(devices.iter().map(|d| (d.id, d.kind)));
         if let Some(d) = fresh {
-            // A half that joins its pair changes the controller, and is worth a word too.
+            // A half that joins its pair keeps the first one's number. It is worth a word too.
             return self.go(
                 Stage::Found {
                     id: d.id,
@@ -457,33 +598,69 @@ impl Pairing {
         }
     }
 
+    /// Whether the last step for this kind is one on the Mac, with the mouse: always, or because the way here is closed.
+    pub fn needs_mac(&self, bluetooth: Bluetooth) -> bool {
+        let Stage::Connect { method, late } = self.stage else {
+            return false;
+        };
+        match self.guide_of(method).finish {
+            Finish::BluetoothSettings => true,
+            Finish::Here => {
+                late || matches!(
+                    bluetooth,
+                    Bluetooth::Off | Bluetooth::Denied | Bluetooth::NotPossible
+                )
+            }
+            Finish::ByItself => {
+                method == Method::Switch2 && matches!(bluetooth, Bluetooth::Off | Bluetooth::Denied)
+            }
+        }
+    }
+
     /// One sentence for the bottom of the page, when something is in the way.
     pub fn hint(&self, bluetooth: Bluetooth) -> Option<&'static str> {
         let Stage::Connect { method, late } = self.stage else {
             return None;
         };
-        if method == Method::Switch2 {
-            match bluetooth {
-                Bluetooth::Asking => return Some("Your Mac asks about Bluetooth. Click Allow."),
-                Bluetooth::Off => return Some("Bluetooth is off. Turn it on in System Settings."),
-                Bluetooth::Denied => {
-                    return Some(
-                        "Bluetooth is not allowed for this app. Turn it on in System Settings, Privacy & Security, Bluetooth. Or use a cable.",
-                    );
-                }
-                Bluetooth::NotPossible => return Some("Use a cable for this controller."),
-                Bluetooth::On | Bluetooth::Unknown => {}
+        let finish = self.guide_of(method).finish;
+        match bluetooth {
+            _ if method == Method::Cable => {}
+            Bluetooth::Asking => return Some("Your Mac is asking about Bluetooth. Click Allow."),
+            Bluetooth::Off => return Some("Bluetooth is off. Turn it on in System Settings."),
+            Bluetooth::Denied if finish == Finish::ByItself => {
+                return Some(
+                    "Bluetooth isn’t allowed for Halo. Turn it on in System Settings, Privacy & Security, Bluetooth. Or use a cable.",
+                );
             }
+            Bluetooth::NotPossible if finish == Finish::ByItself => {
+                return Some("Use a cable for this controller.");
+            }
+            Bluetooth::Denied | Bluetooth::NotPossible if finish == Finish::Here => {
+                return Some(match method {
+                    // It has no socket for one.
+                    Method::JoyCon => {
+                        "Bluetooth isn’t allowed for Halo, so connect it in your Mac’s Bluetooth settings."
+                    }
+                    _ => {
+                        "Bluetooth isn’t allowed for Halo, so connect it in your Mac’s Bluetooth settings. Or use a cable."
+                    }
+                });
+            }
+            _ => {}
         }
         late.then_some(match method {
             Method::Cable => {
                 "Still nothing? Try another cable: some only charge. Or try another USB socket."
             }
+            Method::Xbox => "Still nothing? A cable always works.",
             Method::Switch2 => {
                 "Still nothing? Charge it for a moment, then hold the round button again. A cable works too."
             }
+            Method::JoyCon => {
+                "Still nothing? Repeat step 2 until the lights flash. Or connect it once in your Mac’s Bluetooth settings."
+            }
             _ => {
-                "Still nothing? If the controller is in the Bluetooth list already, forget it there and start again. A cable works too."
+                "Still nothing? Repeat step 2 until the light flashes. Or connect it once in your Mac’s Bluetooth settings. A cable works too."
             }
         })
     }
@@ -512,32 +689,52 @@ mod tests {
     }
     fn device(n: u64, kind: Kind, player: Option<usize>, presses: u32, held: bool) -> DeviceStatus {
         DeviceStatus {
-            id: DeviceId::for_tests(n),
+            id: DeviceId::made_up(n),
             name: kind.name().into(),
             kind,
             player,
             presses,
             held,
-            ..DeviceStatus::for_tests()
+            ..DeviceStatus::made_up()
         }
     }
 
     #[test]
     fn every_kind_has_a_guide_of_its_own() {
-        for method in Method::ALL {
-            let guide = method.guide();
+        for (method, classic) in Method::ALL
+            .into_iter()
+            .flat_map(|m| [(m, false), (m, true)])
+        {
+            let guide = method.guide_for(classic);
             assert_eq!(guide.method, method);
             for step in guide.steps {
                 assert!(!step.short[0].is_empty() && step.text.ends_with('.'));
             }
             assert!(!guide.notes.is_empty());
-            // Only what macOS pairs itself ends in its settings.
+            // Only what this app cannot pair at all begins with the Mac's settings.
+            let by_the_mac = matches!(
+                method,
+                Method::PlayStation | Method::SwitchPro | Method::JoyCon
+            );
             assert_eq!(
                 guide.finish == Finish::BluetoothSettings,
-                method.effects() == [Effect::LookForControllers]
+                method == Method::Xbox || by_the_mac && !classic
             );
+            // Then it says so, and names the way that is open now.
+            if guide.finish == Finish::BluetoothSettings {
+                assert!(guide.brief.contains("on the Mac") && !guide.brief.contains("here"));
+                let said: String = guide.steps.iter().map(|s| s.text).collect();
+                assert!(
+                    said.contains("once") && said.contains("cable"),
+                    "{method:?}"
+                );
+            }
+            // The player's controllers are never to be forgotten anywhere, and no page asks for that.
+            let said = guide.steps.iter().map(|s| s.text);
+            let said = said.chain(guide.notes.iter().map(|n| n.1));
+            assert!(said.chain([guide.brief]).all(|t| !t.contains("forget")));
         }
-        // The one way that needs no mouse is offered first, and nobody is sent to play with half a pair.
+        // The one way that always works is offered first, and nobody is sent to play with half a pair.
         assert_eq!(Method::ALL[0], Method::Cable);
         for joy_cons in [Method::JoyCon, Method::Switch2] {
             assert_eq!(joy_cons.guide().notes[0].0, "Halo needs both Joy-Cons");
@@ -549,28 +746,23 @@ mod tests {
         let mut p = Pairing::default();
         let old = device(1, Kind::Xbox, Some(0), 7, true);
         assert_eq!(p.event(Event::Choose(Method::Xbox), at(0), &[]), []);
-        assert!(
-            p.event(Event::Open, at(0), std::slice::from_ref(&old))
-                .is_empty()
+        // The page listens as soon as it is there.
+        assert_eq!(
+            p.event(Event::Open, at(0), std::slice::from_ref(&old)),
+            [Effect::Listen]
         );
         assert_eq!(*p.stage(), Stage::Choose);
         // The one who opened it is no newcomer: their buttons work.
         p.update(at(5), std::slice::from_ref(&old));
         assert_eq!(*p.stage(), Stage::Choose);
-        assert_eq!(
-            p.event(Event::Choose(Method::JoyCon), at(10), &[]),
-            [Effect::LookForControllers]
-        );
+        assert_eq!(p.event(Event::Choose(Method::JoyCon), at(10), &[]), []);
         assert_eq!(p.guide().unwrap().tab, "Joy-Con");
         assert_eq!(
             p.event(Event::Settings, at(20), &[]),
             [Effect::OpenBluetoothSettings]
         );
-        // The next page starts another search.
-        assert_eq!(
-            p.event(Event::Turn(1), at(30), &[]),
-            [Effect::StopLooking, Effect::ListenForSwitch2]
-        );
+        // Turning the page neither ends nor starts anything.
+        assert_eq!(p.event(Event::Turn(1), at(30), &[]), []);
         let mut new = device(2, Kind::Switch2Pro, None, 0, false);
         assert!(p.update(at(1000), &[old.clone(), new.clone()]).is_empty());
         assert_eq!(
@@ -592,13 +784,50 @@ mod tests {
             }
         );
         // Then the same page again, for the next friend.
-        assert_eq!(
-            p.update(at(4600), &[old.clone(), new]),
-            [Effect::StopLooking, Effect::ListenForSwitch2]
-        );
+        assert_eq!(p.update(at(4600), &[old.clone(), new]), []);
         assert_eq!(p.guide().unwrap().method, Method::Switch2);
         assert_eq!(p.event(Event::Close, at(5000), &[]), [Effect::StopLooking]);
         assert!(!p.is_open() && p.update(at(6000), &[old]).is_empty());
+    }
+
+    /// Halo needs both, so everybody who connects a new pair goes through this.
+    #[test]
+    fn the_second_joy_con_is_found_too() {
+        for (first, pair, method) in [
+            (Kind::JoyConLeft, Kind::JoyCons, Method::JoyCon),
+            (Kind::JoyCon2Right, Kind::JoyCons2, Method::Switch2),
+        ] {
+            let mut p = Pairing::default();
+            p.event(Event::Open, at(0), &[]);
+            p.event(Event::Choose(method), at(0), &[]);
+            let mut one = device(1, first, None, 0, false);
+            p.update(at(1000), std::slice::from_ref(&one));
+            (one.player, one.presses) = (Some(0), 1);
+            for time in [2000, 5000, 40_000] {
+                p.update(at(time), std::slice::from_ref(&one));
+            }
+            assert!(matches!(p.stage(), Stage::Connect { .. }));
+            // The other half joins it, under the same number.
+            one.kind = pair;
+            let (id, kind) = (one.id, pair);
+            p.update(at(41_000), std::slice::from_ref(&one));
+            assert_eq!(*p.stage(), Stage::Found { id, kind });
+            p.update(at(41_100), std::slice::from_ref(&one));
+            let joined = Stage::Joined {
+                id,
+                kind,
+                player: 0,
+            };
+            assert_eq!(*p.stage(), joined);
+            // Back at the steps, the wait begins anew. "Still nothing?" would have them forget what works.
+            p.update(at(44_000), std::slice::from_ref(&one));
+            p.update(at(60_000), std::slice::from_ref(&one));
+            assert_eq!(p.hint(Bluetooth::On), None);
+            // A pair that is split again is nothing new.
+            one.kind = first;
+            p.update(at(61_000), std::slice::from_ref(&one));
+            assert!(matches!(p.stage(), Stage::Connect { .. }));
+        }
     }
 
     #[test]
@@ -631,22 +860,67 @@ mod tests {
         assert!(!p.is_open());
     }
 
+    /// No page waits for something that cannot come.
     #[test]
-    fn only_switch_2_controllers_ask_for_bluetooth() {
-        let mut p = Pairing::default();
-        p.event(Event::Open, at(0), &[]);
-        p.event(Event::Choose(Method::Xbox), at(0), &[]);
-        assert_eq!(p.hint(Bluetooth::Denied), None);
-        p.event(Event::Choose(Method::Switch2), at(0), &[]);
-        for (state, word) in [
-            (Bluetooth::Asking, "Allow"),
-            (Bluetooth::Off, "off"),
-            (Bluetooth::Denied, "not allowed"),
-            (Bluetooth::NotPossible, "cable"),
-        ] {
-            assert!(p.hint(state).unwrap().contains(word));
+    fn every_page_ends_in_a_way_that_is_open() {
+        let page_of = |classic, method, bluetooth, wait| {
+            let mut p = Pairing::new(classic);
+            p.event(Event::Open, at(0), &[]);
+            p.event(Event::Choose(method), at(0), &[]);
+            p.update(wait, &[]);
+            let words = p.hint(bluetooth).unwrap_or_default();
+            assert!(!words.contains("forget"), "{words}");
+            (p.needs_mac(bluetooth), words)
+        };
+        let page = |method, bluetooth, wait| page_of(true, method, bluetooth, wait);
+        let (soon, late) = (at(1000), LATE);
+        // While only the Mac pairs them, their pages say so at once, whatever Bluetooth says.
+        for method in [Method::PlayStation, Method::SwitchPro, Method::JoyCon] {
+            for state in [Bluetooth::On, Bluetooth::Denied, Bluetooth::NotPossible] {
+                assert_eq!(page_of(false, method, state, soon), (true, ""));
+            }
         }
-        assert_eq!(p.hint(Bluetooth::On), None);
+        // A newer Xbox controller: said at once.
+        assert!(page(Method::Xbox, Bluetooth::On, soon).0);
+        for method in [Method::PlayStation, Method::SwitchPro, Method::JoyCon] {
+            assert_eq!(page(method, Bluetooth::On, soon), (false, ""));
+            let (mac, words) = page(method, Bluetooth::On, late);
+            assert!(mac && words.contains("Mac’s Bluetooth settings"));
+            assert_eq!(words.contains("cable"), method != Method::JoyCon);
+            for closed in [Bluetooth::Off, Bluetooth::Denied, Bluetooth::NotPossible] {
+                let (mac, words) = page(method, closed, soon);
+                let way = ["Mac’s Bluetooth settings", "System Settings"];
+                let named = way.iter().any(|w| words.contains(w));
+                assert!(mac && named, "{method:?} {closed:?}: {words}");
+                assert!(method != Method::JoyCon || !words.contains("cable"));
+            }
+        }
+        for (state, word, mac) in [
+            (Bluetooth::Asking, "Allow", false),
+            (Bluetooth::Off, "off", true),
+            (Bluetooth::Denied, "isn’t allowed", true),
+            (Bluetooth::NotPossible, "cable", false),
+        ] {
+            let said = page(Method::Switch2, state, soon);
+            assert!(said.0 == mac && said.1.contains(word), "{said:?}");
+        }
+        assert_eq!(page(Method::Switch2, Bluetooth::On, soon), (false, ""));
+        // A cable needs none of it.
+        assert_eq!(page(Method::Cable, Bluetooth::Denied, soon), (false, ""));
+        assert!(
+            page(Method::Cable, Bluetooth::On, late)
+                .1
+                .contains("another cable")
+        );
+    }
+
+    #[test]
+    fn every_kind_has_a_button_that_brings_it_back() {
+        for kind in Kind::ALL {
+            assert!(wake(kind).ends_with('.'), "{kind:?}");
+        }
+        assert!(wake(Kind::DualSense).contains("PS button"));
+        assert!(wake(Kind::JoyConLeft).contains("any button"));
     }
 
     #[test]

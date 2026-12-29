@@ -6,13 +6,16 @@
 //! `COMPILED_TEXTS` holds the five shaders that the engine compiles from its own texts, compiled once
 //! (`build/odst-reach/compiled`; Reach's texts are the same). Writes into `OUT_FOLDER`: `pipelines.json` (all maps) and `starter.json` (the map of the crate's starting match), in
 //! the form of `hn-pipelines`' list with three additions: `shaders`, `texts` and `not_listed`; and beside each the
-//! shaders it uses, `pipelines.pack` and `starter.pack`, as `hn-build convert` takes them. Exit 0: done. 1: a problem,
+//! shaders it uses, `pipelines.pack` and `starter.pack`, as `hn-build convert` takes them; and `left-out.tsv`, what the
+//! rules did not list, for `checks/left-out.py`. Exit 0: done. 1: a problem,
 //! named. 2: wrong arguments. The game's files are only read.
 //!
 //! What draws, and how, is in `rules`; what the lists leave out is in each file's `not_listed`.
 mod blend;
 mod dxbc;
 mod engine;
+#[path = "../../hn-pipelines/src/left_out.rs"]
+mod left_out;
 mod map;
 mod rules;
 mod tags;
@@ -20,6 +23,8 @@ mod tags;
 use dxbc::Stage;
 use engine::Engine;
 use hn_abi::pipeline::{ComputeDesc, PipelineDesc, ShaderId};
+use hn_shaders::{dxbc::Dxbc, state};
+use left_out::LeftOut;
 use rules::{Draw, Rule, Uses};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -54,6 +59,8 @@ struct Game {
     layouts: usize,
     /// Has a campaign with films. See `rules::MENU_AFTER_SCENE`.
     films: bool,
+    /// Surfaces that a rule names and this game does not have. Any other missing one is a mistake in a rule.
+    without: &'static [&'static str],
 }
 const GAMES: [Game; 2] = [
     Game {
@@ -61,12 +68,17 @@ const GAMES: [Game; 2] = [
         starter: "wraparound.map",
         layouts: 0xd6_0590,
         films: true,
+        without: &[],
     },
     Game {
         folder: "groundhog",
         starter: "ca_lockout.map",
         layouts: 0xd6_2d40,
         films: false,
+        without: &[
+            "aux_water_interaction_height",
+            "aux_water_interaction_slope",
+        ],
     },
 ];
 
@@ -155,6 +167,8 @@ struct OneMap {
     shaders: BTreeMap<ShaderId, Found>,
     broken: usize,
     draws: rules::List,
+    /// Where each shader sits.
+    seats: BTreeMap<ShaderId, BTreeSet<tags::Seat>>,
     has_tags: bool,
 }
 
@@ -220,6 +234,8 @@ fn one_map(path: &Path, engine: &Engine, films: bool) -> Result<OneMap> {
                 return Err(format!("{name}: shader {id} is listed but not in the file"));
             }
         }
+        let seats = reader.as_ref().map(tags::Reader::places);
+        let seats = seats.transpose().map_err(named)?.unwrap_or_default();
         let has_tags = reader.is_some();
         Ok(OneMap {
             name: name.clone(),
@@ -227,6 +243,7 @@ fn one_map(path: &Path, engine: &Engine, films: bool) -> Result<OneMap> {
             shaders,
             broken,
             draws,
+            seats,
             has_tags,
         })
     })?
@@ -280,6 +297,7 @@ fn compiled_texts(folder: &Path, engine: &Engine) -> Result<Vec<OneMap>> {
             )]),
             broken: 0,
             draws: draws.take().unwrap_or_default(),
+            seats: BTreeMap::new(),
             has_tags: false,
         });
     Ok(maps.collect())
@@ -340,13 +358,15 @@ struct ShaderEntry {
 struct Whole<'a> {
     maps: Vec<&'a OneMap>,
     shaders: BTreeMap<ShaderId, ShaderEntry>,
-    draws: HashMap<Draw, (Uses, usize)>,
+    /// With one bit for each map.
+    draws: HashMap<Draw, (Uses, u128)>,
 }
 
 fn join<'a>(maps: Vec<&'a OneMap>) -> Whole<'a> {
     let mut shaders: BTreeMap<ShaderId, ShaderEntry> = BTreeMap::new();
-    let mut draws: HashMap<Draw, (Uses, usize)> = HashMap::new();
-    for map in &maps {
+    let mut draws: HashMap<Draw, (Uses, u128)> = HashMap::new();
+    assert!(maps.len() <= 128, "one bit for each map");
+    for (number, map) in maps.iter().enumerate() {
         for (&id, f) in &map.shaders {
             shaders
                 .entry(id)
@@ -363,7 +383,7 @@ fn join<'a>(maps: Vec<&'a OneMap>) -> Whole<'a> {
         for (draw, uses) in &map.draws.draws {
             let all = draws.entry(*draw).or_default();
             all.0.extend(uses.iter().copied());
-            all.1 += 1;
+            all.1 |= 1 << number;
         }
     }
     Whole {
@@ -378,8 +398,32 @@ impl Whole<'_> {
         self.shaders.values().filter(|s| s.stage == Stage::Compute)
     }
 
+    /// The draws in order, as the graphics layer asks for them. Two that differ only in what the shader does not read are
+    /// one here.
+    fn asked(&self, engine: &Engine, codes: &Codes) -> Result<Vec<(PipelineDesc, (Uses, u128))>> {
+        let mut draws: Vec<_> = self.draws.iter().collect();
+        draws.sort_unstable_by_key(|(draw, _)| **draw);
+        let mut asked: Vec<(PipelineDesc, (Uses, u128))> = Vec::with_capacity(draws.len());
+        let mut places = HashMap::new();
+        for (draw, (uses, maps)) in draws {
+            let mut desc = draw.desc(engine)?;
+            let vs = Dxbc::parse(code(codes, draw.vs)?)?;
+            state::as_asked(&mut desc.input_layout, &vs)?;
+            let desc = PipelineDesc::Render(Box::new(desc));
+            let place = *places.entry(desc.clone()).or_insert(asked.len());
+            if place == asked.len() {
+                asked.push((desc, Default::default()));
+            }
+            let all = &mut asked[place].1;
+            all.0.extend(uses);
+            all.1 |= maps;
+        }
+        Ok(asked)
+    }
+
     /// Entry by entry, because the list of all maps is too long to build in memory first.
-    fn write(&self, engine: &Engine, texts: &[Text], out: &Path) -> Result<()> {
+    fn write(&self, engine: &Engine, texts: &[Text], codes: &Codes, out: &Path) -> Result<()> {
+        let draws = self.asked(engine, codes)?;
         replace(out, |to| {
             let names: Vec<&str> = self
                 .maps
@@ -409,18 +453,16 @@ impl Whole<'_> {
                 write!(to, "{between}{}", json(&entry)?).map_err(io)?;
                 between = ",\n";
             }
-            let mut draws: Vec<_> = self.draws.iter().collect();
-            draws.sort_unstable_by_key(|(draw, _)| **draw);
-            for (draw, (uses, maps)) in draws {
+            for (desc, (uses, maps)) in draws {
                 let entry = Entry {
-                    desc: PipelineDesc::Render(Box::new(draw.desc(engine)?)),
+                    desc,
                     rules: uses.iter().map(|u| u.0).collect(),
                     tags: uses
                         .iter()
                         .map(|u| String::from_utf8_lossy(&u.1).into_owned())
                         .collect(),
                     fixed: [],
-                    maps: *maps,
+                    maps: maps.count_ones() as usize,
                 };
                 write!(to, "{between}{}", json(&entry)?).map_err(io)?;
                 between = ",\n";
@@ -437,8 +479,8 @@ impl Whole<'_> {
         })
     }
 
-    /// Every shader that the list uses, in the order of their names: its length in 4 bytes, then its bytes.
-    fn write_pack(&self, out: &Path) -> Result<usize> {
+    /// The bytes of every shader that the list uses.
+    fn codes(&self) -> Result<Codes> {
         let mut used: BTreeSet<ShaderId> = self
             .draws
             .keys()
@@ -446,7 +488,7 @@ impl Whole<'_> {
             .flatten()
             .collect();
         used.extend(self.computes().map(|s| s.id));
-        let mut codes = BTreeMap::new();
+        let mut codes = Codes::new();
         for map in &self.maps {
             let here = || {
                 used.iter().filter_map(|id| {
@@ -461,19 +503,44 @@ impl Whole<'_> {
                 })?);
             }
         }
-        replace(out, |to| {
-            for id in &used {
-                let code: &Vec<u8> = codes
-                    .get(id)
-                    .ok_or_else(|| format!("the bytes of shader {id} were not read"))?;
-                let size = u32::try_from(code.len()).map_err(|e| e.to_string())?;
-                to.write_all(&size.to_le_bytes())
-                    .and_then(|()| to.write_all(code))
-                    .map_err(io)?;
+        used.iter().try_for_each(|id| code(&codes, *id).map(drop))?;
+        Ok(codes)
+    }
+
+    /// What the rules tried and could not list, and the shaders that none of them asks for, by the place they sit in.
+    fn left_out(&self) -> LeftOut {
+        let mut all = LeftOut::new();
+        for (why, n) in self.maps.iter().flat_map(|m| &m.draws.skipped) {
+            *all.entry(why.clone()).or_default() += n;
+        }
+        let used: BTreeSet<ShaderId> = self
+            .draws
+            .keys()
+            .flat_map(|d| [Some(d.vs), d.ps])
+            .flatten()
+            .collect();
+        let idle = |s: &&ShaderEntry| s.stage != Stage::Compute && !used.contains(&s.id);
+        for shader in self.shaders.values().filter(idle) {
+            let banks: Vec<_> = self
+                .maps
+                .iter()
+                .filter_map(|m| m.seats.get(&shader.id))
+                .collect();
+            let seats: BTreeSet<_> = banks.iter().copied().flatten().collect();
+            for seat in &seats {
+                *all.entry(format!("unused: {seat}")).or_default() += 1;
             }
-            Ok(())
-        })?;
-        Ok(used.len())
+            if seats.is_empty() {
+                let place = match banks.is_empty() {
+                    true => "outside the shader banks",
+                    false => "in a shader bank, but in no material",
+                };
+                let why = format!("unused: {:?} shader {place}", shader.stage);
+                *all.entry(why).or_default() += 1;
+            }
+        }
+        left_out::bare_shapes(self.draws.keys().map(Draw::bound), &mut all);
+        all
     }
 
     fn summary(&self) {
@@ -501,12 +568,8 @@ impl Whole<'_> {
                 .count();
             println!("  {n:>7}  {text}");
         }
-        let mut skipped: BTreeMap<&str, u64> = BTreeMap::new();
-        for (why, n) in self.maps.iter().flat_map(|m| &m.draws.skipped) {
-            *skipped.entry(why).or_default() += n;
-        }
-        println!("tried by a rule, but the engine cannot draw it:");
-        for (why, n) in skipped {
+        println!("left out:");
+        for (why, n) in self.left_out() {
             println!("  {n:>7}  {why}");
         }
         println!(
@@ -522,6 +585,26 @@ fn io(e: std::io::Error) -> String {
 }
 fn json(value: &(impl Serialize + ?Sized)) -> Result<String> {
     serde_json::to_string(value).map_err(|e| e.to_string())
+}
+
+type Codes = BTreeMap<ShaderId, Vec<u8>>;
+
+fn code(codes: &Codes, id: ShaderId) -> Result<&[u8]> {
+    let code = codes.get(&id).map(Vec::as_slice);
+    code.ok_or_else(|| format!("the bytes of shader {id} were not read"))
+}
+
+/// Every shader in the order of their names: its length in 4 bytes, then its bytes.
+fn write_pack(codes: &Codes, out: &Path) -> Result<()> {
+    replace(out, |to| {
+        for code in codes.values() {
+            let size = u32::try_from(code.len()).map_err(|e| e.to_string())?;
+            to.write_all(&size.to_le_bytes())
+                .and_then(|()| to.write_all(code))
+                .map_err(io)?;
+        }
+        Ok(())
+    })
 }
 
 /// Written beside the old file and moved into place, so a stopped run leaves no half file.
@@ -594,10 +677,12 @@ fn run(game: &Game, collection: &Path, compiled: &Path, out: &Path) -> Result<()
         .into_iter()
         .filter(|s| engine.formats(s).is_none_or(<[u32]>::is_empty))
         .collect();
-    println!(
-        "{}: surfaces of a rule that this game does not have: {unknown:?}",
-        game.folder
-    );
+    if unknown != game.without {
+        return Err(format!(
+            "the rules name surfaces that this game does not have: {unknown:?}, expected {:?}",
+            game.without
+        ));
+    }
 
     let done = read_maps(&paths, &engine, game.films)?;
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
@@ -613,14 +698,17 @@ fn run(game: &Game, collection: &Path, compiled: &Path, out: &Path) -> Result<()
     );
     let whole = join(done.iter().chain(&texts_of_engine).collect());
     for (list, name) in [(&whole, "pipelines"), (&starter, "starter")] {
-        list.write(&engine, &texts, &out.join(format!("{name}.json")))?;
-        let shaders = list.write_pack(&out.join(format!("{name}.pack")))?;
+        let codes = list.codes()?;
+        list.write(&engine, &texts, &codes, &out.join(format!("{name}.json")))?;
+        write_pack(&codes, &out.join(format!("{name}.pack")))?;
         println!(
-            "\n{name}: {} maps, {shaders} shaders packed",
-            list.maps.len()
+            "\n{name}: {} maps, {} shaders packed",
+            list.maps.len(),
+            codes.len()
         );
         list.summary();
     }
+    left_out::write(&out.join("left-out.tsv"), &whole.left_out())?;
     let broken: usize = done.iter().map(|m| m.broken).sum();
     let without: Vec<&str> = done
         .iter()

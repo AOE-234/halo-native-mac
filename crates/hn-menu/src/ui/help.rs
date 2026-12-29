@@ -65,18 +65,21 @@ impl Canvas<'_> {
                 format!("{which}: {action}."),
             );
         }
-        let name = |button: Control, usual: &'static str| {
-            pad.and_then(|d| d.printed(button)).unwrap_or(usual)
+        let trigger = match style.swap_shoulders {
+            false => Control::LeftTrigger,
+            true => Control::LeftShoulder,
+        };
+        // What the controller has not got is not named. For some of it there is another way.
+        let name = |button: Control, usual: &str| match pad {
+            None => Some(usual.to_owned()),
+            Some(d) => {
+                let own = d.printed(button).map(str::to_owned);
+                own.or_else(|| d.stand_in(button, trigger))
+            }
         };
         let (fire, throw) = match style.swap_shoulders {
-            false => (
-                name(Control::RightTrigger, "RT"),
-                name(Control::LeftTrigger, "LT"),
-            ),
-            true => (
-                name(Control::RightShoulder, "RB"),
-                name(Control::LeftShoulder, "LB"),
-            ),
+            false => (name(Control::RightTrigger, "RT"), name(trigger, "LT")),
+            true => (name(Control::RightShoulder, "RB"), name(trigger, "LB")),
         };
         let click = name(Control::RightStick, "RS");
         let (scope, grenade) = match style.classic_scope {
@@ -88,16 +91,18 @@ impl Canvas<'_> {
             Some(_) => "Bottom",
             None => "A",
         };
+        let menu = pad.map_or("Menu", PadLabels::menu_name);
         let keys = [
             (fire, "Fire"),
             (scope, "Scope"),
             (grenade, "Grenade"),
-            (jump, "Jump"),
-            (pad.map_or("Menu", PadLabels::menu_name), "The match menu"),
+            (Some(jump.into()), "Jump"),
+            (Some(menu.into()), "The match menu"),
         ];
-        for (i, (button, what)) in keys.into_iter().enumerate() {
+        let keys = keys.into_iter().filter_map(|(b, what)| Some((b?, what)));
+        for (i, (button, what)) in keys.enumerate() {
             let y = card.y + 116. + i as f64 * 56.;
-            button_sign(button, card.x + 510., y, None);
+            button_sign(&button, card.x + 510., y, None);
             let area = r(card.x + 636., y - 22., 250, 44);
             label(what, area, bright(27).min(22), TEXT);
             self.describe(area, format!("{button}: {what}."));
@@ -124,11 +129,11 @@ impl Canvas<'_> {
                 ),
                 (
                     "A controller stopped?",
-                    "Turn it on again, or press A on another one. The match waits.".into(),
+                    "Turn it on again, or press A or × on another one. The match waits.".into(),
                 ),
             ]
         } else {
-            let join = pad.map_or("A", PadLabels::confirm_name);
+            let join = pad.map_or("A or ×", PadLabels::confirm_name);
             [
                 (
                     "1. Everybody needs a controller",

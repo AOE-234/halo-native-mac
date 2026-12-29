@@ -1,4 +1,4 @@
-//! Checks against the user's own game files, which are never in Git and only read here. `checks/P2.3.zsh` runs these and says
+//! Checks against the player's own files, which are never in Git and only read here. `checks/P2.3.zsh` runs these and says
 //! where the files are.
 use hn_h3::{files, group, listing, maps::MAPS, menu::Menu, presets};
 use hn_mcc::{BLOCK_SIZE, Table, options};
@@ -43,13 +43,13 @@ impl Dll {
 }
 
 #[test]
-#[ignore = "needs the user's game files"]
+#[ignore = "needs the player's files"]
 fn the_engine_and_its_companions_are_the_right_ones() {
     assert_eq!(files::verify_all(&path("HN_COLLECTION")).unwrap().len(), 6);
 }
 
 #[test]
-#[ignore = "needs the user's game files"]
+#[ignore = "needs the player's files"]
 fn the_places_in_the_engine_are_what_we_say() {
     let dll = Dll::open();
     assert!(dll.at(group::PLACE).0.starts_with(&group::STARTS_WITH));
@@ -65,7 +65,7 @@ fn the_places_in_the_engine_are_what_we_say() {
 }
 
 #[test]
-#[ignore = "needs the user's game files"]
+#[ignore = "needs the player's files"]
 fn the_list_of_716_files_can_be_compared() {
     let text = std::fs::read_to_string(path("HN_LISTING")).unwrap();
     let rows = listing::read(&text).unwrap();
@@ -118,7 +118,7 @@ fn the_list_of_716_files_can_be_compared() {
 }
 
 #[test]
-#[ignore = "needs the user's game files"]
+#[ignore = "needs the player's files"]
 fn every_choice_of_the_menu_gives_good_start_options() {
     let menu = Menu::read(&path("HN_MENU")).unwrap();
     let folder = path("HN_COLLECTION").join("halo3");

@@ -136,8 +136,9 @@ const NO_TARGET: BlendTarget = BlendTarget {
     write_mask: 0,
 };
 
-/// Halo 3 has no hull or domain shader. Until a game needs them, whoever builds or draws a pipeline that has one stops
-/// here, exit code 70 (`RenderDesc::hs`).
+/// Metal has no hull or domain stage, so whoever builds or draws a pipeline that has one stops here, exit code 70
+/// (`RenderDesc::hs`). Only Halo 2's lit smoke has them, and [`crate::lit_particles`] turns its draws into other steps
+/// before they get here.
 pub fn stop_on_tessellation(desc: &RenderDesc) {
     if desc.hs.is_some() || desc.ds.is_some() {
         loud_stop(&format!(
@@ -147,7 +148,9 @@ pub fn stop_on_tessellation(desc: &RenderDesc) {
     }
 }
 
-/// The one spelling that equal draws share: two draws need the same pipeline exactly when this is equal.
+/// The one spelling that equal draws share: two draws with an equal one need the same pipeline. Not the other way round:
+/// some that differ here make the same pipeline, such as write mask bits for channels that the target's format has not.
+/// The archive's lookup puts many of those together (`Written::key` in `hn-metal/src/archive.rs`).
 ///
 /// Gone are differences that Direct3D ignores or that change neither the shader nor the pipeline: list or strip, blend
 /// entries for targets that are not there, one blend entry for all or the same one eight times, blend values that are
@@ -335,8 +338,45 @@ pub fn pixel_variant(r: &RenderDesc) -> PixelVariant {
     }
 }
 
+/// Whether a vertex shader takes this element of a layout, and so whether it is part of the pipeline. `named` says
+/// whether the shader has an input of this name and number that comes from a buffer.
+///
+/// By name, with one exception that the builder makes too (hn-build's `by_register`): Halo 3's HUD turbulence shader
+/// calls its position `SV_Position` and is drawn with a layout that says `POSITION`, left bound from an earlier draw.
+pub fn takes(e: &InputElement, named: impl Fn(&str, u32) -> bool) -> bool {
+    named(&e.semantic, e.index)
+        || (e.semantic.eq_ignore_ascii_case("POSITION")
+            && !named("POSITION", e.index)
+            && named("SV_POSITION", e.index))
+}
+
+/// Leaves out of a listed layout what the vertex shader does not take. The graphics layer asks without it (`takes`), so an
+/// entry that kept such an element would never be found. The engines bind one layout for a kind of vertex, whatever the
+/// shader reads. Refused: a place that says "right behind the one before", which would move.
+pub fn as_asked(layout: &mut Vec<InputElement>, vs: &Dxbc) -> Res<()> {
+    if layout.iter().any(|e| e.offset == APPEND) {
+        return Err(format!("vertex shader {}: a layout without places", vs.id));
+    }
+    layout.retain(|e| {
+        takes(e, |semantic, index| {
+            let mut inputs = vs.inputs.iter().filter(|p| p.system_value == 0);
+            inputs.any(|p| p.index == index && p.semantic.eq_ignore_ascii_case(semantic))
+        })
+    });
+    Ok(())
+}
+
 /// The input layout as the converted vertex shader wants it. Same rules as `CreateInputLayout`. `r` is canonical.
 pub fn elements(r: &RenderDesc, vs: &Dxbc) -> Res<Vec<Element>> {
+    elements_drawn(r, vs, None)
+}
+
+/// The same for a draw with this pixel shader. The layout may leave out an input that only fills registers the pixel
+/// shader never reads: Direct3D does not look at that while it draws, and no value would change the picture. The
+/// converted shader leaves those registers undefined. A position is never left out.
+///
+/// Halo CE has one: glass without a light map, drawn with the vertex shader for glass with one (c19e2b).
+pub fn elements_drawn(r: &RenderDesc, vs: &Dxbc, ps: Option<&Dxbc>) -> Res<Vec<Element>> {
     let mut out: Vec<Element> = vec![];
     for e in &r.input_layout {
         let (format, _) = formats::attribute_format(e.format)?;
@@ -361,7 +401,16 @@ pub fn elements(r: &RenderDesc, vs: &Dxbc) -> Res<Vec<Element>> {
         }
     }
     for p in vs.inputs.iter().filter(|p| p.system_value == 0) {
-        if !out.iter().any(|e| e.register == p.register) {
+        let unseen = |ps: &Dxbc| {
+            // The hardware itself reads a position and whatever else has a meaning of its own.
+            let own =
+                |o: &u32| (vs.outputs.iter()).any(|p| p.register == *o && p.system_value != 0);
+            let read =
+                |o: &u32| own(o) || ps.inputs.iter().any(|i| i.register == *o && i.used != 0);
+            vs.handed_on(p.register)
+                .is_some_and(|to| !to.iter().any(read))
+        };
+        if !out.iter().any(|e| e.register == p.register) && !ps.is_some_and(unseen) {
             let (name, n) = (&p.semantic, p.index);
             return Err(format!(
                 "vertex shader {} needs {name}{n}, which the input layout does not give",
@@ -374,7 +423,7 @@ pub fn elements(r: &RenderDesc, vs: &Dxbc) -> Res<Vec<Element>> {
 
 /// A target without alpha reads it as 1 (Direct3D's `X8` formats). Metal stores one, so the colour factors that would
 /// read it are replaced by what they are worth then.
-fn without_target_alpha(t: &BlendTarget) -> BlendTarget {
+pub fn without_target_alpha(t: &BlendTarget) -> BlendTarget {
     const ZERO: u32 = 1;
     const ONE: u32 = 2;
     let fixed = |factor| match factor {
@@ -724,5 +773,91 @@ pub(crate) mod tests {
                 .unwrap_err()
                 .contains("DXGI_FORMAT 25")
         );
+    }
+
+    #[test]
+    fn a_listed_layout_has_only_what_the_shader_takes() {
+        let input = |semantic: &str, index, system_value| Param {
+            semantic: semantic.into(),
+            index,
+            system_value,
+            component: 3,
+            register: 0,
+            mask: 15,
+            used: 15,
+        };
+        let left = |inputs| {
+            let vs = Dxbc {
+                id: ShaderId([1; 16]),
+                stage: Stage::Vertex,
+                version: 0x1_0050,
+                inputs,
+                outputs: vec![],
+                chunks: vec![],
+            };
+            let mut layout = vec![element("POSITION", 6, 0), element("TEXCOORD", 34, 12)];
+            as_asked(&mut layout, &vs).unwrap();
+            layout.iter().map(|e| e.offset).collect::<Vec<_>>()
+        };
+        // Halo 3's water makes its own vertices from their number.
+        assert!(left(vec![input("SV_VertexID", 0, 6)]).is_empty());
+        assert_eq!(left(vec![input("TexCoord", 0, 0)]), [12]);
+        assert!(left(vec![input("TEXCOORD", 1, 0)]).is_empty());
+        assert_eq!(left(vec![input("SV_Position", 0, 0)]), [0]);
+        assert_eq!(
+            left(vec![input("POSITION", 0, 0), input("TEXCOORD", 0, 0)]),
+            [0, 12]
+        );
+    }
+
+    /// A shader that copies inputs 0 and 6 to outputs 0 and 5, and a pixel shader that reads neither. Only the place on
+    /// the screen decides whether the missing input is seen.
+    #[test]
+    fn a_draw_without_the_position_is_refused() {
+        let param = |semantic: &str, register, system_value| Param {
+            semantic: semantic.into(),
+            index: 0,
+            system_value,
+            component: 3,
+            register,
+            mask: 15,
+            used: 15,
+        };
+        let code = [
+            0x1_0050,
+            13, // the version and how many words
+            0x0500_0036,
+            0x0010_20f2,
+            0,
+            0x0010_1e46,
+            0, // mov o0, v0
+            0x0500_0036,
+            0x0010_20f2,
+            5,
+            0x0010_1e46,
+            6,           // mov o5, v6
+            0x0100_003e, // ret
+        ];
+        let code: Vec<u8> = code.iter().flat_map(|w: &u32| w.to_le_bytes()).collect();
+        let shader = |inputs, outputs| Dxbc {
+            id: ShaderId([1; 16]),
+            stage: Stage::Vertex,
+            version: 0x1_0050,
+            inputs,
+            outputs,
+            chunks: vec![(*b"SHEX", &code)],
+        };
+        let vs = |place| {
+            let out = vec![param("SV_Position", 0, place), param("TEXCOORD", 5, 0)];
+            shader(vec![param("POSITION", 0, 0), param("TEXCOORD", 6, 0)], out)
+        };
+        let ps = shader(vec![], vec![]);
+        let mut r = good();
+        r.input_layout = vec![element("POSITION", 6, 0)];
+        assert_eq!(elements_drawn(&r, &vs(1), Some(&ps)).unwrap().len(), 1);
+        r.input_layout.clear();
+        let refused = elements_drawn(&r, &vs(1), Some(&ps)).unwrap_err();
+        assert!(refused.contains("POSITION0"), "{refused}");
+        assert!(elements_drawn(&r, &vs(0), Some(&ps)).unwrap().is_empty());
     }
 }

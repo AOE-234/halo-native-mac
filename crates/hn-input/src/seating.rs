@@ -202,7 +202,7 @@ mod tests {
     use super::*;
 
     fn id(n: u64) -> DeviceId {
-        DeviceId::for_tests(n)
+        DeviceId::made_up(n)
     }
     fn who(name: &str, ids: &[&str]) -> Who {
         Who {

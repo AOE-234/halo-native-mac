@@ -1,6 +1,6 @@
 # Existing Halo ports and decompilations
 
-> Research report by an Opus 5.6 helper, 24 December 2026, unedited. Web claims are leads to check against the linked page or by running them, not proven facts.
+> Research report by an AI helper, 24 December 2026, unedited. Web claims are leads to check against the linked page or by running them, not proven facts.
 
 **Best starting point:** the MIT source in [Installation 08's `i08/` folder](https://github.com/peanutpckrupper/installation08/tree/main/i08). It recompiles six of your seven DLLs ahead of time into C for arm64. Run [Project Reclaimer](https://projectreclaimer.dev/engine) first: this closed-source Mac app already plays five MCC games from a PC copy.
 

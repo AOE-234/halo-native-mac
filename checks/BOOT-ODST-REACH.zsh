@@ -2,7 +2,7 @@
 # BOOT-ODST-REACH: Halo 3: ODST and Halo: Reach as native programs, each started for real, unseen and silent.
 # usage: checks/BOOT-ODST-REACH.zsh PART      parts, in the order they need each other:
 #   lift      converts and compiles both engines again, with exceptions and our rules for groups and pace (minutes)
-#   odst_archive, reach_archive   the pipelines of all maps (6,882; 50,927 in shards), and the startup texts
+#   odst_archive, reach_archive   the pipelines of all maps (6,954; 52,383 in shards), and the startup texts
 #   build     the program
 #   program   what it is linked with, and the licences
 #   tests     format, lints, tests
@@ -48,7 +48,7 @@ tools() {
 
 # As checks/ODST-FULL-ARCHIVE.zsh: its own second part then loads the result in fresh apps.
 part_odst_archive() {
-  local hlsl dxbc build total=6882 next=$B/odst-archive.new out=$B/odst-archive load=$W/odst-load.zsh v
+  local hlsl dxbc build total=6954 next=$B/odst-archive.new out=$B/odst-archive load=$W/odst-load.zsh v
   v=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
   tools odst halo3odst "^ODST: $total pipelines from 11 maps"
   rm -rf $next $W/metallibs; mkdir $next
@@ -77,7 +77,7 @@ part_odst_archive() {
 # The loader wants every file as it was built. The two startup texts files lie beside, and are confirmed by their own seal.
 part_reach_archive() {
   local hlsl dxbc build list=$W/list-reach shards=$W/shards.zsh
-  tools reach haloreach '^Reach: 50927 pipelines from 42 maps'
+  tools reach haloreach '^Reach: 52383 pipelines from 42 maps'
   mv $list/pipelines.json $list/starter.json $B/reach/
   rm -r $list
   # Track 4C's way of cutting, building and loading shards, with our folders.

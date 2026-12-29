@@ -129,7 +129,10 @@ impl Core {
             return Ok(false);
         }
         let (target, reads) = (target.clone(), reads.clone());
-        let ready = self.pipeline(class)?;
+        // One that was not built ahead does not wait: `draw_from` leaves it out.
+        let Some(ready) = self.pipeline(class)? else {
+            return Ok(false);
+        };
         let (Some(pixel), [(slot, _)]) = (&ready.pixel, &ready.slots[..]) else {
             return Ok(false);
         };
@@ -148,7 +151,9 @@ impl Core {
         self.read_by(VS, &ready.first, MTLStages::Vertex, &mut uses);
         self.read_by(PS, pixel, MTLStages::Fragment, &mut uses);
         let first = self.stage_tables(VS, &ready.first)?;
-        let pixel = self.stage_tables(PS, pixel)?;
+        let (Some(first), Some(pixel)) = (first, self.stage_tables(PS, pixel)?) else {
+            return Ok(false);
+        };
         uses.push((corners, MTLStages::Vertex));
         self.later.push(Later {
             serial: self.gpu.serial,

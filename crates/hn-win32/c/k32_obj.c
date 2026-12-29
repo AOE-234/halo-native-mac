@@ -59,8 +59,6 @@ uint64_t k32_handle_add(hobj* o) {
     y0_fatal("handle table full");
 }
 
-uint64_t k32_handle_new(int type) { return k32_handle_add(obj_new(type)); }
-
 hobj* k32_hget(uint64_t h) {
     if (h & 3 || h / 4 >= HMAX || !h) return NULL;
     return handles[h / 4];
@@ -195,8 +193,16 @@ static int acquire(hobj* o, k32_thread* t) {
     return 0;
 }
 
+// The clock that stands still while the Mac sleeps: on Windows too a limit does not count that time.
+// It also stands still while a match that was loaded ahead waits to be played (time.rs).
+uint64_t k32_uptime_ns(void);
+static void uptime(struct timespec* ts) {
+    uint64_t ns = k32_uptime_ns();
+    ts->tv_sec = (time_t)(ns / 1000000000);
+    ts->tv_nsec = (long)(ns % 1000000000);
+}
 static void abs_deadline(struct timespec* ts, uint32_t ms) {
-    clock_gettime(CLOCK_MONOTONIC, ts);
+    uptime(ts);
     ts->tv_sec += ms / 1000;
     ts->tv_nsec += (long)(ms % 1000) * 1000000;
     if (ts->tv_nsec >= 1000000000) { ts->tv_sec++; ts->tv_nsec -= 1000000000; }
@@ -204,7 +210,7 @@ static void abs_deadline(struct timespec* ts, uint32_t ms) {
 
 static int remaining(const struct timespec* dl, struct timespec* rel) {
     struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
+    uptime(&now);
     rel->tv_sec = dl->tv_sec - now.tv_sec;
     rel->tv_nsec = dl->tv_nsec - now.tv_nsec;
     if (rel->tv_nsec < 0) { rel->tv_sec--; rel->tv_nsec += 1000000000; }

@@ -14,6 +14,7 @@ mod exit;
 pub mod hooks;
 mod host;
 pub mod image;
+pub mod loading;
 pub mod memory;
 mod net;
 pub mod pipeline;

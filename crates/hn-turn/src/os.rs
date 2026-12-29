@@ -144,7 +144,8 @@ pub fn wake(address: *mut u32) {
     };
 }
 
-/// Something that happens now and then, to wait for. Lives forever, so that nobody can wait on memory that is gone.
+/// Something that happens now and then, to wait for. It is a static, or shared through an `Arc` by all who use it
+/// (`hn-win32/src/critical.rs` makes one for each wait), so that nobody can wait on memory that is gone.
 #[derive(Default)]
 pub struct Event(AtomicU32);
 impl Event {
@@ -156,7 +157,7 @@ impl Event {
     }
     pub fn happened(&self) {
         self.0.fetch_add(1, AcqRel);
-        // SAFETY: a static, 4 bytes long.
+        // SAFETY: 4 bytes that live as long as `self`.
         unsafe {
             libc::os_sync_wake_by_address_all(
                 self.0.as_ptr().cast(),

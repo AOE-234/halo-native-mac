@@ -57,17 +57,11 @@ impl MemoryRange {
     }
 }
 
-/// One place in an image that holds an address and moves with the image.
+/// One place in an image that holds a 64-bit address and moves with the image (`IMAGE_REL_BASED_DIR64`, the only kind
+/// that 64-bit images use).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Relocation {
     pub rva: u32,
-    pub kind: RelocationKind,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RelocationKind {
-    /// `IMAGE_REL_BASED_DIR64`: add the distance to a 64-bit address. The only kind 64-bit images use.
-    Address64,
 }
 
 /// One live allocation, for the referee's address rule (plan 3): start, size, and the place in the engine that asked.

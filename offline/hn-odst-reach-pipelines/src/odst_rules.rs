@@ -109,12 +109,17 @@ fn odst_engine_rules(index: usize, entry: u8) -> Option<Vec<Screen>> {
     };
     Some(match index - if index >= OWN { OWN } else { 0 } {
         // copy_rgbe_to_rgb: the G-buffer's colours into the lit target, and that into the picture (2a6484, 2c5ad8).
-        7 if index < OWN => full_size(SCREEN, OFF),
-        // The mesh of an outlined thing in the camera's own colour target, with colour off.
+        // The second target of the scene can still be bound (2a657f).
+        7 if index < OWN => [full_size(SCREEN, OFF), full_size(LIT, OFF)].concat(),
+        // The mesh of an outlined thing beside the finished picture: only its depth.
         17 if index < OWN => vec![
             one(Rule::SceneHelper, &[], NO_ALPHA, OFF, &[STRIP], &[Test]),
             one(Rule::SceneHelper, &[], ALL, OFF, &[STRIP], &[Test]),
-            one(Rule::HudCamera, SCREEN, NO_COLOUR, OFF, ANY, &[Write]),
+            // The pixel shader is taken away again before the draw (2de5d0).
+            Screen {
+                ps: Ps::None,
+                ..one(Rule::HudCamera, SCREEN, NO_COLOUR, OFF, ANY, &[Write])
+            },
         ],
         // Depth of field and fog over the lit scene, with both targets bound (2ad7ec).
         54 | 59 if index < OWN => vec![
@@ -158,4 +163,17 @@ fn odst_engine_rules(index: usize, entry: u8) -> Option<Vec<Screen>> {
         106 if index >= OWN => vec![one(Rule::SceneHelper, &[], ALL, OFF, &[STRIP], &[Test])],
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod odst_tests {
+    use super::*;
+
+    #[test]
+    fn the_copy_of_the_colours_goes_to_one_target_and_to_both() {
+        let steps = engine_rules(7, 0);
+        for targets in [SCREEN, LIT] {
+            assert!(steps.iter().any(|s| s.pass.targets == targets));
+        }
+    }
 }

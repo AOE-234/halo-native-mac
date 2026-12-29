@@ -114,30 +114,41 @@ pub struct Glyph {
     pub label: &'static str,
     /// To be read aloud, or used in a sentence: "Cross", "the bottom button".
     pub spoken: &'static str,
-    /// The name of macOS's own picture (an SF Symbol), where it has one.
-    pub symbol: Option<&'static str>,
 }
-const fn glyph(label: &'static str, spoken: &'static str, symbol: &'static str) -> Glyph {
-    let symbol = if symbol.is_empty() {
-        None
-    } else {
-        Some(symbol)
-    };
-    Glyph {
-        label,
-        spoken,
-        symbol,
-    }
+const fn glyph(label: &'static str, spoken: &'static str) -> Glyph {
+    Glyph { label, spoken }
 }
 
-const LEFT_CLICK: Glyph = glyph("LS", "the left stick", "l.joystick.press.down");
-const RIGHT_CLICK: Glyph = glyph("RS", "the right stick", "r.joystick.press.down");
+const LEFT_CLICK: Glyph = glyph("LS", "the left stick");
+const RIGHT_CLICK: Glyph = glyph("RS", "the right stick");
 
 fn has(text: &str, parts: &[&str]) -> bool {
     parts.iter().any(|p| text.contains(p))
 }
 
 impl Kind {
+    pub const ALL: [Self; 17] = {
+        use Kind::*;
+        [
+            Xbox,
+            Xbox360,
+            DualSense,
+            DualShock4,
+            DualShock3,
+            SwitchPro,
+            JoyCons,
+            JoyConLeft,
+            JoyConRight,
+            Switch2Pro,
+            GameCube,
+            JoyCons2,
+            JoyCon2Left,
+            JoyCon2Right,
+            Steam,
+            Generic,
+            KeyboardMouse,
+        ]
+    };
     pub fn family(self) -> Family {
         use Kind::*;
         match self {
@@ -226,6 +237,7 @@ impl Kind {
         }
     }
 
+    /// Each kind has its own, so another program can be told by it: `Kind::ALL` finds it again.
     pub fn name(self) -> &'static str {
         match self {
             Self::Xbox => "Xbox controller",
@@ -273,15 +285,11 @@ impl Kind {
         use Control::*;
         match (self, control) {
             (Self::KeyboardMouse, _) => return Some(key(control)),
-            (_, Up) => return Some(glyph("↑", "up on the direction pad", "dpad.up.filled")),
-            (_, Down) => return Some(glyph("↓", "down on the direction pad", "dpad.down.filled")),
-            (_, Left) => return Some(glyph("←", "left on the direction pad", "dpad.left.filled")),
+            (_, Up) => return Some(glyph("↑", "up on the direction pad")),
+            (_, Down) => return Some(glyph("↓", "down on the direction pad")),
+            (_, Left) => return Some(glyph("←", "left on the direction pad")),
             (_, Right) => {
-                return Some(glyph(
-                    "→",
-                    "right on the direction pad",
-                    "dpad.right.filled",
-                ));
+                return Some(glyph("→", "right on the direction pad"));
             }
             _ => {}
         }
@@ -289,11 +297,11 @@ impl Kind {
             let left = matches!(self, Self::JoyConLeft | Self::JoyCon2Left);
             return match control {
                 South | East | West | North => Some(place(control)),
-                LeftShoulder => Some(glyph("SL", "SL", "")),
-                RightShoulder => Some(glyph("SR", "SR", "")),
-                LeftStick => Some(glyph("Stick", "the stick", "")),
+                LeftShoulder => Some(glyph("SL", "SL")),
+                RightShoulder => Some(glyph("SR", "SR")),
+                LeftStick => Some(glyph("Stick", "the stick")),
                 // Its only small button is Start, whichever half it is: without one nobody could open a menu.
-                Menu if left => Some(glyph("−", "Minus", "minus.circle")),
+                Menu if left => Some(glyph("−", "Minus")),
                 Menu => Some(nintendo(Menu)),
                 // Its own L and ZL, or R and ZR, lie under the player's palm.
                 _ => None,
@@ -301,17 +309,17 @@ impl Kind {
         }
         Some(match self {
             Self::GameCube if matches!(control, View | LeftStick | RightStick) => return None,
-            Self::GameCube if control == LeftTrigger => glyph("L", "L", ""),
-            Self::GameCube if control == RightTrigger => glyph("R", "R", ""),
-            Self::GameCube if control == LeftShoulder => glyph("ZL", "ZL", ""),
-            Self::GameCube if control == RightShoulder => glyph("Z", "Z", ""),
-            Self::GameCube if control == Menu => glyph("Start", "Start", ""),
-            Self::Xbox360 if control == Menu => glyph("Start", "Start", ""),
-            Self::Xbox360 if control == View => glyph("Back", "Back", ""),
-            Self::DualShock4 if control == View => glyph("Share", "Share", ""),
-            Self::DualShock3 if control == Menu => glyph("Start", "Start", ""),
-            Self::DualShock3 if control == View => glyph("Select", "Select", ""),
-            Self::Steam if control == RightStick => glyph("Pad", "the right pad", ""),
+            Self::GameCube if control == LeftTrigger => glyph("L", "L"),
+            Self::GameCube if control == RightTrigger => glyph("R", "R"),
+            Self::GameCube if control == LeftShoulder => glyph("ZL", "ZL"),
+            Self::GameCube if control == RightShoulder => glyph("Z", "Z"),
+            Self::GameCube if control == Menu => glyph("Start", "Start"),
+            Self::Xbox360 if control == Menu => glyph("Start", "Start"),
+            Self::Xbox360 if control == View => glyph("Back", "Back"),
+            Self::DualShock4 if control == View => glyph("Share", "Share"),
+            Self::DualShock3 if control == Menu => glyph("Start", "Start"),
+            Self::DualShock3 if control == View => glyph("Select", "Select"),
+            Self::Steam if control == RightStick => glyph("Pad", "the right pad"),
             // Its letters are an Xbox pad's.
             Self::Steam => xbox(control),
             _ => match self.family() {
@@ -327,16 +335,16 @@ impl Kind {
 fn xbox(control: Control) -> Glyph {
     use Control::*;
     match control {
-        South => glyph("A", "A", "a.circle"),
-        East => glyph("B", "B", "b.circle"),
-        West => glyph("X", "X", "x.circle"),
-        North => glyph("Y", "Y", "y.circle"),
-        LeftShoulder => glyph("LB", "LB", "lb.button.roundedbottom.horizontal"),
-        RightShoulder => glyph("RB", "RB", "rb.button.roundedbottom.horizontal"),
-        LeftTrigger => glyph("LT", "LT", "lt.button.roundedtop.horizontal"),
-        RightTrigger => glyph("RT", "RT", "rt.button.roundedtop.horizontal"),
-        Menu => glyph("Menu", "Menu", "line.3.horizontal.circle"),
-        View => glyph("View", "View", "rectangle.on.rectangle.circle"),
+        South => glyph("A", "A"),
+        East => glyph("B", "B"),
+        West => glyph("X", "X"),
+        North => glyph("Y", "Y"),
+        LeftShoulder => glyph("LB", "LB"),
+        RightShoulder => glyph("RB", "RB"),
+        LeftTrigger => glyph("LT", "LT"),
+        RightTrigger => glyph("RT", "RT"),
+        Menu => glyph("Menu", "Menu"),
+        View => glyph("View", "View"),
         LeftStick => LEFT_CLICK,
         RightStick => RIGHT_CLICK,
         other => place(other),
@@ -345,34 +353,34 @@ fn xbox(control: Control) -> Glyph {
 fn sony(control: Control) -> Glyph {
     use Control::*;
     match control {
-        South => glyph("✕", "Cross", "xmark.circle"),
-        East => glyph("○", "Circle", "circle.circle"),
-        West => glyph("□", "Square", "square.circle"),
-        North => glyph("△", "Triangle", "triangle.circle"),
-        LeftShoulder => glyph("L1", "L1", "l1.button.roundedbottom.horizontal"),
-        RightShoulder => glyph("R1", "R1", "r1.button.roundedbottom.horizontal"),
-        LeftTrigger => glyph("L2", "L2", "l2.button.roundedtop.horizontal"),
-        RightTrigger => glyph("R2", "R2", "r2.button.roundedtop.horizontal"),
-        Menu => glyph("Options", "Options", ""),
-        View => glyph("Create", "Create", ""),
-        LeftStick => glyph("L3", "L3", "l.joystick.press.down"),
-        RightStick => glyph("R3", "R3", "r.joystick.press.down"),
+        South => glyph("✕", "Cross"),
+        East => glyph("○", "Circle"),
+        West => glyph("□", "Square"),
+        North => glyph("△", "Triangle"),
+        LeftShoulder => glyph("L1", "L1"),
+        RightShoulder => glyph("R1", "R1"),
+        LeftTrigger => glyph("L2", "L2"),
+        RightTrigger => glyph("R2", "R2"),
+        Menu => glyph("Options", "Options"),
+        View => glyph("Create", "Create"),
+        LeftStick => glyph("L3", "L3"),
+        RightStick => glyph("R3", "R3"),
         other => place(other),
     }
 }
 fn nintendo(control: Control) -> Glyph {
     use Control::*;
     match control {
-        South => glyph("B", "B", "b.circle"),
-        East => glyph("A", "A", "a.circle"),
-        West => glyph("Y", "Y", "y.circle"),
-        North => glyph("X", "X", "x.circle"),
-        LeftShoulder => glyph("L", "L", "l.button.roundedbottom.horizontal"),
-        RightShoulder => glyph("R", "R", "r.button.roundedbottom.horizontal"),
-        LeftTrigger => glyph("ZL", "ZL", "zl.button.roundedtop.horizontal"),
-        RightTrigger => glyph("ZR", "ZR", "zr.button.roundedtop.horizontal"),
-        Menu => glyph("+", "Plus", "plus.circle"),
-        View => glyph("−", "Minus", "minus.circle"),
+        South => glyph("B", "B"),
+        East => glyph("A", "A"),
+        West => glyph("Y", "Y"),
+        North => glyph("X", "X"),
+        LeftShoulder => glyph("L", "L"),
+        RightShoulder => glyph("R", "R"),
+        LeftTrigger => glyph("ZL", "ZL"),
+        RightTrigger => glyph("ZR", "ZR"),
+        Menu => glyph("+", "Plus"),
+        View => glyph("−", "Minus"),
         LeftStick => LEFT_CLICK,
         RightStick => RIGHT_CLICK,
         other => place(other),
@@ -381,44 +389,44 @@ fn nintendo(control: Control) -> Glyph {
 fn place(control: Control) -> Glyph {
     use Control::*;
     match control {
-        South => glyph("↓", "the bottom button", "circle.grid.cross.down.filled"),
-        East => glyph("→", "the right button", "circle.grid.cross.right.filled"),
-        West => glyph("←", "the left button", "circle.grid.cross.left.filled"),
-        North => glyph("↑", "the top button", "circle.grid.cross.up.filled"),
-        LeftShoulder => glyph("L1", "the left shoulder button", ""),
-        RightShoulder => glyph("R1", "the right shoulder button", ""),
-        LeftTrigger => glyph("L2", "the left trigger", ""),
-        RightTrigger => glyph("R2", "the right trigger", ""),
-        Menu => glyph("Start", "Start", ""),
-        View => glyph("Select", "Select", ""),
+        South => glyph("↓", "the bottom button"),
+        East => glyph("→", "the right button"),
+        West => glyph("←", "the left button"),
+        North => glyph("↑", "the top button"),
+        LeftShoulder => glyph("L1", "the left shoulder button"),
+        RightShoulder => glyph("R1", "the right shoulder button"),
+        LeftTrigger => glyph("L2", "the left trigger"),
+        RightTrigger => glyph("R2", "the right trigger"),
+        Menu => glyph("Start", "Start"),
+        View => glyph("Select", "Select"),
         LeftStick => LEFT_CLICK,
         RightStick => RIGHT_CLICK,
-        Up => glyph("↑", "up", "dpad.up.filled"),
-        Down => glyph("↓", "down", "dpad.down.filled"),
-        Left => glyph("←", "left", "dpad.left.filled"),
-        Right => glyph("→", "right", "dpad.right.filled"),
+        Up => glyph("↑", "up"),
+        Down => glyph("↓", "down"),
+        Left => glyph("←", "left"),
+        Right => glyph("→", "right"),
     }
 }
 /// The keys of [`Bindings::default`].
 fn key(control: Control) -> Glyph {
     use Control::*;
     match control {
-        South => glyph("Space", "Space", ""),
-        East => glyph("F", "F", ""),
-        West => glyph("Q", "Q", ""),
-        North => glyph("1", "1", ""),
-        LeftShoulder => glyph("V", "V", ""),
-        RightShoulder => glyph("E", "E", ""),
-        LeftTrigger => glyph("G", "G", ""),
-        RightTrigger => glyph("Click", "the left mouse button", "computermouse"),
-        Menu => glyph("Esc", "Escape", "escape"),
-        View => glyph("Tab", "Tab", ""),
-        LeftStick => glyph("C", "C", ""),
-        RightStick => glyph("Z", "Z", ""),
-        Up => glyph("↑", "the up arrow key", "arrow.up"),
-        Down => glyph("↓", "the down arrow key", "arrow.down"),
-        Left => glyph("←", "the left arrow key", "arrow.left"),
-        Right => glyph("→", "the right arrow key", "arrow.right"),
+        South => glyph("Space", "Space"),
+        East => glyph("F", "F"),
+        West => glyph("Q", "Q"),
+        North => glyph("1", "1"),
+        LeftShoulder => glyph("V", "V"),
+        RightShoulder => glyph("E", "E"),
+        LeftTrigger => glyph("G", "G"),
+        RightTrigger => glyph("Click", "the left mouse button"),
+        Menu => glyph("Esc", "Escape"),
+        View => glyph("Tab", "Tab"),
+        LeftStick => glyph("C", "C"),
+        RightStick => glyph("Z", "Z"),
+        Up => glyph("↑", "the up arrow key"),
+        Down => glyph("↓", "the down arrow key"),
+        Left => glyph("←", "the left arrow key"),
+        Right => glyph("→", "the right arrow key"),
     }
 }
 
@@ -481,6 +489,14 @@ mod tests {
         ] {
             assert_eq!(Kind::from_device(vendor, product, name, nintendo), kind);
         }
+    }
+
+    #[test]
+    fn every_kind_has_a_name_of_its_own() {
+        let mut names = Kind::ALL.map(Kind::name).to_vec();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), Kind::ALL.len());
     }
 
     #[test]

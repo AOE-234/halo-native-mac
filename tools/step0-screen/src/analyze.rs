@@ -66,11 +66,17 @@ impl Summary {
             why.push(format!("pictures are typically {typical:.2} refreshes apart, so this is not the stated screen rate"));
         }
         if self.shown.saturating_mul(2) <= self.refreshes {
-            why.push(format!("only {} pictures in {} refreshes", self.shown, self.refreshes));
+            why.push(format!(
+                "only {} pictures in {} refreshes",
+                self.shown, self.refreshes
+            ));
         }
         // A picture on each edge of the window can move the count by one, a miss there by one more.
         if self.refreshes.abs_diff(self.expected) > 2 {
-            why.push(format!("{} refreshes seen where the window holds {}", self.refreshes, self.expected));
+            why.push(format!(
+                "{} refreshes seen where the window holds {}",
+                self.refreshes, self.expected
+            ));
         }
         why
     }
@@ -92,14 +98,25 @@ pub fn summarize(rows: &[Row], from: f64, to: f64, hz: f64) -> Result<Summary, S
         return Err(format!("hz={hz} is not a screen rate"));
     }
     if !(from.is_finite() && to.is_finite() && from < to) {
-        return Err(format!("the window from {from} to {to} is not a stretch of time"));
+        return Err(format!(
+            "the window from {from} to {to} is not a stretch of time"
+        ));
     }
-    let mut shown: Vec<&Row> = rows.iter().filter(|r| r.presented.is_finite() && r.presented > 0.0).collect();
+    let mut shown: Vec<&Row> = rows
+        .iter()
+        .filter(|r| r.presented.is_finite() && r.presented > 0.0)
+        .collect();
     // Before sorting, which would hide it.
-    let time_backward = shown.windows(2).filter(|w| w[1].presented < w[0].presented).count() as u64;
+    let time_backward = shown
+        .windows(2)
+        .filter(|w| w[1].presented < w[0].presented)
+        .count() as u64;
     shown.sort_by(|a, b| a.presented.total_cmp(&b.presented));
     if !shown.iter().any(|r| r.presented <= from) || !shown.iter().any(|r| r.presented >= to) {
-        return Err("no picture before the window or none after it: the run does not cover its window".into());
+        return Err(
+            "no picture before the window or none after it: the run does not cover its window"
+                .into(),
+        );
     }
     let mut close: Vec<f64> = shown
         .windows(2)
@@ -107,16 +124,30 @@ pub fn summarize(rows: &[Row], from: f64, to: f64, hz: f64) -> Result<Summary, S
         .filter(|d| (d / nominal - 1.0).abs() < 0.02)
         .collect();
     close.sort_by(f64::total_cmp);
-    let period = if close.is_empty() { nominal } else { pct(&close, 50.0) };
-    let mut s = Summary { period_ms: period * 1e3, expected: ((to - from) / period).round() as u64, time_backward, ..Default::default() };
+    let period = if close.is_empty() {
+        nominal
+    } else {
+        pct(&close, 50.0)
+    };
+    let mut s = Summary {
+        period_ms: period * 1e3,
+        expected: ((to - from) / period).round() as u64,
+        time_backward,
+        ..Default::default()
+    };
     for w in rows.windows(2) {
         s.frame_repeated += u64::from(w[1].frame == w[0].frame);
         s.frame_backward += u64::from(w[1].frame < w[0].frame);
     }
-    s.time_repeated = shown.windows(2).filter(|w| w[1].presented == w[0].presented).count() as u64;
+    s.time_repeated = shown
+        .windows(2)
+        .filter(|w| w[1].presented == w[0].presented)
+        .count() as u64;
     for r in rows {
-        s.bad_time += u64::from(r.presented < 0.0 || r.presented.is_infinite() || !r.committed.is_finite());
-        s.unanswered += u64::from(r.presented.is_nan() && (r.committed.is_nan() || r.committed <= to));
+        s.bad_time +=
+            u64::from(r.presented < 0.0 || r.presented.is_infinite() || !r.committed.is_finite());
+        s.unanswered +=
+            u64::from(r.presented.is_nan() && (r.committed.is_nan() || r.committed <= to));
     }
     for w in shown.windows(2) {
         let (a, b) = (w[0], w[1]);
@@ -126,7 +157,9 @@ pub fn summarize(rows: &[Row], from: f64, to: f64, hz: f64) -> Result<Summary, S
         let gap = b.presented - a.presented;
         s.shown += 1;
         s.interval_ms.push(gap * 1e3);
-        s.refreshes = s.refreshes.saturating_add(((gap / period).round() as u64).max(1));
+        s.refreshes = s
+            .refreshes
+            .saturating_add(((gap / period).round() as u64).max(1));
         if gap > 1.5 * period {
             let n = (gap / period).round() as u64 - 1;
             s.missed = s.missed.saturating_add(n);
@@ -135,7 +168,8 @@ pub fn summarize(rows: &[Row], from: f64, to: f64, hz: f64) -> Result<Summary, S
         }
         s.under_half += u64::from(gap < 0.5 * period);
         s.latency_ms.push((b.presented - b.committed) * 1e3);
-        s.late_vs_target += u64::from(b.target_present > 0.0 && b.presented - b.target_present > 0.5 * period);
+        s.late_vs_target +=
+            u64::from(b.target_present > 0.0 && b.presented - b.target_present > 0.5 * period);
         if b.gpu_end > b.gpu_start {
             s.gpu_ms.push((b.gpu_end - b.gpu_start) * 1e3);
         }
@@ -143,7 +177,10 @@ pub fn summarize(rows: &[Row], from: f64, to: f64, hz: f64) -> Result<Summary, S
     if s.shown == 0 {
         return Err("no picture inside the window".into());
     }
-    for r in rows.iter().filter(|r| r.committed > from && r.committed <= to) {
+    for r in rows
+        .iter()
+        .filter(|r| r.committed > from && r.committed <= to)
+    {
         s.never_shown += u64::from(r.presented == 0.0);
         s.no_answer += u64::from(r.presented.is_nan());
     }
@@ -163,7 +200,9 @@ pub fn read(path: &Path) -> Result<Run, String> {
     let (mut meta, mut rows, mut header) = (BTreeMap::new(), Vec::new(), false);
     for line in text.lines() {
         if let Some(m) = line.strip_prefix("# ") {
-            let (k, v) = m.split_once('=').ok_or_else(|| format!("bad header line: {line}"))?;
+            let (k, v) = m
+                .split_once('=')
+                .ok_or_else(|| format!("bad header line: {line}"))?;
             meta.insert(k.to_owned(), v.to_owned());
         } else if !header {
             if line != COLUMNS {
@@ -181,7 +220,14 @@ pub fn read(path: &Path) -> Result<Run, String> {
             if !(f[0] >= 0.0 && f[0].fract() == 0.0 && f[0] < 9e15) {
                 return Err(format!("bad frame number in: {line}"));
             }
-            rows.push(Row { frame: f[0] as u64, target_present: f[3], committed: f[5], gpu_start: f[6], gpu_end: f[7], presented: f[8] });
+            rows.push(Row {
+                frame: f[0] as u64,
+                target_present: f[3],
+                committed: f[5],
+                gpu_start: f[6],
+                gpu_end: f[7],
+                presented: f[8],
+            });
         }
     }
     Ok(Run { meta, rows })
@@ -189,10 +235,18 @@ pub fn read(path: &Path) -> Result<Run, String> {
 
 impl Run {
     fn num(&self, key: &str) -> Result<f64, String> {
-        self.meta.get(key).and_then(|v| v.parse().ok()).ok_or_else(|| format!("no {key} in the file"))
+        self.meta
+            .get(key)
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(|| format!("no {key} in the file"))
     }
     pub fn summary(&self) -> Result<Summary, String> {
-        summarize(&self.rows, self.num("window_from")?, self.num("window_to")?, self.num("hz")?)
+        summarize(
+            &self.rows,
+            self.num("window_from")?,
+            self.num("window_to")?,
+            self.num("hz")?,
+        )
     }
 }
 
@@ -206,23 +260,43 @@ fn join(mut all: Vec<f64>, more: &[f64]) -> Vec<f64> {
 /// Runs that were cut short, never fully visible or not to be believed are listed with the reason
 /// and left out of the mode lines. Any such run makes the whole call an error, after all is printed.
 pub fn table(paths: &[String]) -> Result<(), String> {
-    println!("mode | run | refreshes | missed | gaps | longest | never shown | no answer | interval p50/p95/p99/max ms | hand-over to screen p50/p99 ms | late vs target | gpu p50/max ms | frame number same/back | screen time same/back | under half a refresh");
-    println!("--- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: | --- | ---: | ---: | ---:");
+    println!(
+        "mode | run | refreshes | missed | gaps | longest | never shown | no answer | interval p50/p95/p99/max ms | hand-over to screen p50/p99 ms | late vs target | gpu p50/max ms | frame number same/back | screen time same/back | under half a refresh"
+    );
+    println!(
+        "--- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: | --- | ---: | ---: | ---:"
+    );
     let mut modes: BTreeMap<String, (u32, Summary)> = BTreeMap::new();
     let mut unusable = 0;
     for p in paths {
-        let name = Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = Path::new(p)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let (mut mode, mut why, mut good) = (String::new(), Vec::new(), None);
         match read(Path::new(p)) {
             Ok(run) => {
                 mode = run.meta.get("mode").cloned().unwrap_or_default();
                 if run.meta.get("valid").map(String::as_str) != Some("yes") {
-                    why.push(run.meta.get("why_invalid").cloned().unwrap_or_else(|| "not marked valid".into()));
+                    why.push(
+                        run.meta
+                            .get("why_invalid")
+                            .cloned()
+                            .unwrap_or_else(|| "not marked valid".into()),
+                    );
                 }
                 match run.summary() {
                     Ok(s) => {
                         why.extend(s.faults());
-                        line(&mode, &if why.is_empty() { name.clone() } else { format!("{name} (NOT COUNTED)") }, &s);
+                        line(
+                            &mode,
+                            &if why.is_empty() {
+                                name.clone()
+                            } else {
+                                format!("{name} (NOT COUNTED)")
+                            },
+                            &s,
+                        );
                         good = Some(s);
                     }
                     Err(e) => why.push(e),
@@ -256,17 +330,39 @@ pub fn table(paths: &[String]) -> Result<(), String> {
         line(mode, &format!("all {n}"), s);
     }
     println!("\n{unusable} of {} runs not counted", paths.len());
-    if unusable > 0 { Err(format!("{unusable} of {} runs not counted, see the reasons in the table", paths.len())) } else { Ok(()) }
+    if unusable > 0 {
+        Err(format!(
+            "{unusable} of {} runs not counted, see the reasons in the table",
+            paths.len()
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 pub fn line(mode: &str, name: &str, s: &Summary) {
     println!(
         "{mode} | {name} | {} | {} | {} | {} | {} | {} | {:.3}/{:.3}/{:.3}/{:.3} | {:.2}/{:.2} | {} | {:.2}/{:.2} | {}/{} | {}/{} | {}",
-        s.refreshes, s.missed, s.gaps, s.longest_miss, s.never_shown, s.no_answer,
-        pct(&s.interval_ms, 50.0), pct(&s.interval_ms, 95.0), pct(&s.interval_ms, 99.0), pct(&s.interval_ms, 100.0),
-        pct(&s.latency_ms, 50.0), pct(&s.latency_ms, 99.0), s.late_vs_target,
-        pct(&s.gpu_ms, 50.0), pct(&s.gpu_ms, 100.0),
-        s.frame_repeated, s.frame_backward, s.time_repeated, s.time_backward, s.under_half,
+        s.refreshes,
+        s.missed,
+        s.gaps,
+        s.longest_miss,
+        s.never_shown,
+        s.no_answer,
+        pct(&s.interval_ms, 50.0),
+        pct(&s.interval_ms, 95.0),
+        pct(&s.interval_ms, 99.0),
+        pct(&s.interval_ms, 100.0),
+        pct(&s.latency_ms, 50.0),
+        pct(&s.latency_ms, 99.0),
+        s.late_vs_target,
+        pct(&s.gpu_ms, 50.0),
+        pct(&s.gpu_ms, 100.0),
+        s.frame_repeated,
+        s.frame_backward,
+        s.time_repeated,
+        s.time_backward,
+        s.under_half,
     );
 }
 
@@ -279,7 +375,14 @@ mod tests {
         (0..1200u64)
             .map(|i| {
                 let t = 100.0 + i as f64 * P;
-                Row { frame: i, target_present: t, committed: t - 0.02, gpu_start: t - 0.019, gpu_end: t - 0.018, presented: if skip.contains(&i) { 0.0 } else { t } }
+                Row {
+                    frame: i,
+                    target_present: t,
+                    committed: t - 0.02,
+                    gpu_start: t - 0.019,
+                    gpu_end: t - 0.018,
+                    presented: if skip.contains(&i) { 0.0 } else { t },
+                }
             })
             .collect()
     }
@@ -290,12 +393,31 @@ mod tests {
     #[test]
     fn a_perfect_run_misses_nothing() {
         let s = judge(&rows(&[]));
-        assert_eq!((s.refreshes, s.shown, s.missed, s.longest_miss, s.never_shown), (960, 960, 0, 0, 0));
+        assert_eq!(
+            (
+                s.refreshes,
+                s.shown,
+                s.missed,
+                s.longest_miss,
+                s.never_shown
+            ),
+            (960, 960, 0, 0, 0)
+        );
     }
     #[test]
     fn single_and_double_misses_are_counted_apart() {
         let s = judge(&rows(&[300, 500, 501]));
-        assert_eq!((s.refreshes, s.shown, s.missed, s.gaps, s.longest_miss, s.never_shown), (960, 957, 3, 2, 2, 3));
+        assert_eq!(
+            (
+                s.refreshes,
+                s.shown,
+                s.missed,
+                s.gaps,
+                s.longest_miss,
+                s.never_shown
+            ),
+            (960, 957, 3, 2, 2, 3)
+        );
     }
     #[test]
     fn half_speed_is_not_taken_for_a_slower_screen() {
@@ -326,8 +448,15 @@ mod tests {
         // Drawing twice per refresh, where macOS drops every other picture, still fills every refresh.
         let mut twice = Vec::new();
         for r in rows(&[]) {
-            twice.push(Row { frame: r.frame * 2, ..r });
-            twice.push(Row { frame: r.frame * 2 + 1, presented: 0.0, ..r });
+            twice.push(Row {
+                frame: r.frame * 2,
+                ..r
+            });
+            twice.push(Row {
+                frame: r.frame * 2 + 1,
+                presented: 0.0,
+                ..r
+            });
         }
         let s = judge(&twice);
         assert_eq!((s.missed, s.never_shown, s.faults().len()), (0, 960, 0));
@@ -337,17 +466,31 @@ mod tests {
         let mut r = rows(&[]);
         r.iter_mut().for_each(|r| r.frame = 42);
         let s = judge(&r);
-        assert_eq!((s.missed, s.frame_repeated, s.frame_backward, s.faults().len()), (0, 1199, 0, 1));
+        assert_eq!(
+            (
+                s.missed,
+                s.frame_repeated,
+                s.frame_backward,
+                s.faults().len()
+            ),
+            (0, 1199, 0, 1)
+        );
     }
     #[test]
     fn one_repeated_or_backward_frame_number_is_a_fault() {
         let mut r = rows(&[]);
         r[400].frame = 399;
         let s = judge(&r);
-        assert_eq!((s.frame_repeated, s.frame_backward, s.faults().len()), (1, 0, 1));
+        assert_eq!(
+            (s.frame_repeated, s.frame_backward, s.faults().len()),
+            (1, 0, 1)
+        );
         r[400].frame = 398;
         let s = judge(&r);
-        assert_eq!((s.frame_repeated, s.frame_backward, s.faults().len()), (0, 1, 1));
+        assert_eq!(
+            (s.frame_repeated, s.frame_backward, s.faults().len()),
+            (0, 1, 1)
+        );
     }
     #[test]
     fn swapped_screen_times_are_a_fault() {
@@ -406,26 +549,60 @@ mod tests {
     #[test]
     fn a_wrong_but_possible_rate_is_a_fault() {
         for hz in [1.0, 60.0, 240.0, 1e300] {
-            assert!(!summarize(&rows(&[]), 101.0, 109.0, hz).unwrap().faults().is_empty(), "{hz}");
+            assert!(
+                !summarize(&rows(&[]), 101.0, 109.0, hz)
+                    .unwrap()
+                    .faults()
+                    .is_empty(),
+                "{hz}"
+            );
         }
     }
     #[test]
     fn a_rate_that_is_none_is_refused() {
-        for hz in [0.0, -0.0, -120.0, 1e-320, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert!(summarize(&rows(&[]), 101.0, 109.0, hz).unwrap_err().contains("not a screen rate"), "{hz}");
+        for hz in [
+            0.0,
+            -0.0,
+            -120.0,
+            1e-320,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            assert!(
+                summarize(&rows(&[]), 101.0, 109.0, hz)
+                    .unwrap_err()
+                    .contains("not a screen rate"),
+                "{hz}"
+            );
         }
     }
     #[test]
     fn a_window_that_is_none_is_refused() {
-        for (from, to) in [(109.0, 101.0), (105.0, 105.0), (f64::NAN, 109.0), (101.0, f64::NAN), (f64::NEG_INFINITY, 109.0), (101.0, f64::INFINITY)] {
-            assert!(summarize(&rows(&[]), from, to, 120.0).unwrap_err().contains("not a stretch of time"), "{from} {to}");
+        for (from, to) in [
+            (109.0, 101.0),
+            (105.0, 105.0),
+            (f64::NAN, 109.0),
+            (101.0, f64::NAN),
+            (f64::NEG_INFINITY, 109.0),
+            (101.0, f64::INFINITY),
+        ] {
+            assert!(
+                summarize(&rows(&[]), from, to, 120.0)
+                    .unwrap_err()
+                    .contains("not a stretch of time"),
+                "{from} {to}"
+            );
         }
     }
     #[test]
     fn a_window_with_no_picture_inside_is_refused() {
         let r = rows(&[]);
         let t = r[400].presented;
-        assert_eq!(summarize(&r, t + 0.2 * P, t + 0.8 * P, 120.0).unwrap_err(), "no picture inside the window");
+        assert_eq!(
+            summarize(&r, t + 0.2 * P, t + 0.8 * P, 120.0).unwrap_err(),
+            "no picture inside the window"
+        );
         assert!(summarize(&[], 101.0, 109.0, 120.0).is_err());
     }
     #[test]

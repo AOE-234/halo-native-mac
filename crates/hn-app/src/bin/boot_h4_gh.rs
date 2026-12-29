@@ -1,6 +1,7 @@
-//! Starts Halo 4 or Halo 2 Anniversary multiplayer (Groundhog) in the same way as `Halo Native` starts Halo 3: the same
-//! parts, in the same order (`play.rs`). A program of its own, so that the two engines can be checked while Halo 3's
-//! program is being finished. Both converted engines are linked in; one is loaded per start.
+//! Starts Halo 4 or Halo 2 Anniversary multiplayer (Groundhog) as a program of its own, first written beside `play.rs`
+//! while that was being finished. Both converted engines are linked in; one is loaded per start. **It is not the app's
+//! path:** it has no Direct3D thread (`apart.rs`), takes no shortcuts, reads no `drawn` lists and takes all pipelines
+//! out at once. A pass here says nothing about those.
 //!
 //! What differs from Halo 3: no Waves companions, XAudio 2.7 on top of the mixer, the Windows functions of `hn-h4`, and
 //! an archive in several shards (`hn_metal::folder`).
@@ -542,7 +543,7 @@ fn open_window(o: &Options, presenter: &MetalPresenter) -> HostResult<GameWindow
     let layer = presenter
         .layer()
         .ok_or_else(|| HostError("the presenter has no layer".into()))?;
-    GameWindow::open(&screen, &layer, Mode::default(), "Halo Native", || true)
+    GameWindow::open(&screen, &layer, Mode::default(), "Halo Native")
 }
 
 /// Processor time of the whole program so far, in seconds.

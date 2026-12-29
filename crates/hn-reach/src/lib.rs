@@ -4,10 +4,12 @@
 //! * [`files`]: the engine and its companion files, by checksum.
 //! * [`maps`]: every map, by the engine's own number.
 //! * [`menu`]: what can be chosen, from Halo Couch's `Content.json`.
+//! * [`loaded`]: the match begins as soon as its map is there.
 //! * [`pace`]: 60 game steps in each real second.
 //! * [`imports`]: the Windows functions this engine asks for and Halo 3 does not.
 pub mod files;
 pub mod imports;
+pub mod loaded;
 pub mod maps;
 /// Halo 3's reader of the menu, which takes the game from [`RULES`].
 #[path = "../../hn-h3/src/menu.rs"]
@@ -17,7 +19,7 @@ pub mod unpack;
 
 use hn_abi::services::{MatchOptions, Title};
 use hn_abi::{HostError, HostResult};
-use hn_mcc::{EngineRules, ModeRules, Table, options};
+use hn_mcc::{EngineRules, LAST_CHECKPOINT_MS, ModeRules, Table, options};
 
 pub static RULES: EngineRules = EngineRules {
     title: Title::HaloReach,
@@ -29,7 +31,8 @@ pub static RULES: EngineRules = EngineRules {
             most: 4,
             names_campaign: true,
             needs_variant: false,
-            leave_ms: 3500,
+            // Its last checkpoint comes after 120 steps, which a busy Mac may take long for. As a rule it ends in 2 s.
+            leave_ms: LAST_CHECKPOINT_MS,
         },
         ModeRules {
             mode: 3,

@@ -1,0 +1,10 @@
+{
+  "game": "halo3",
+  "map": 70,
+  "insertion": 2,
+  "mission": 7,
+  "players": 2,
+  "difficulty": 3,
+  "skulls": 5,
+  "finished": false
+}

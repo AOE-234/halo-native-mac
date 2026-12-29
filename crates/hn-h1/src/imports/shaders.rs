@@ -9,7 +9,8 @@ use hn_shaders::{
 };
 use std::{ffi::CStr, sync::OnceLock};
 static TEXTS: OnceLock<TextShaders> = OnceLock::new();
-/// Set only by a run that records what is missing and cannot pass. Otherwise an unknown text stops the program.
+/// Set by a run that records what is missing and cannot pass, and by a match that goes on without it: CE accepts that a
+/// variant does not compile (0x22cb5f). Otherwise an unknown text stops the program.
 pub static OTHERWISE: OnceLock<Record> = OnceLock::new();
 /// The nine probes, and the compiled variants that the game's own cache lacks.
 pub fn configure(bytes: &[u8]) -> Result<(), String> {
@@ -22,6 +23,7 @@ pub fn configure(bytes: &[u8]) -> Result<(), String> {
         .map_err(|_| "CE text table already installed".into())
 }
 const INVALID: u32 = 0x80070057;
+const FAILED: u32 = 0x80004005;
 const NO_INTERFACE: u32 = 0x80004002;
 const IUNKNOWN: [u32; 4] = [0, 0, 0xc0, 0x46000000];
 const BLOB: [u32; 4] = [0x8ba5fb08, 0x40e25195, 0x980d58ac, 0x02013a9c];
@@ -94,7 +96,8 @@ unsafe fn macros(at: u64) -> Vec<String> {
     found
 }
 // Two kinds of text: the nine probes, and variants of the Anniversary shaders that the game's cache lacks. The table has
-// both (offline/hn-h1-pipelines), and any other text stops the program with its name.
+// both (offline/hn-h1-pipelines). A probe that is not in it always stops the program with its name; a variant does unless
+// `OTHERWISE` is set.
 host_fn! {fn D3DCompile[ctx](text:*const u8,len:usize,_source:u64,defines:u64,include:u64,entry:*const i8,profile:*const i8,flags:u32,flags2:u32,out:*mut u64,errors:*mut u64)->u32{
  if !errors.is_null(){unsafe{errors.write_unaligned(0)}}
  if out.is_null()||text.is_null()||entry.is_null()||profile.is_null()||len>1<<20{return INVALID}
@@ -114,7 +117,7 @@ host_fn! {fn D3DCompile[ctx](text:*const u8,len:usize,_source:u64,defines:u64,in
  let request=Request{text:&whole,has_defines:defines!=0,has_include:include!=0,entry:&entry,profile:&profile,flags1:flags,flags2};
  match(t.find(&request),OTHERWISE.get()){
  (Some(code),_)=>code,
- (None,Some(record))=>{recorded=record(&request,source,&macros);&recorded[..]}
+ (None,Some(record))=>{let Some(code)=record(&request,source,&macros)else{return FAILED};recorded=code;&recorded[..]}
  (None,None)=>{eprintln!("macros of the text below: {}",macros.join(" "));t.require(&request)}
  }};
  let p=allocate(ctx,code.len(),BLOBS,0);

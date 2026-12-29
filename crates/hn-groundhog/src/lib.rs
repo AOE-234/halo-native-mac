@@ -4,11 +4,13 @@
 //! * [`RULES`]: what `hn-mcc` has to know about this engine. The start options are `hn_mcc::options` with these rules.
 //! * [`files`]: the engine and its companion, by checksum, and their image slots.
 //! * [`clock`]: how many game steps have passed.
+//! * [`loaded`]: the match begins as soon as its map is there.
 //! * [`pace`]: 60 game steps in each real second.
 //! * [`maps`]: every map, by the engine's own number.
 //! * [`install`]: the Windows functions, the twins' and its one more.
 pub mod clock;
 pub mod files;
+pub mod loaded;
 pub mod maps;
 pub mod pace;
 pub mod shortcuts;

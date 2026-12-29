@@ -3,8 +3,8 @@
 //! hn-h3's tests use this file too.
 #![allow(dead_code)]
 use hn_abi::{
-    AudioHost, D3D11Backend, GuestCtx, GuestFn, HostFunction, HostResult, ImageLoader, InputHost,
-    Presenter, ShaderArchive, TurnScheduler, Win32Host, call_guest, enter_guest, host_fn,
+    D3D11Backend, GuestCtx, GuestFn, HostFunction, HostResult, ImageLoader, InputHost, Presenter,
+    ShaderArchive, TurnScheduler, Win32Host, call_guest, enter_guest, host_fn,
     image::ConvertedImage,
     memory::{LiveAllocation, MemoryRange, Protection},
     services::{FiberId, GraphicsObjects, PadState, ThreadId, ThreadStart, blocking},
@@ -100,6 +100,8 @@ pub static STUBBORN: AtomicBool = AtomicBool::new(false);
 pub static SILENT: AtomicBool = AtomicBool::new(false);
 /// The engine makes no thread.
 pub static REFUSES: AtomicBool = AtomicBool::new(false);
+/// The engine hands its layout over some pictures after it was asked for.
+pub static SLOW: AtomicBool = AtomicBool::new(false);
 /// The engine asks for letters before it plays.
 pub static LETTERS: AtomicBool = AtomicBool::new(false);
 pub static FINISHED: AtomicU32 = AtomicU32::new(0);
@@ -333,7 +335,7 @@ host_fn! {
         }
         host.call(3, &[0]);
         host.call(3, &[1]);
-        let mut done = 0;
+        let (mut done, mut layout_in) = (0, None);
         let mut last = [0u8; 12];
         loop {
             host.call(1, &[0x77, 0]);
@@ -348,11 +350,15 @@ host_fn! {
             if let Some(verb) = sent {
                 done += 1;
                 match verb {
-                    11 => { host.call(12, &[thing(LAYOUT, &map_layout(81))]); }
+                    11 => layout_in = Some(if SLOW.load(Acquire) { 100 } else { 0 }),
                     13 if !STUBBORN.load(Acquire) => break,
                     _ => {}
                 }
             }
+            layout_in = match layout_in {
+                Some(0) => { host.call(12, &[thing(LAYOUT, &map_layout(81))]); None }
+                wait => wait.map(|n: u32| n - 1),
+            };
             blocking(&TURNS, || std::thread::sleep(Duration::from_millis(1)));
         }
         host.call(3, &[13]);
@@ -606,9 +612,6 @@ impl D3D11Backend for Graphics {
         FINISHED.fetch_add(1, AcqRel);
     }
 }
-
-/// Nobody asks for sound here; it keeps the list of parts complete.
-pub type NoSound = Option<&'static dyn AudioHost>;
 
 pub static PARTS: Parts = Parts {
     turns: &TURNS,

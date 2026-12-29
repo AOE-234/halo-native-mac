@@ -1,4 +1,4 @@
-// Job 1's mac.c with this job's list of builds, and a net for alignment faults: they end the run quietly, never as a crash.
+// Job 1's mac.c (in the history) with this job's list of builds, and a net for alignment faults: they end the run quietly, never as a crash.
 // Times every converted build of every case. Runs on its own, or inside Halo Couch's signed loader
 // (as a Wine helper library), which is the only program here macOS lets use the chip's Intel order.
 #include "cases.h"
@@ -99,7 +99,7 @@ static uint64_t order_check(int on) {
     return wrong;
 }
 
-// For more_inputs.py: a wrong result's whole memory, so that what differs can be looked at.
+// For Step 0's more_inputs.py (in the history): a wrong result's whole memory, so that what differs can be looked at.
 static void keep_wrong(uint64_t which, const char *build, const uint64_t x0[2], const bench_head *h) {
     const char *to = getenv("STEP0_WRONG");
     if (!to) return;

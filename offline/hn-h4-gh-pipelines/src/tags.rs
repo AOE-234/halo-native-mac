@@ -1,6 +1,8 @@
 //! Materials, their shaders, and the tags that put them on something.
 use crate::Result;
+use crate::left_out::LeftOut;
 use crate::map::{At, Block, Map, TagId, u32_at};
+use hn_abi::pipeline::ShaderId;
 use hn_shaders::dxbc::Dxbc;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -47,6 +49,26 @@ pub struct Part {
 pub struct Explicit {
     pub vertex: Option<TagId>,
     pub pixel: Option<TagId>,
+}
+
+/// Where a shader sits: at an entry point of a material.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Seat {
+    /// The engine asks for it by this number.
+    numbered: Option<u8>,
+    entry: u8,
+    pixel: bool,
+}
+
+impl std::fmt::Display for Seat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.numbered {
+            Some(n) => write!(f, "rasg {n}")?,
+            None => write!(f, "materials")?,
+        }
+        let stage = if self.pixel { "pixel" } else { "vertex" };
+        write!(f, ", {stage} shader, entry {}", self.entry)
+    }
 }
 
 pub struct Reader<'a> {
@@ -215,6 +237,7 @@ impl<'a> Reader<'a> {
         materials: Block,
         meshes: Block,
         named: &mut BTreeSet<TagId>,
+        left_out: &mut LeftOut,
     ) -> Result<BTreeSet<Part>> {
         let looks = materials
             .each(0x2c)
@@ -227,9 +250,13 @@ impl<'a> Reader<'a> {
                 const NEVER_DRAWN: u8 = 1;
                 let material = usize::from(self.map.u32(part)? as u16);
                 let Some(look) = looks.get(material).copied().flatten() else {
+                    let why = "a piece of a mesh without a material that can be drawn";
+                    *left_out.entry(why.into()).or_default() += 1;
                     continue;
                 };
                 if self.map.u8(part + 0x12)? & NEVER_DRAWN != 0 {
+                    let why = "a piece of a mesh with the mark \"never drawn\"";
+                    *left_out.entry(why.into()).or_default() += 1;
                     continue;
                 }
                 let topology =
@@ -242,6 +269,45 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(parts)
+    }
+
+    /// Every shader of the shader banks, and at which entry points of which materials it sits, if at any.
+    pub fn places(&self) -> Result<BTreeMap<ShaderId, BTreeSet<Seat>>> {
+        let mut numbers = BTreeMap::<TagId, u8>::new();
+        for (i, shader) in self.explicit()?.iter().enumerate() {
+            for id in [shader.vertex, shader.pixel].into_iter().flatten() {
+                let id = match self.map.tag(id)? {
+                    t if t.kind == *b"mat " => self.look(t.at)?.map_or(id, |l| l.shaders),
+                    _ => id,
+                };
+                numbers.entry(id).or_insert(number(i, "numbered shader")?);
+            }
+        }
+        let mut all = BTreeMap::<_, BTreeSet<_>>::new();
+        for bank in self.banks.values() {
+            for shader in bank.vertex.iter().chain(&bank.pixel).flatten() {
+                all.entry(shader.id).or_default();
+            }
+        }
+        for (id, m) in &self.materials {
+            let bank = self.bank(m)?;
+            let numbered = numbers.get(id).copied();
+            let vertex = m
+                .vertex
+                .iter()
+                .map(|(&(e, _), &i)| (e, false, bank.vertex.get(i)));
+            let pixel = m.pixel.iter().map(|(&e, &i)| (e, true, bank.pixel.get(i)));
+            for (entry, pixel, shader) in vertex.chain(pixel) {
+                if let Some(shader) = shader.ok_or("a shader number outside its bank")? {
+                    all.entry(shader.id).or_default().insert(Seat {
+                        numbered,
+                        entry,
+                        pixel,
+                    });
+                }
+            }
+        }
+        Ok(all)
     }
 
     /// The shaders of the `rasg` tag, by number.

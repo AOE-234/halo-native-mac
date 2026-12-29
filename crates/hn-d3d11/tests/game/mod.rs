@@ -1,8 +1,13 @@
 //! Stands in for the game: calls every method through the object's table, with arguments in Intel registers and on a game
 //! stack, as converted code does. Method numbers are written down from the Windows headers, not taken from our tables.
 #![allow(dead_code)]
-use hn_abi::{D3D11Backend, GuestCtx, GuestFn, call_guest, services::Frame};
-use hn_d3d11::{Direct3D, PresentWith, abi::*, archive::Prebuilt, com::GameSide};
+use hn_abi::{D3D11Backend, GuestCtx, GuestFn, ShaderArchive, call_guest, services::Frame};
+use hn_d3d11::{
+    Direct3D, PresentWith,
+    abi::*,
+    archive::{Bindings, Prebuilt},
+    com::GameSide,
+};
 use std::{
     path::PathBuf,
     ptr::NonNull,
@@ -72,6 +77,7 @@ pub mod ctx {
     pub const MIN_LOD: usize = 55;
     pub const GET_MIN_LOD: usize = 56;
     pub const HS_SHADER: usize = 60;
+    pub const DS_SHADER: usize = 64;
     pub const CS_VIEWS: usize = 67;
     pub const CS_WRITABLE: usize = 68;
     pub const CS_SHADER: usize = 69;
@@ -129,7 +135,10 @@ pub fn game_side() -> GameSide {
 
 /// Where Step 0's archive lies: `HN_ARCHIVE_DIR`, or this Mac's build folder.
 pub fn archive_dir() -> PathBuf {
-    let usual = "./build/step0-shaders-2b";
+    let usual = concat!(
+        env!("HOME"),
+        "/Desktop/Projects/halo-native/build/step0-shaders-2b"
+    );
     std::env::var_os("HN_ARCHIVE_DIR").map_or(usual.into(), PathBuf::from)
 }
 
@@ -152,12 +161,12 @@ pub struct Seen {
 }
 
 impl Game {
-    pub fn start(
-        archive: Prebuilt,
+    pub fn start<A: ShaderArchive + Bindings + 'static>(
+        archive: A,
         size: (u32, u32),
         look: fn(&Frame) -> [u8; 4],
     ) -> Result<Self, String> {
-        let archive: &'static Prebuilt = Box::leak(Box::new(archive));
+        let archive: &'static A = Box::leak(Box::new(archive));
         let layer = Direct3D::new(game_side(), archive).map_err(|e| e.0)?;
         let presenter = Box::leak(Box::new(PresentWith(move |f: Frame| {
             let seen = Seen {
@@ -207,6 +216,12 @@ impl Game {
             self.registers.rsp = self.stack.as_ptr_range().end as u64 - 4096;
             call_guest(&raw mut *self.registers, function, &all)
         }
+    }
+    /// A function that no table of the shared layer has.
+    pub fn call_function(&mut self, function: GuestFn, args: &[u64]) -> u64 {
+        self.registers.rsp = self.stack.as_ptr_range().end as u64 - 4096;
+        // SAFETY: a host function, with the stack ours.
+        unsafe { call_guest(&raw mut *self.registers, function, args) }
     }
     /// What the last method gave back, if that was a float.
     pub fn float(&self) -> f32 {

@@ -449,7 +449,11 @@ const HALO1: Game = Game {
     images: halo1,
     slots: &[11, 1, 12, 13],
     // Bink asks after a film, as in ODST and Reach.
-    provide: || old_sound::provide(&hn_win32::all_functions()),
+    provide: || {
+        let there = hn_win32::all_functions();
+        old_sound::provide(&there);
+        hn_h1::loaded::provide(&there);
+    },
     limiter: None,
     sound: |_| {},
     sound_settings: None,

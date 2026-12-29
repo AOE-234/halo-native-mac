@@ -1,12 +1,15 @@
 #!/bin/zsh
 # Check: match, pause, back to the lobby and on to another game, with a built Halo Native.app. Exit 0: what it says passed.
 # usage: checks/LOBBY-SWITCH.zsh [--app PATH]                        unseen and silent: two games, one after the other,
-#                                                                    each a program of its own as the lobby starts them
-#        checks/LOBBY-SWITCH.zsh [--app PATH] --window A.json B.json  ON THE SCREEN, only while the Mac is idle: lobby, match A
+#                                                                    each a program of its own as the lobby starts them.
+#                                                                    Then a mission twice from its beginning: the first
+#                                                                    run's checkpoint is still there and can be played on
+#        checks/LOBBY-SWITCH.zsh [--app PATH] --window A.json B.json  ON THE SCREEN, only while the player is away: lobby, match A
 #                                                                    with the pause menu, lobby, match B with it, lobby
 # A.json and B.json are Match.json files as the lobby writes them into its private folder; theirs is replaced by ours.
-# The app has no way to press the lobby's or the pause menu's buttons from outside, so this does NOT check: choosing a
-# match in the lobby, "leave match" in the pause menu, or the lobby taking the controllers back. Those need hands.
+# NOT checked here: choosing a match in the lobby, "Return to lobby" in the pause menu, or the lobby taking the controllers
+# back. What the lobby's buttons do to a checkpoint: SAVES.zsh. The app can press them in its window, by --lobby-script and
+# --pause-script (crates/hn-app/src/options.rs), which needs the screen and the player away.
 set -eu -o pipefail
 here=${0:A:h:h}
 source $here/checks/lib/common.zsh
@@ -53,7 +56,7 @@ copy=$($fresh make $run "$program")
 where=(--game "$game" --private $run/private --archive $parts/Pipelines --fonts $parts/Fonts --menu $parts)
 
 # step NAME VERB OPTIONS...: one program, to its end.
-# An unseen run takes a game slot, which waits while the user plays or a timed run is on. On the screen the locks above hold.
+# An unseen run takes a game slot, which waits while the player plays or a timed run is on. On the screen the locks above hold.
 slot=(); (( window )) || slot=(zsh $here/tools/game-slot.zsh --wait 3600 --)
 step() {
   local name=$1; shift
@@ -65,12 +68,12 @@ played() { # NAME: the match ran to where it was told to, and drew without error
   pass "$1: $(grep -m1 '^played' $run/$1.log | cut -d';' -f1,3)"
 }
 lobby() { # NAME
-  step $1 lobby $where --seconds 15
+  step $1 lobby --strict $where --seconds 15
   grep -q '^lobby: ready true' $run/$1.log || fail "$1: the lobby was not ready: $(tail -3 $run/$1.log)"
   pass "$1: $(grep -m1 '^lobby:' $run/$1.log)"
 }
 paused_match() { # NAME REQUEST
-  step $1 play --request $2 $where --window --quiet-speakers --yield --menu-at 300 --seconds 30
+  step $1 play --strict --request $2 $where --window --quiet-speakers --yield --menu-at 300 --seconds 30
   ! grep -qE 'somebody (is using|used) (the|this) Mac' $run/$1.log || fail "$1: stopped, somebody is using the Mac"
   grep -q 'the menu is open' $run/$1.log && grep -q 'the menu is closed' $run/$1.log || fail "$1: the pause menu did not open and close"
   played $1
@@ -89,9 +92,20 @@ else
   # Once: it gets every game in the app ready.
   step get-ready get-ready $where
   for engine in halo3 haloreach; do
-    step $engine play --engine $engine $where --mute --end-tick 600
+    step $engine play --strict --engine $engine $where --mute --end-tick 600
     played $engine
   done
+  # Nobody loses a checkpoint by starting its mission again.
+  saves="$run/private/Saved games"
+  # Quoted below, or zsh leaves the empty word out.
+  mission=(play --strict --engine halo3 $where --mute --mode 1 --map 70 --players 1 --variant "" --end-tick 600)
+  step mission-1 "${mission[@]}"; played mission-1
+  first=$(shasum -a 256 < $saves/halo3-70.save) || fail "mission-1 left no checkpoint"
+  step mission-2 "${mission[@]}"; played mission-2
+  older=($saves/older/halo3-70-*.save(N))
+  (( $#older == 1 )) && [[ $(shasum -a 256 < $older) == $first ]] || fail "the first run's checkpoint is lost: $older"
+  step mission-on "${mission[@]}" --resume $older; played mission-on
+  pass "the checkpoint of the first run lies in older, byte for byte, and the game goes on from it"
 fi
 sleep 2 # a report is written a moment later
 new=$(new_reports "$before" | our_reports)

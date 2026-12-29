@@ -56,6 +56,7 @@ impl Driver for Xusb {
     }
     fn seat(&mut self, player: Option<usize>, out: &mut Out) {
         out.send.push(Send::Report(ring(player)));
+        self.buzz.quiet();
     }
     fn rumble(&mut self, motors: Motors) {
         self.buzz.set(motors);
@@ -110,7 +111,7 @@ mod tests {
         // What it says when it connects.
         assert_eq!(decode(&[1, 3, 14]), None);
         assert_eq!(decode(&r[..19]), None);
-        survives_anything(|| Box::new(Xusb::default()));
+        survives_anything(&[0, LENGTH as u8], Xusb::default());
     }
 
     #[test]

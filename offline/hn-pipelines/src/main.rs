@@ -13,7 +13,10 @@
 //! Two of the four were created but never drawn, so no capture has their bytes: TEXTS_FOLDER has them as `*.dxbc`, found
 //! by their SHA-256. SHADERS.pack gets the bytes of every shader in the list, for hn-build. With these two arguments a
 //! text shader without bytes is an error, not a remark.
+//!
+//! Beside LIST.json, `build` writes `LIST.left-out.tsv`: what the rules did not list, for `checks/left-out.py`.
 mod check;
+mod left_out;
 mod list;
 mod map;
 mod rules;
@@ -21,6 +24,7 @@ mod tables;
 mod tags;
 
 use hn_abi::pipeline::{PipelineDesc, ShaderId};
+use left_out::LeftOut;
 use list::{List, Uses};
 use map::{Map, Result};
 use rules::Rule;
@@ -162,6 +166,7 @@ fn build(
     let mut folders = captured_shaders(captures)?;
     folders.extend(full.map(|(texts, _)| texts.to_path_buf()));
     let missing = text_shaders(captures, &folders, &seen, &mut list, &mut codes)?;
+    list.as_asked(&codes)?;
     if let Some((texts, pack)) = full {
         if !missing.is_empty() {
             let texts = texts.display();
@@ -170,8 +175,25 @@ fn build(
         write_pack(&list, &codes, pack)?;
     }
     write(&list, &names, out)?;
+    left_out::write(
+        &out.with_extension("left-out.tsv"),
+        &left_out(&list, &codes),
+    )?;
     summary(&list, &tags, seen.len(), &missing);
     Ok(ExitCode::SUCCESS)
+}
+
+/// What the rules tried and could not list, the maps' shaders that they never asked for, and shapes with a gap.
+fn left_out(list: &List, codes: &Codes) -> LeftOut {
+    let mut all = LeftOut::new();
+    for (why, n) in &list.skipped {
+        *all.entry(format!("tried: {why}")).or_default() += n;
+    }
+    let used = used(list);
+    let unused = codes.keys().filter(|id| !used.contains(id)).count();
+    all.insert("unused: shaders of the maps".into(), unused as u64);
+    left_out::bare_shapes(left_out::bound(list.pipelines.keys()), &mut all);
+    all
 }
 
 /// The captures' folders of saved shaders.
@@ -265,17 +287,17 @@ fn text_shaders(
     Ok(missing)
 }
 
+fn used(list: &List) -> BTreeSet<ShaderId> {
+    let shaders = list.pipelines.keys().flat_map(|desc| match desc {
+        PipelineDesc::Compute(c) => [Some(c.cs), None],
+        PipelineDesc::Render(r) => [Some(r.vs), r.ps],
+    });
+    shaders.flatten().collect()
+}
+
 /// Every shader that the list uses, in the order of their names: its length in 4 bytes, then its bytes.
 fn write_pack(list: &List, codes: &Codes, out: &Path) -> Result<()> {
-    let used: BTreeSet<ShaderId> = list
-        .pipelines
-        .keys()
-        .flat_map(|desc| match desc {
-            PipelineDesc::Compute(c) => [Some(c.cs), None],
-            PipelineDesc::Render(r) => [Some(r.vs), r.ps],
-        })
-        .flatten()
-        .collect();
+    let used = used(list);
     let mut pack = Vec::new();
     for id in &used {
         let code = codes

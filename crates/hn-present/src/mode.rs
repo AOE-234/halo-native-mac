@@ -2,40 +2,35 @@
 use hn_abi::HostError;
 use std::{fmt, str::FromStr};
 
-/// All three take the next picture from `nextDrawable` with 3 drawables. Names as in Step 0's logs.
+/// All of them take the next picture from `nextDrawable` with 3 drawables. Names as in Step 0's logs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Mode {
-    /// Native full-screen Space, opaque layer, each picture at least one refresh long. 0 of 9,000 missed in Step 0.
+    /// A borderless window over the lobby's, on the same desktop: no slide, there or back. Each picture stays at least one
+    /// refresh, and macOS shows it directly. 0 of 1,199 refreshes missed on the television, where the full-screen Space
+    /// that it replaced missed 1 (report 108).
     #[default]
-    Space,
-    /// The fallback: the same Space, but the layer is not opaque, so macOS always composites. 1 of 9,000 missed.
-    SpaceComposited,
-    /// A borderless window over everything, which macOS may show directly. About 10 ms sooner on screen in Step 0, which
-    /// drove it with a display link. With `nextDrawable`, as here, it has not been measured.
+    Over,
+    /// A borderless window over everything, which macOS may show directly. For measuring on a MacBook's own screen, where
+    /// it covers the strip beside the camera, too.
     BorderlessDirect,
 }
 
 impl Mode {
-    pub const ALL: [Self; 3] = [Self::Space, Self::SpaceComposited, Self::BorderlessDirect];
+    pub const ALL: [Self; 2] = [Self::Over, Self::BorderlessDirect];
 
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Space => "space-direct-minimum-3",
-            Self::SpaceComposited => "space-composited-next-3",
+            Self::Over => "over-direct-minimum-3",
             Self::BorderlessDirect => "borderless-direct-next-3",
         }
     }
-    /// A full-screen Space, not a borderless window.
-    pub const fn space(self) -> bool {
-        !matches!(self, Self::BorderlessDirect)
-    }
-    /// macOS may show the layer without compositing it.
-    pub const fn opaque(self) -> bool {
-        !matches!(self, Self::SpaceComposited)
+    /// The window lies over the lobby's.
+    pub const fn over(self) -> bool {
+        matches!(self, Self::Over)
     }
     /// Handed over with `presentDrawable:afterMinimumDuration:`.
     pub const fn holds_each_picture(self) -> bool {
-        matches!(self, Self::Space)
+        matches!(self, Self::Over)
     }
     pub const fn drawables(self) -> usize {
         3
@@ -77,17 +72,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_is_step_0s_winner() {
+    fn a_match_comes_over_the_lobby_and_holds_each_picture() {
         let m = Mode::default();
-        assert_eq!(m.name(), "space-direct-minimum-3");
-        assert!(m.space() && m.opaque() && m.holds_each_picture() && m.drawables() == 3);
+        assert_eq!(m.name(), "over-direct-minimum-3");
+        assert!(m.over() && m.holds_each_picture() && m.drawables() == 3);
     }
     #[test]
-    fn the_other_two_differ_as_their_names_say() {
+    fn the_modes_differ_as_their_names_say() {
         for m in Mode::ALL {
             let parts: Vec<&str> = m.name().split('-').collect();
-            assert_eq!(parts[0] == "space", m.space());
-            assert_eq!(parts[1] == "direct", m.opaque());
+            assert_eq!(parts[0] == "over", m.over());
+            assert_eq!(parts[1], "direct");
             assert_eq!(parts[2] == "minimum", m.holds_each_picture());
             assert_eq!(parts[3], m.drawables().to_string());
         }
@@ -99,16 +94,16 @@ mod tests {
         }
         for wrong in [
             "",
-            "space",
-            "Space-direct-minimum-3",
-            "space-composited-transaction-3",
+            "over",
+            "Over-direct-minimum-3",
+            "space-direct-minimum-3",
         ] {
             assert!(
                 wrong
                     .parse::<Mode>()
                     .unwrap_err()
                     .0
-                    .contains("space-direct-minimum-3")
+                    .contains("over-direct-minimum-3")
             );
         }
     }

@@ -1,0 +1,29 @@
+# At most so often, what the list leaves out, why it may. Read by checks/left-out.py.
+140	a shape without a pixel shader, on the colour formats [10] with depth 20	not examined; as it was on 27 December 2026
+140	a shape without a pixel shader, on the colour formats [41, 87] with depth 20	not examined; as it was on 27 December 2026
+140	a shape without a pixel shader, on the colour formats [41] with depth 20	not examined; as it was on 27 December 2026
+140	a shape without a pixel shader, on the colour formats [91] with depth 20	not examined; as it was on 27 December 2026
+1626	base: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+18	distort_postproc: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+27	dof: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+18	edge_aa: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+45	fill: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+7339	first list: a format that the engine gives no vertex (22fb30)	22fb30 of halo1.dll makes every layout of an Anniversary shader, and 17fbaa8 fills its table of formats: the first list took them from the shaders' inputs
+822	first list: a place of four numbers without the switch for it (22fb30)	22fb30 gives a place four numbers only for _VERT_4D, bit 1 of its mask
+9	first list: a text that only makes an input layout (bf6b94)	bf6b94 of halo1.dll hands each of the nine to CreateInputLayout alone and lets it go: none becomes a shader
+920	first list: the look-up answers with another depth	hn_metal::archive takes a pipeline with any other depth buffer
+660	grass: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+135	hdr: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+1752	item_burnout: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+876	item_highlight: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+9	motion_blur: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+2	particles: pixel keys that no vertex shader fits	not examined; as it was on 27 December 2026
+9	radial_blur: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+216	rain: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+63	scope_effects: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+1768	sfx: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+18	sm_mask: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+27	ssao: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+9	stencil_fill: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+1920	ui: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+1522	zfill: vertex keys that fit no stream	not examined; as it was on 27 December 2026

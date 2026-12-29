@@ -11,8 +11,7 @@ pub use classic::*;
 const CE_MESSAGE: bool = true;
 const BASE: u64 = crate::IMAGES[0].base;
 const SEPARATE_CAMPAIGN: bool = false;
-/// FMOD's sound goes on only when somebody asks.
-const TICK: fn() = crate::audio::service;
+const TICK: fn() = || {};
 static ROSTERS: Mutex<BTreeMap<u64, Option<i32>>> = Mutex::new(BTreeMap::new());
 
 host_fn! {

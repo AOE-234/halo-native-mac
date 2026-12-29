@@ -17,13 +17,14 @@ use frame_order::Signal;
 use hn_abi::{HostFunction, HostResult, Presenter, host_fn, services::Frame};
 use objc2::runtime::ProtocolObject as Obj;
 use objc2_metal::MTLDevice;
+use std::io::Write as _;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, VecDeque},
     ptr::NonNull,
     sync::{
         Arc, Condvar, Mutex, OnceLock, PoisonError,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
     time::Duration,
 };
@@ -125,6 +126,8 @@ pub(crate) struct Pictures {
     /// Asked at every `Present`, if the app set one.
     ask_step: OnceLock<fn() -> u64>,
     number: AtomicU64,
+    /// The players see nothing, because something was left out.
+    pub blind: AtomicBool,
 }
 
 impl Pictures {
@@ -143,7 +146,10 @@ impl Pictures {
             const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
             // SAFETY: sets the QoS of the calling thread only.
             if unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) } != 0 {
-                eprintln!("[d3d11] macOS refused interactive picture priority");
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "[d3d11] macOS refused interactive picture priority"
+                );
             }
             let mut drawn = Drawn::default();
             loop {
@@ -336,6 +342,7 @@ unsafe fn picture(this: u64) -> Res<()> {
     }
     let which = back.active.replace(next.index);
     let p = &l.pictures;
+    p.blind.store(core.is_blind(back), Relaxed);
     let number = p.number.fetch_add(1, Relaxed) + 1;
     let ready = match Signal::Ready.get(&texture) {
         Some(event) => event,

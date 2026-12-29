@@ -10,8 +10,9 @@
 //!     drawn as 91, the sRGB view of 87, which only play showed;
 //!   - streams ([`Stream`]): 22fb30 lays them out from a mask with the names of the vertex switches. What a shader does
 //!     not read keeps its room;
-//!   - meshes ([`PACKED`], [`LOOSE`], [`ONE_TANGENT`]): every form in the ten campaign packs and the menu's, and which
-//!     families' textures are on it. `meshes.py` lists them.
+//!   - meshes ([`PACKED`], [`LOOSE`], [`ONE_TANGENT`]): the forms that `meshes.py` counts in the ten campaign packs and
+//!     the menu's, with the families whose textures are on them, and those met in play. The count is not complete: it
+//!     takes only pieces with positions of their own, and most level pieces point to a shared object instead.
 //!
 //! Not in the DLL's tables, and so taken from elsewhere: which of the targets a pass goes to (its name, its pixel
 //! shader's source and Halo 2's recorded draws). Weights and bones have a stream each, unlike Halo 2's, whose weights
@@ -19,6 +20,7 @@
 use super::*;
 use hn_abi::pipeline::*;
 use hn_shaders::state;
+use left_out::LeftOut;
 use rules::Rules;
 
 type Keys<'a> = BTreeSet<&'a str>;
@@ -376,7 +378,8 @@ const PACKED: [Load; 17] = [
 /// Older terrain, with three plain numbers for a position and normals of its own.
 const LOOSE: [Load; 5] = [(1, 0, 1), (1, 1, 1), (1, 2, 1), (1, 3, 1), (1, 0, 2)];
 
-/// All that effects and `base` are on. The packs name only the first two; the others were met in play. The only
+/// All that effects and `base` are on. `meshes.py` counts only the first two; the third was met in play, and 47 pieces
+/// in the packs have it. The only
 /// billboards are effects without bones, with a color.
 const SIMPLE: [Load; 3] = [(1, 0, 1), (1, 1, 1), (1, 2, 1)];
 const BILLBOARD: [Load; 1] = [(1, 1, 1)];
@@ -407,6 +410,8 @@ fn loads(family: &str, on: &Keys) -> &'static [Load] {
     match (family, packed) {
         ("base", false) => &[],
         ("base", true) if on.contains("_WEIGHT4") => &[],
+        // Screens on the bridge of the Pillar of Autumn: two colors that their material leaves unread.
+        ("sfx", false) if !on.contains("_COL0") && !on.contains("_INDEX") => &SIMPLE,
         ("sfx", false) => &SIMPLE[..2],
         ("sfx" | "base", true) => &SIMPLE,
         (_, true) => &PACKED,
@@ -451,6 +456,50 @@ impl Stream {
             13 | 14 | 16 => 8,
             _ => 4,
         };
+    }
+}
+
+/// Why no draw can ask for a pipeline of the first list, which guessed the formats of a vertex from the shader's inputs.
+///
+/// Every layout of an Anniversary vertex shader is made by 22fb30 (its one caller is 230083), each element by 22fab0,
+/// with formats from the table that 17fbaa8 fills. It has the ones below, and a place of four numbers (2) only for the
+/// switch `_VERT_4D`, bit 1 of its mask.
+pub fn never(
+    families: &BTreeMap<String, anniversary::Family>,
+) -> impl Fn(&PipelineDesc) -> Option<&'static str> + use<> {
+    let (mut vertex, mut wide) = (BTreeSet::new(), BTreeSet::new());
+    for f in families.values() {
+        let [shaders, _] = f.stages();
+        for (on, id) in shaders {
+            vertex.insert(id);
+            wide.extend(on.contains("_VERT_4D").then_some(id));
+        }
+    }
+    move |desc| {
+        let PipelineDesc::Render(r) = desc else {
+            return None;
+        };
+        if !vertex.contains(&r.vs) {
+            return None;
+        }
+        let made = |e: &InputElement| match e.semantic.as_str() {
+            "POSITION" => [2, 6, 14, 16, 38].contains(&e.format),
+            "BLENDWEIGHT" => [2, 6, 16, 28, 41].contains(&e.format),
+            "BLENDINDICES" => e.format == 30,
+            "NORMAL" => [6, 28].contains(&e.format),
+            "TANGENT" => [2, 28].contains(&e.format),
+            "COLOR" => e.format == 28,
+            "TEXCOORD" => [2, 13, 16, 28, 37].contains(&e.format),
+            _ => false,
+        };
+        let four = |e: &InputElement| e.semantic == "POSITION" && e.format == 2;
+        if !r.input_layout.iter().all(made) {
+            Some("a format that the engine gives no vertex (22fb30)")
+        } else if r.input_layout.iter().any(four) && !wide.contains(&r.vs) {
+            Some("a place of four numbers without the switch for it (22fb30)")
+        } else {
+            None
+        }
     }
 }
 
@@ -714,6 +763,7 @@ fn describe(
 
 pub struct Scene {
     pub list: BTreeMap<PipelineDesc, String>,
+    pub left_out: LeftOut,
     /// Shaders by family, to know which draws the rules must give.
     families: BTreeMap<ShaderId, BTreeSet<String>>,
 }
@@ -814,6 +864,7 @@ pub fn build(
 ) -> Result<Scene> {
     let mut scene = Scene {
         list: BTreeMap::new(),
+        left_out: LeftOut::new(),
         families: BTreeMap::new(),
     };
     for (name, f) in families {
@@ -888,6 +939,13 @@ pub fn build(
                 }
             }
             alone += usize::from(!met);
+        }
+        for (kind, n) in [
+            ("vertex keys that fit no stream", unused),
+            ("pixel keys that no vertex shader fits", alone),
+        ] {
+            let kind = format!("{family}: {kind}");
+            *scene.left_out.entry(kind).or_default() += n as u64;
         }
         println!(
             "  {family}: {} pipelines; {unused} of {} vertex keys fit no stream, {alone} of {} pixel keys no vertex shader",
@@ -980,6 +1038,12 @@ mod tests {
         assert!(loads("base", &packed(&["_INDEX", "_WEIGHT4"])).is_empty());
         assert_eq!(loads("zfill", &packed(&[])).len(), 17);
         assert_eq!(loads("zfill", &["_VERT"].into()), LOOSE);
+        // `screen_10` on the bridge, loose: normal, tangent, two unread colors, then the texture place, at 16.
+        let screen: Keys = ["_VERT", "_TEX0", "_COMPRESSED_TEX_0"].into();
+        assert!(loads("sfx", &screen).contains(&(1, 2, 1)));
+        assert_eq!(mesh(&screen, (1, 2, 1)).unwrap().last().unwrap().offset, 16);
+        assert_eq!(loads("sfx", &["_VERT", "_INDEX"].into()), &SIMPLE[..2]);
+        assert_eq!(loads("sfx", &["_VERT", "_COL0"].into()), &SIMPLE[..2]);
     }
     /// The layouts of all four recorded draws.
     #[test]

@@ -2,10 +2,10 @@
 # Every full-screen mode in turn, three rounds, so a change on the Mac hits all modes alike.
 #   run_modes.zsh [ROUNDS=3] [SECONDS=25] [IDLE=120] [WAIT_FOR_IDLE=3600]
 # Waits for an unused screen WITHOUT holding the lock, then takes the lock for one run at a time.
-# A run the user interrupts is kept under its own name and done again later. Start it again to carry on.
+# A run the player interrupts is kept under its own name and done again later. Start it again to carry on.
 set -u
 rounds=${1:-3} seconds=${2:-25} idle=${3:-120} patience=${4:-3600}
-root=./build/step0-screen
+root=$HOME/Desktop/Projects/halo-native/build/step0-screen
 app=$root/target/release/step0-screen
 lock="$HOME/bin/build-lock.zsh"
 modes=(
@@ -34,7 +34,7 @@ may_fail_again() {
   (( ++failures < 5 )) || { print "STOPPED: five runs did not count, see the reasons above"; exit 4 }
 }
 # First two short live runs with Metal's own checks on. A broken rule is written to the log instead of
-# crashing the program (no deliberate crashes), so any line we do not know fails the run and stops everything.
+# crashing the program (the player: no crashes), so any line we do not know fails the run and stops everything.
 known='Metal (API|GPU) Validation Enabled$|^Exclusive: once this starts|^display link: preferredFrameLatency|^not this screen: |^wrote /|^(space|borderless)-[a-z]+-[a-z]+-[23] \| this run \||^NOT (STARTED|COUNTED): '
 for pace in link next; do
   log=$root/validation/live-$pace.log
@@ -70,7 +70,7 @@ for (( r = 1; r <= rounds; r++ )); do
       "$lock" --exclusive --wait 3600 -- $app run --out $out --window $p[1] --opaque $p[2] --pace $p[3] \
         --drawables $p[4] --seconds $seconds --idle $idle 2>&1
       code=$?
-      # 3 = the user came back before it began, 4 = the run does not count: both are tried again.
+      # 3 = the player came back before it began, 4 = the run does not count: both are tried again.
       (( code == 0 || code == 3 || code == 4 )) || { print "STOPPED: $name ended with code $code"; exit $code }
       (( code == 4 )) && { mv $out $root/runs/$name.unusable-$(date +%H%M%S).txt; may_fail_again }
     done

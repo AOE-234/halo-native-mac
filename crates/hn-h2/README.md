@@ -9,9 +9,11 @@ What the seven engines share is in `hn-mcc`; `crates/hn-app/src/classic.rs` star
   to 16, with Bink in 1.
 * `load` installs the Windows functions and the sound output before the images are bound, because the table of Windows
   functions cannot change afterwards. `miles` is the output device that the original Miles code writes to.
-* `shaders` answers the Anniversary renderer's shader keys from `permutations.json`. `particles` is the one shader with
-  tessellation, made as a compute function of our own. Unknown keys and texts stop by name: nothing is compiled
-  during play.
+* In the app the game's shader texts are answered by `hn-app/src/shader_compiler.rs`, and the one shader with
+  tessellation (the lit smoke) is made by `hn_shaders::lit_particles` and `hn-d3d11/src/h2_particles.rs`. Unknown keys
+  and texts stop by name: nothing is compiled during play.
+* `shaders` (answers by shader key, from `permutations.json`) and `particles` (the smoke as a compute function) serve
+  only the test runner in `crates/hn-h1/boot`.
 * Its pipelines come from `offline/hn-h2-pipelines`. `checks/BOOT-H1-H2.zsh` builds and plays the game; `checks/H2.zsh`
   checks the files, the archive and this crate.
 
@@ -25,7 +27,7 @@ There is no edit to game bytes on disk or to the shared converter.
 
 ```zsh
 export PATH="$HOME/.cargo/bin:$PATH" PYTHONDONTWRITEBYTECODE=1
-B=./build
+B=$HOME/Desktop/Projects/halo-native/build
 T="$B/step0-reference/Library/Halo The Master Chief Collection/halo2"
 H="$B/h2"
 L="$HOME/bin/build-lock.zsh"
@@ -47,8 +49,8 @@ For a fresh extraction run the first seven commands below. For a normal
 check run only the last one after setting B, H, W and slot as above and
 creating W if necessary. An existing archive must match the list,
 package, OS, GPU and checksums. The checker refuses stale archives.
-The seven-title link requires the other tracks' 13 archives, including
-the CE set in `h1-objs/slots11-13`.
+The check links all 17 converted images of the seven games, so the other
+games' object folders have to be in B too, `h1-objs/slots11-13` among them.
 
 ```zsh
 $slot checks/H2.zsh --build-tool

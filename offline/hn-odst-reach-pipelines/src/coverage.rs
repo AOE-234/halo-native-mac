@@ -1,5 +1,6 @@
 //! Which compiled shaders of the maps no pipeline uses, and where each of them sits. A pass that was missed shows up here
 //! as an entry point that many templates have shaders for and no rule asks for.
+use crate::left_out::LeftOut;
 use crate::map::Result;
 use crate::shaders_of;
 use crate::tags::{Codes, Reader};
@@ -49,6 +50,17 @@ impl Unused {
     }
     pub fn count(&self) -> usize {
         self.0.len()
+    }
+    /// Everything that a list leaves out: these, and what its rules tried and could not list.
+    pub fn and(&self, tried: &BTreeMap<String, u64>) -> LeftOut {
+        let mut all = LeftOut::new();
+        for (why, n) in tried {
+            *all.entry(format!("tried: {why}")).or_default() += n;
+        }
+        for place in self.0.values() {
+            *all.entry(format!("unused: {place}")).or_default() += 1;
+        }
+        all
     }
     pub fn report(&self) -> Value {
         let mut places: BTreeMap<&str, usize> = BTreeMap::new();

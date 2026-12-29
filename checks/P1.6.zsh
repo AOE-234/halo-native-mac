@@ -35,7 +35,11 @@ print "commit $(git rev-parse HEAD), $(git status --porcelain | wc -l | tr -d ' 
 crates=(crates/hn-shaders crates/hn-metal offline/hn-build)
 for c in $crates; do cargo fmt --check --manifest-path $c/Cargo.toml; done
 for c in $crates; do cargo clippy -q --release --all-targets --manifest-path $c/Cargo.toml --locked -- -D warnings; done
-for c in $crates; do cargo test -q --release --manifest-path $c/Cargo.toml --locked 2>&1; done > $logs/tests.log || { cat $logs/tests.log; fail "tests" }
+# Each by itself: behind a loop's "||" only its last round would count.
+: > $logs/tests.log
+for c in $crates; do
+  cargo test -q --release --manifest-path $c/Cargo.toml --locked >> $logs/tests.log 2>&1 || { cat $logs/tests.log; fail "tests of $c" }
+done
 cargo build -q --release --locked --manifest-path crates/hn-metal/Cargo.toml --example stage
 cargo build -q --release --locked --manifest-path offline/hn-build/Cargo.toml
 pass "clippy without warnings, $(grep -h '^test result: ok' $logs/tests.log | awk '{n += $4} END {print n}') tests (D3DReflect answers and input signatures included)"
@@ -146,7 +150,9 @@ part_texts() {
   local hlsl=$main/build/step0-shaders/hlsl code=0 n
   local texts=(ps_5_0-a7f9dd8add89 ps_5_0-a2965d732bce ps_5_0-f66d8c76de66 vs_5_0-9a7807f30985)
   $build texts $hlsl $work/texts $out/startup.texts $texts > $logs/texts.log
-  for n in $texts; do $stage text $out/startup.texts $hlsl/$n.hlsl ${n%%-*}; done >> $logs/texts.log 2>&1 || fail "texts: $(<$logs/texts.log)"
+  for n in $texts; do
+    $stage text $out/startup.texts $hlsl/$n.hlsl ${n%%-*} >> $logs/texts.log 2>&1 || fail "text $n: $(<$logs/texts.log)"
+  done
   (cat $hlsl/$texts[1].hlsl; print) > $tmp/unknown.hlsl
   $stage text $out/startup.texts $tmp/unknown.hlsl ps_5_0 > $logs/text-unknown.log 2>&1 || code=$?
   [[ $code == 70 ]] || fail "unknown text: exit $code"

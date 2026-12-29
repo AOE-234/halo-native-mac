@@ -1,4 +1,4 @@
-//! What the user can choose, as Halo Couch's menu has it (`HALO/work/build/Content.json`), and the start options for a choice.
+//! What the player can choose, as Halo Couch's menu has it (`HALO/work/build/Content.json`), and the start options for a choice.
 //! Both twins use this; each gives its own rules and maps.
 use crate::maps::Map;
 use hn_abi::{HostError, HostResult, services::MatchOptions};

@@ -39,10 +39,7 @@ typedef struct gobj {
         uint32_t text, bk, dc_brush, dc_pen;
         int bkmode, align, stretch, rop2, mapmode;
         int32_t px, py, vx, vy, wx, wy;
-    } s, saved[16];
-    int nsaved;
-    uint64_t hwnd;
-    int is_screen, released;
+    } s;
 } gobj;
 
 static gobj* objs[16384];
@@ -338,17 +335,15 @@ static void h_GetObjectA(y0_ctx* c) {
     h_GetObjectW(c);
 }
 
-static uint32_t new_dc(int type, uint64_t hwnd, int screen) {
+static uint32_t new_dc(int type) {
     S();
     gobj* d;
     uint32_t h = gnew(type, &d);
     if (!h) return 0;
     dc_defaults(d);
-    d->hwnd = hwnd;
-    d->is_screen = screen;
     return h;
 }
-static void h_CreateCompatibleDC(y0_ctx* c) { RET(c, new_dc(G_MEMDC, 0, 0)); }
+static void h_CreateCompatibleDC(y0_ctx* c) { RET(c, new_dc(G_MEMDC)); }
 static void release_selection(gobj* d) {
     uint32_t sel[4] = { d->s.bitmap, d->s.brush, d->s.pen, d->s.font };
     d->s.bitmap = d->s.brush = d->s.pen = d->s.font = 0;
@@ -361,7 +356,7 @@ static void h_DeleteDC(y0_ctx* c) {
     gfree(c->rcx);
     RET(c, 1);
 }
-static void h_GetWindowDC(y0_ctx* c) { RET(c, new_dc(G_DC, c->rcx, c->rcx == 0)); }
+static void h_GetWindowDC(y0_ctx* c) { RET(c, new_dc(G_DC)); }
 static void h_ReleaseDC(y0_ctx* c) {
     gobj* d = DC(c->rdx);
     if (!d || d->type != G_DC) { RET(c, 0); return; }
@@ -389,7 +384,7 @@ static void h_SelectObject(y0_ctx* c) {
 static void h_SetTextColor(y0_ctx* c) { DCSET(text, CLR_INVALID); }
 static void h_SetBkMode(y0_ctx* c) { if ((uint32_t)c->rdx < 1 || (uint32_t)c->rdx > 2) { RET(c, 0); return; } DCSET(bkmode, 0); }
 
-static int blit(gobj* dd, int dx, int dy, int dw, int dh, gobj* sd, int sx, int sy, int sw, int sh, uint32_t rop) {
+static int blit(gobj* dd, int dx, int dy, int w, int h, gobj* sd, int sx, int sy, uint32_t rop) {
     gobj* db = sel_bitmap(dd);
     if (!db) return 1;
     uint32_t idx = (rop >> 16) & 0xff;
@@ -406,24 +401,20 @@ static int blit(gobj* dd, int dx, int dy, int dw, int dh, gobj* sd, int sx, int 
     dy += oy(dd);
     uint32_t p = brush_word(dd);
     int same = sb && sb->bpp == db->bpp;
-    int flipx = (dw < 0) != (sw < 0), flipy = (dh < 0) != (sh < 0);
-    int adw = abs(dw), adh = abs(dh), asw = abs(sw), ash = abs(sh);
-    if (dw < 0) dx += dw;
-    if (dh < 0) dy += dh;
-    if (sw < 0) sx += sw;
-    if (sh < 0) sy += sh;
-    for (int y = 0; y < adh; y++) {
+    // A negative size is a rectangle that goes the other way from its corner.
+    if (w < 0) { dx += w; sx += w; }
+    if (h < 0) { dy += h; sy += h; }
+    int aw = abs(w), ah = abs(h);
+    for (int y = 0; y < ah; y++) {
         int ty = dy + y;
         if (ty < 0 || ty >= db->h) continue;
-        int ry = flipy ? adh - 1 - y : y;
-        int syy = sy + (int)((int64_t)ry * ash / (adh ? adh : 1));
-        for (int x = 0; x < adw; x++) {
+        int syy = sy + y;
+        for (int x = 0; x < aw; x++) {
             int tx = dx + x;
             if (tx < 0 || tx >= db->w) continue;
             uint32_t s = 0;
             if (sb) {
-                int rx = flipx ? adw - 1 - x : x;
-                int sxx = sx + (int)((int64_t)rx * asw / (adw ? adw : 1));
+                int sxx = sx + x;
                 if (sxx < 0 || syy < 0 || sxx >= sb->w || syy >= sb->h) continue;
                 s = get_word(sb, sxx, syy);
                 if (!same && db->bpp == 32) s &= 0xffffff;
@@ -438,7 +429,7 @@ static void h_BitBlt(y0_ctx* c) {
     gobj* d = DC(c->rcx);
     if (!d) { RET(c, 0); return; }
     int w = (int)c->r9, h = (int)ARG(c, 4);
-    RET(c, blit(d, (int)c->rdx, (int)c->r8, w, h, DC(ARG(c, 5)), (int)ARG(c, 6), (int)ARG(c, 7), w, h, (uint32_t)ARG(c, 8)));
+    RET(c, blit(d, (int)c->rdx, (int)c->r8, w, h, DC(ARG(c, 5)), (int)ARG(c, 6), (int)ARG(c, 7), (uint32_t)ARG(c, 8)));
 }
 
 typedef struct { int w, h, bpp, topdown, comp; uint32_t masks[3]; const uint32_t* colors; int ncolors; } dibinfo;
@@ -767,21 +758,16 @@ static void extent(y0_ctx* c, int wide) {
 static void h_GetTextExtentPoint32W(y0_ctx* c) { extent(c, 1); }
 static void h_GetTextExtentPoint32A(y0_ctx* c) { extent(c, 0); }
 
-static void draw_text(gobj* d, int x, int y, const uint16_t* s, int n, const int32_t* dx, const int32_t* opaque_rect, const int32_t* clip) {
+static void draw_text(gobj* d, int x, int top, const uint16_t* s, int n, const int32_t* clip) {
     gobj* b = sel_bitmap(d);
     font_real* fr = dc_font(d);
     int width = 0;
-    for (int i = 0; i < n; i++) width += dx ? dx[i] : advance(fr, s[i]);
+    for (int i = 0; i < n; i++) width += advance(fr, s[i]);
     int height = fr->ascent + fr->descent;
-    int align = d->s.align;
-    if ((align & 6) == 2) x -= width;
-    else if ((align & 6) == 6) x -= width / 2;
-    int top = (align & 24) == 8 ? y - height : (align & 24) == 24 ? y - fr->ascent : y;
     x += ox(d);
     top += oy(d);
     if (!b) return;
     uint32_t bkw = rgb_to_word(d->s.bk);
-    if (opaque_rect) fill_area(b, opaque_rect[0] + ox(d), opaque_rect[1] + oy(d), opaque_rect[2] + ox(d), opaque_rect[3] + oy(d), bkw);
     if (d->s.bkmode == 2) fill_area(b, x, top, x + width, top + height, bkw);
     if (!n || width <= 0) return;
     int mw = width + fr->ppem, mh = height + 2;
@@ -801,7 +787,7 @@ static void draw_text(gobj* d, int x, int y, const uint16_t* s, int n, const int
         glyphs[i] = 0;
         CTFontGetGlyphsForCharacters(fr->ct, &u, &glyphs[i], 1);
         pos[i] = CGPointMake(pen, mh - 1 - fr->ascent);
-        pen += dx ? dx[i] : advance(fr, s[i]);
+        pen += advance(fr, s[i]);
     }
     CTFontDrawGlyphs(fr->ct, glyphs, pos, (size_t)m, ctx);
     CGContextRelease(ctx);
@@ -868,15 +854,12 @@ static void drawtext(y0_ctx* c, int wide) {
     int y = r[1];
     if ((fmt & 0x20) && (fmt & 4)) y = (r[1] + r[3] - lh) / 2;
     else if ((fmt & 0x20) && (fmt & 8)) y = r[3] - lh;
-    int saved_align = d->s.align;
-    d->s.align = 0;
     for (int l = 0; l < lines; l++) {
         int x = r[0];
         if (fmt & 1) x = (r[0] + r[2] - widths[l]) / 2;
         else if (fmt & 2) x = r[2] - widths[l];
-        draw_text(d, x, y + l * lh, buf + starts[l], lens[l], NULL, NULL, (fmt & 0x100) ? NULL : r);
+        draw_text(d, x, y + l * lh, buf + starts[l], lens[l], (fmt & 0x100) ? NULL : r);
     }
-    d->s.align = saved_align;
     RET(c, total);
 }
 static void h_DrawTextW(y0_ctx* c) { drawtext(c, 1); }
@@ -917,12 +900,6 @@ static void h_GetDeviceCaps(y0_ctx* c) {
     case 120: RET(c, 0xff); break;
     default: RET(c, 0); break;
     }
-}
-
-int y0_dc_window(uint64_t hdc, uint64_t* hwnd) {
-    gobj* d = DC(hdc);
-    if (d && hwnd) *hwnd = d->hwnd;
-    return d != NULL;
 }
 
 // What the program offers the game. HN_EXPORT is in host.h.

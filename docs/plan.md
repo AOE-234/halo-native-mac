@@ -7,7 +7,7 @@ Step 1 of `PROMPT.md`, written 24 December 2026 from `main` at `9de267b`; repair
 
 **How to read claims.** `[01r2]` means `work/reports/01r2-*.md`. **Measured** has a report or file behind it. **Design** is a decision made here that nothing has tested yet. Each design has a check that can fail it.
 
-**Shorthand.** `B` = `./build`. `S` = `B/step1-plan`, small scratch checks made for this plan (`S/run.sh`, output in `S/logs`). `HALO` = `$HOME/Desktop/Projects/Halo` (read only). `LOCK` = `"$HOME/bin/build-lock.zsh"`. *slot* = `LOCK --slot --max 2 --wait 3600 --`. *alone* = `LOCK --exclusive --wait 3600 --`.
+**Shorthand.** `B` = `~/Desktop/Projects/halo-native/build`. `S` = `B/step1-plan`, small scratch checks made for this plan (`S/run.sh`, output in `S/logs`). `HALO` = `~/Desktop/Projects/Halo` (read only). `LOCK` = `"$HOME/bin/build-lock.zsh"`. *slot* = `LOCK --slot --max 2 --wait 3600 --`. *alone* = `LOCK --exclusive --wait 3600 --`.
 
 ---
 
@@ -33,7 +33,7 @@ Step 1 of `PROMPT.md`, written 24 December 2026 from `main` at `9de267b`; repair
 
 1. **The engine cannot sit at its own address.** `halo3.dll` wants `0x180000000`, which is where macOS on Arm puts its shared system libraries (`mach/shared_region.h:89`). Step 0's tests moved it to `0x80_0000_0000` (`tools/step0-tso-6b/gen.py:16`). *Design:* all images and all game memory go to fixed ranges from `0x5A00_0000_0000` up. macOS grants that address (`S/logs/addresses.log`), and its upper half, 0x5A00, is rarely an ordinary number, which the comparison in section 3 needs; 0x80 is simply 128.
 2. **The referee cannot yet compare our app with the original.** It compares unknown addresses by their low 16 bits (`referee/host/src/reference.rs`, `hash`). Our memory allocator gives different ones, so correct code would fail. Fixed in R1.2, before any native result exists.
-3. **Maths functions can cause drift.** Halo 3 imports 23 from Windows' C runtime (`sinf`, `powf` and so on). Today's app uses Wine's own version of that file, whose maths is musl 1.2.3 built with fused multiply-adds. Installation 08's README blames small differences in exactly this for games drifting apart. Handled in 1.7 and P1.5.
+3. **Maths functions can cause drift.** Halo 3 imports 23 from Windows' C runtime (`sinf`, `powf` and so on). Today's app uses Wine's own version of that file, whose maths is musl 1.2.3 built with fused multiply-adds (changed by Wine for `sinf`, `cosf`, `asinf` and `acosf`, where ours differs from it in the last digit at times). Installation 08's README blames small differences in exactly this for games drifting apart. Handled in 1.7 and P1.5.
 4. **Recordings cannot give the full pipeline list.** Of 233 pipelines seen on The Storm, 117 appear in no other capture. Handled in P1.7 and P3.3.
 5. **Unicorn does not know Intel's reciprocal estimates.** Its `rcpps` is a plain 1/x (2,000 of 2,000 exactly rounded, `S/logs/unicorn_rcp.log`). Intel's manual only limits the error. So neither can say which bits are right. Handled in 1.7.
 6. **`halo3.tsv` cannot be matched byte for byte.** Its fifth column holds a memory address from the run that made it (bytes 4 to 11 of every `.bin` row: one address per game type, 11 in all). P2.3 compares it as a place in the engine.
@@ -90,7 +90,7 @@ Step 1 of `PROMPT.md`, written 24 December 2026 from `main` at `9de267b`; repair
 
 ### 1.3 The boundary that keeps 6a possible
 
-6a (Apple's Hypervisor framework, 1.04×, [06a]) is a fallback only if measured turn time breaks the limit in section 5 **and the user says it counts as native**. It is not built in Step 2. Four rules keep it open:
+6a (Apple's Hypervisor framework, 1.04×, [06a]) is a fallback only if measured turn time breaks the limit in section 5 **and the player says it counts as native**. It is not built in Step 2. Four rules keep it open:
 - Converted code reaches the outside only through the host-function table, never a system library.
 - Game memory comes from one allocator that returns anonymous memory only. It is never a Metal buffer: sharing GPU memory with a virtual CPU can crash the whole Mac [06a].
 - The table counts calls per frame from M2 on. At 0.76 µs per exit [06a], that prices the switch before anyone builds it.
@@ -145,7 +145,7 @@ Direct3D 11 call -> small command record -> state, buffers, passes    ->  prebui
 | decanter `host/*.c`, `d3d11.m` | **Do not link; rewrite in Rust.** Read as reference. It builds shaders while playing and links SPIRV-Cross and LGPL vkd3d-shader (`host/Makefile:5`) |
 | decanter `tests/` | **Not relied on.** `s32` tests only hardware faults, which we never provoke. `x32` uses another compiler's exceptions. `tests/d3d11` needs a Windows PC over SSH and tests things Halo 3 does not use. One exception: `e32.cpp`, Microsoft-style C++ exceptions with its answers recorded on real Windows. It builds here and converts with 0 gaps (`S/logs/windows-test-build.log`) |
 | Installation 08 | **Copy nothing.** Its licence names no owner (`LICENSE`: "YOUR NAME OR GITHUB USERNAME"). Read it for facts |
-| Halo Couch's match host (original Rust) | **Port** the MCC interface: `referee/host/src/engine.rs`, `callbacks.rs`, `session.rs` show version 70 working |
+| Halo Couch's match host (the player's own Rust) | **Port** the MCC interface: `referee/host/src/engine.rs`, `callbacks.rs`, `session.rs` show version 70 working |
 | Step 0 Rust (`tools/step0-shaders`, `step0-screen`) | **Move into crates** with its tests |
 | DXMT v0.80, LLVM 15, FLIP, Capstone, pefile | Build or test tools only |
 | Unicorn (GPL), Wine headers, FFmpeg, vkd3d (LGPL) | **Never in the app** |
@@ -200,7 +200,7 @@ generated/, build/, refs/   never in git
 **Rules**
 - One owner per folder. A change in someone else's folder is a request to that owner. `hn-abi`, the root `Cargo.toml`, `Cargo.lock` and `NOTICES.md` belong to the integrator.
 - At most 5 builders at once, each in its own worktree and branch, each with its own `CARGO_TARGET_DIR`. One integrator merges one branch at a time and runs every merged piece's check after each merge.
-- **Builders never edit `referee/`.** Today's checksum, recomputed for this plan, is `588b33fcfbef19b71b953eb6e3a5a4228de081f65d83f4f0439fad8c78057606` (27 files). This plan needs new referee parts, so the checksum will change. Each change is its own commit by the referee seat, is audited, and is pinned on the job page before the next gate. Limits may be added or tightened. Loosening one needs the user.
+- **Builders never edit `referee/`.** Today's checksum, recomputed for this plan, is `588b33fcfbef19b71b953eb6e3a5a4228de081f65d83f4f0439fad8c78057606` (27 files). This plan needs new referee parts, so the checksum will change. Each change is its own commit by the referee seat, is audited, and is pinned on the job page before the next gate. Limits may be added or tightened. Loosening one needs the player.
 - For every gate the referee builds the app itself from the named commit.
 - **Nothing here may crash on purpose.** Every process we write turns panics and faults into a message and an exit code (`tools/step0-tso-6b/bench2.c:131` does this for one signal only, SIGBUS; ours covers SIGSEGV, SIGBUS, SIGILL, SIGTRAP and SIGABRT). That is a net, not permission: no check provokes a fault, a panic across C, an abort or a damaged archive. Sanitizer runs set `ASAN_OPTIONS=abort_on_error=0:exitcode=66`, `UBSAN_OPTIONS=abort_on_error=0:halt_on_error=1:exitcode=66` (with `halt_on_error=0` it would report a fault and still exit 0) and `TSAN_OPTIONS=halt_on_error=0:abort_on_error=0:exitcode=66`. A caught fault still counts as a crash in the Stable check. Each gate fails if a new report from our programs appears in `~/Library/Logs/DiagnosticReports`.
 - **Exit codes:** 66 sanitizer finding, 70 unknown function, call target or throw, 71 missing pipeline or unlisted pass shape, 72 Rust panic, 73 `std::terminate`, 74 abort caught by the net, 75 any other caught fault.
@@ -209,7 +209,7 @@ generated/, build/, refs/   never in git
   - ThreadSanitizer for Rust works on this stable compiler: `RUSTC_BOOTSTRAP=1 rustc -Zsanitizer=thread -Cunsafe-allow-abi-mismatch=sanitizer`. It caught a planted race, exit 66 (`S/logs/rust-tsan.log`). The standard library itself is not instrumented, so `hn-turn` uses plain atomics and system locks. C uses `clang -fsanitize=thread`.
   - Windows test programs: Apple's `clang --target=x86_64-pc-windows-msvc` compiles, and `lld-link` and `llvm-dlltool` from `HALO/work/toolchain/bin` (clang 23.1.8) link, as Step 0 did for `bench.exe`. P1.0 clones that folder with `cp -c` to `B/toolchain`, so changes in Halo Couch cannot break our build.
   - Unicorn, capstone and pefile load from `uv`'s cache with `--offline`; FLIP is in `B/step0-shaders-2b/tools`.
-- Do not run `tools/step0-open-questions/run.sh` or `step0-screen provoke`: both crash by design [05r2, 04].
+- Do not run `step0-screen provoke`: it crashes by design [04], and refuses unless `HN_ALLOW_PROVOKE=1` is set.
 
 ---
 
@@ -228,7 +228,7 @@ generated/, build/, refs/   never in git
 2. **`0x20` looks unset.** Fill fresh memory with two different patterns in two runs. If the words follow the pattern, they are leftovers, not game state.
 3. **Effects drift is probably caused by background loading.** Finish all loading before tick 1 and see whether the split goes away, and the `0x388` handle and float with it.
 4. If a cause is found, fix it in the reference's start values, as was done for the clock. Expected result: 129 of 129.
-5. If not, the block stays required. The referee writes a finding that names the exact field and its writer, and shows whether any required block reads it. An unexplained float is never waved through: L4 then stays "not passed", and report.
+5. If not, the block stays required. The referee writes a finding that names the exact field and its writer, and shows whether any required block reads it. An unexplained float is never waved through: L4 then stays "not passed", and the player is told.
 
 **Hooks for the referee (R1.2).** In the original, the referee changes Intel code and one import slot in memory (`referee/host/src/reference.rs:232` to `:248`). A converted program has no such code and may not change any, so its hooks are fixed at build time.
 - **The list.** `referee/hooks/halo3.toml` names each place by its address in `halo3.dll`, the bytes expected there, and a kind. Today's nine:
@@ -241,7 +241,7 @@ generated/, build/, refs/   never in git
 | Call or read only | take over drawing `b1778`, `srand` `6fab98`, `rand` `6faba0` |
 
 - **The converter** reads the list. At those places only, it emits `hn_hook_N(ctx, original)`, an `extern "C-unwind"` function declared in `hn-abi`. `ctx` holds the game's registers and `original` is the converted function that would have run. The bytes are checked, so a wrong address fails the build. The replacement for the shellcode that finds the game's thread data is a plain function, `hn_thread_block(index)`.
-- **Two libraries define those functions.** `hn-hooks-default` just calls `original`. The referee's own `referee/hooks` library does the recording. Which one is linked is the only difference: no switch, no code changed while running, and nothing of the referee's in the app the user gets.
+- **Two libraries define those functions.** `hn-hooks-default` just calls `original`. The referee's own `referee/hooks` library does the recording. Which one is linked is the only difference: no switch, no code changed while running, and nothing of the referee's in the app the player gets.
 - **Proof that both programs are the same.** The two libraries are linked as finished machine code, outside ThinLTO. `referee/same-code.py` compares every converted function in the two programs, ignoring only addresses. One difference fails the gate.
 
 **Comparing addresses (R1.2).** The original and our app put things at different addresses. After every game tick, while holding the turn, both recorders do the same:
@@ -301,7 +301,7 @@ P1.0 ─┬─ P1.1 ─┬─ P1.2 ─┐
 | **R1.3** L1, L2 and recorded inputs. Referee | `referee/` | none | Instruction and function comparison; inputs and answers from today's app | Catches 100% of planted converter bugs. decanter's own harness caught only 39 of 80 (`docs/research/intel-to-mac-code.md`), so inputs also come from captured play. For P1.5: up to 1 million different inputs per maths function from Guardian and The Storm, and today's app's answers for P1.5's whole sample |
 | **R1.4** Hidden recordings. Referee | `B/referee-hidden`, unread by builders | none | Pipelines and inputs from 12 maps or more, campaign included | Recorded before P1.7 reports. Only the set's SHA-256 is published |
 | **R1.5** 120 different pictures? Referee | `referee/` | none | A yes or no, from today's app | 60 s of steady turning at 120: ≥ 99% of neighbouring frames differ, and in-between frames show in-between camera positions |
-| **R1.6** The two blocks. Referee | `referee/` | none | Section 3's investigation. In M1, because an unexplained float could end in a stop | A named cause for each differing word, or a written "unexplained", told to the user before M2 starts |
+| **R1.6** The two blocks. Referee | `referee/` | none | Section 3's investigation. In M1, because an unexplained float could end in a stop | A named cause for each differing word, or a written "unexplained", told to the player before M2 starts |
 | **R1.7** One core, single frames. Referee | `referee/` | none | Processor time of every single frame in today's app: Guardian with four players and The Storm with two, 5 minutes each, sound mixing **not** muted (sent to the silent output). Also an open set of both scenes' pipelines | *alone*. All game threads added up per frame, sampled 1,000 times a second. Reports median, 95%, 99%, 99.9% and longest, the sound mixer separately, for 720p and 4K. No pass mark; it sets the start of P4.2, see K1 |
 
 **P1.2, exceptions.** All must hold, all with exit 0 and no crash report:
@@ -394,7 +394,7 @@ Then Guardian loads and plays the reference input for 2,000 ticks, hidden and si
 | **P4.4** Loading. Windows/threading | `hn-turn`, `hn-win32` | P3.4 | File reads and unpacking outside the turn | Median load of 5 maps no slower than today's app, same day, *alone* |
 
 **Gate G4.** Three 10-minute runs on each of three maps or more, one and four players, first and repeat visits, 4K, *alone*. Misses within the margin, never two in a row. Turn time: 99% of frames ≤ 6.0 ms, 99.9% ≤ 8.33. **This is provisional, because real sound is not in yet; G5 repeats all of it.** Then today's app in the same scenes on the same day: our longest gap and misses no worse, our average no lower.
-If four players cannot hold 120, nothing is lowered quietly: the user sees the numbers and chooses.
+If four players cannot hold 120, nothing is lowered quietly: the player sees the numbers and chooses.
 **Audit point.** A8: all of M4, including the raw logs.
 
 ### M5. Sound, controllers, players, saves, Forge, films
@@ -404,12 +404,12 @@ If four players cannot hold 120, nothing is lowered quietly: the user sees the n
 | **P5.1** Sound. Sound/controller | `hn-audio` | P2.5 | XAudio2 on Core Audio with the converted Waves files. Mixing holds the turn; the Mac's sound callback only copies from a ring | 10 min, four players: 0 gaps. Recorded output matches the original within a limit the referee sets from two original runs. Added delay measured and reported. Turn time used by mixing reported per frame: 99% and longest |
 | **P5.2** Controllers. Sound/controller | `hn-input` | G2 | 1 to 4 controllers, rumble, reconnecting | Virtual input: median button-to-game time no worse than today's 4 to 6 ms. Button to picture measured between the same two points in both apps |
 | **P5.3** Players and modes. Halo engine | `hn-mcc`, `hn-h3` | G3 | Every start option | The coverage run below |
-| **P5.4** Saves, Forge, films. Halo engine | `hn-mcc`, `hn-h3` | P5.3 | Own save folder. the user's saves are never opened for writing | Save, quit, reload, compare: 20 of 20 saves and 20 of 20 Forge maps. Our films play back to the same state and load in the original. File dates in the user's `runtime` unchanged |
+| **P5.4** Saves, Forge, films. Halo engine | `hn-mcc`, `hn-h3` | P5.3 | Own save folder. The player's saves are never opened for writing | Save, quit, reload, compare: 20 of 20 saves and 20 of 20 Forge maps. Our films play back to the same state and load in the original. File dates in the player's `runtime` unchanged |
 | **P5.5** Start screen. Integrator | `hn-app` | P5.3 | Simple picker, prepare message, clear stop message | Prepare, menu, match, menu, another map, 20 times without restarting |
 
 P5.3 comes before P5.4: same owner, same files. The rest are parallel.
 
-**The coverage run (P5.3 and G7).** `halo3.tsv` lists files, not matches: 383 rule files and 333 map layouts, which mean nothing alone. What the user can choose is in Halo Couch's menu data, `HALO/work/build/Content.json`: after 54 identical copies and 5 test files are dropped, 328 rule sets, 329 edited layouts, 27 maps and 9 missions. A choice counts once it has started and played; all 96,814 allowed rule-and-place pairs would be far too many.
+**The coverage run (P5.3 and G7).** `halo3.tsv` lists files, not matches: 383 rule files and 333 map layouts, which mean nothing alone. What the player can choose is in Halo Couch's menu data, `HALO/work/build/Content.json`: after 54 identical copies and 5 test files are dropped, 328 rule sets, 329 edited layouts, 27 maps and 9 missions. A choice counts once it has started and played; all 96,814 allowed rule-and-place pairs would be far too many.
 
 | Part | What runs | Pass |
 | --- | --- | --- |
@@ -418,7 +418,7 @@ P5.3 comes before P5.4: same owner, same files. The rest are parallel.
 | Modes | One match of 60 s for each of the 15 multiplayer modes | Score, timer and round end work |
 | Missions | 9 missions × 1, 2, 3 and 4 players, 30 s each | 36 of 36 |
 
-Loading to the first tick took today's app 7 to 9 s, so this is about 2.5 hours by arithmetic. It runs unattended, notes what is done, stops if the user uses the Mac and goes on later from the same place.
+Loading to the first tick took today's app 7 to 9 s, so this is about 2.5 hours by arithmetic. It runs unattended, notes what is done, stops if the player uses the Mac and goes on later from the same place.
 
 **Gate G5, one build with everything in it.** With P5.1's live sound on, not muted:
 1. All pieces above, and G3 again.
@@ -440,7 +440,7 @@ The converted version always stays for comparison. If M4 already passes with roo
 
 ### M7. Red team and finish
 
-Four hostile Opus 5.6 reviewers who built none of it. They only report; owners fix.
+Four hostile AI reviewers who built none of it. They only report; owners fix.
 
 | Reviewer | Tries to show | Method |
 | --- | --- | --- |
@@ -449,44 +449,44 @@ Four hostile Opus 5.6 reviewers who built none of it. They only report; owners f
 | **Rare crashes** | A threading fault | Shorter and longer turns, forced handovers, 6 or more waiting threads, sleep and wake, unplugged controllers |
 | **False measurements** | The checks are wrong | Plants 20 faults in copies of results, recordings, lists and logs; the referee must catch 20 of 20. **No planted fault may be able to crash anything:** a changed archive is only ever shown to the checksum, never opened; no unspecialized pipeline, no blocked first launch, no broken program is started |
 
-**Final gate G7, on the exact build the user gets:**
+**Final gate G7, on the exact build the player gets:**
 
 | `PROMPT.md` check | Proven by |
 | --- | --- |
 | Native | G2's list and the no-compile check on the final build |
-| Same game | G3 on new recordings. The recording build and the shipping build pass the same-code check |
-| No new shaders | All 38 maps from a cold start, new hidden recordings, rebuild test. **A real macOS update is tested at the user's next one and marked "not checked" until then** |
+| Same game | G3 on new recordings. The recording build and the player's build pass the same-code check |
+| No new shaders | All 38 maps from a cold start, new hidden recordings, rebuild test. **A real macOS update is tested at the player's next one and marked "not checked" until then** |
 | Smooth | G4 and G5's turn times in full, sound on |
 | Stable | At least 24 hours in total over every map and mission, four players: 0 crashes, hangs or loud stops. The referee may raise the number beforehand |
 | Whole | P5.1 and P5.4 |
 | Better than today | G4's comparison and P5.2's delay |
 | Complete | The coverage run: 716 files, 362 matches, 15 modes, 36 mission starts |
-| User | Plays with a real controller and says it is right |
+| The player | He plays with a real controller and says it is right |
 
 **Audit point.** A12: one audit of the whole table.
 
 ---
 
-## 5. Risks, stops and user decisions
+## 5. Risks, stops and the player's decisions
 
 | # | Risk | Earliest test | If it happens |
 | --- | --- | --- | --- |
-| K1 | The busiest scenes need more than one core. The 7.0 ms is an average over a quarter second, without real sound | **R1.7 in M1**, on today's app; then the sink test at G2, G4, and G5 with sound | If R1.7 shows 99% of frames above 8.33 ms in today's app, P4.2 starts right after P1.1 instead of in M4. Then, in order: P4.2, moving host work out of the turn, early Rust for the hottest functions. If 99% still exceeds 8.33 ms, show the user the numbers and ask about 6a |
-| K2 | Halo 3 does not really draw 120 different pictures | R1.5, on today's app | Stop and report: the goal rules out invented frames, so this changes what is possible |
+| K1 | The busiest scenes need more than one core. The 7.0 ms is an average over a quarter second, without real sound | **R1.7 in M1**, on today's app; then the sink test at G2, G4, and G5 with sound | If R1.7 shows 99% of frames above 8.33 ms in today's app, P4.2 starts right after P1.1 instead of in M4. Then, in order: P4.2, moving host work out of the turn, early Rust for the hottest functions. If 99% still exceeds 8.33 ms, show the player the numbers and ask about 6a |
+| K2 | Halo 3 does not really draw 120 different pictures | R1.5, on today's app | Stop and tell the player: the goal rules out invented frames, so this changes what is possible |
 | K3 | Unknown call targets in rarely played places | P3.4, then the 24 hours | Loud stop with address; add the rule that finds it, not the one address |
 | K4 | The pipeline list misses something on an unseen map | P3.3 against hidden recordings | Fix the rule, record new hidden maps. After two failed rounds, run the engine's own material code over every material offline |
-| K5 | The list is too large to build or load. Ceiling: 60,000 pipelines, 3 GB, 20 minutes to build, 5 s to load. By arithmetic from Step 0's 391 (13 MB, 6.3 s, 21 ms), 60,000 would take 2 GB, 16 minutes and 3.2 s | Count in P1.7, size and time in P2.7 | Drop pairs the engine's tables rule out. Never drop by "not seen". Still over: report the numbers |
-| K6 | The two blocks or the effects drift stay unexplained | R1.6, in M1 | "Same game" is not passed. report; the gate is not loosened |
+| K5 | The list is too large to build or load. Ceiling: 60,000 pipelines, 3 GB, 20 minutes to build, 5 s to load. By arithmetic from Step 0's 391 (13 MB, 6.3 s, 21 ms), 60,000 would take 2 GB, 16 minutes and 3.2 s | Count in P1.7, size and time in P2.7 | Drop pairs the engine's tables rule out. Never drop by "not seen". Still over: tell the player the numbers |
+| K6 | The two blocks or the effects drift stay unexplained | R1.6, in M1 | "Same game" is not passed. The player is told; the gate is not loosened |
 | K7 | Converted code differs because today's app is itself off (60 of 520 inputs [01]) | L2, then L4 | Section 1.7 says who decides. For instructions the referee rules from Intel's manual, in writing |
 | K8 | The exception design fails or is slow | P1.2 | Slow: keep the state number only in functions with `try` blocks or destructors that matter at that call. Still below 0.8×: count how often those functions run in play. Unsound: every call in the 814 and their callers tests a "throwing" flag instead of a native throw. No C++ is involved then; its cost would be measured first |
 | K9 | A hole in the private-stack rule gives rare wrong results | P1.1, then L4 | Turn the rule off for that function class and measure the cost |
 | K10 | A macOS update breaks archives or driver programs | Simulated in P1.6 | Rebuild before the menu. If a rebuild fails, say so and do not start |
 | K11 | Sound breaks up while other threads hold the turn, or mixing pushes a frame over budget | P2.5 for its cost, P5.1, G5 | Mix further ahead and report the added delay. If mixing itself is too slow, it goes first on M6's list |
-| K12 | Loading gets longer | P4.4 | Unpack outside the turn. If still slower, report by how much |
+| K12 | Loading gets longer | P4.4 | Unpack outside the turn. If still slower, tell the player by how much |
 
-**Stop and report** if: converted code stays slower than today's app after K1's steps; a reachable call target cannot be added to the table; a kind of shader cannot be converted or loaded ready-built; no repeatable reference exists for a check; or a check cannot be done without a crash.
+**Stop and tell the player** if: converted code stays slower than today's app after K1's steps; a reachable call target cannot be added to the table; a kind of shader cannot be converted or loaded ready-built; no repeatable reference exists for a check; or a check cannot be done without a crash.
 
-**user decisions.** None is needed to start.
+**The player's decisions.** None is needed to start.
 1. Only if K1 fails: does code inside Apple's Hypervisor count as native?
 2. Only if four players miss 120 at 4K: which resolution or frame rate?
 3. After G7: replace Halo Couch, or keep both?

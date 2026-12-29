@@ -50,17 +50,23 @@ compile)
   rm -f "$t"/observed/h[12]/rules-*/draw.json(N)
   if (( ${titles[(Ie)h1]} )); then
     cargo run --locked --release -j9 -p hn-h1-pipelines -- live "$halo1" "$D" "$B/h1-archive/texts.bin" "$t/observed/h1" | tee "$D/logs/h1-rules.log"
+    # What the rules leave out, and what the maps have that the rules do not.
+    python3 -I checks/left-out.py h1 "$t/observed/h1/left-out.tsv"
+    python3 -I offline/hn-h1-pipelines/maps.py "$halo1" "$B/h1-anniversary/permutations.json" "$D/texts/h1" \
+      "$t/observed/h1/maps.tsv" "$t"/observed/h1/{recorded,rules-*}/draw.json
+    python3 -I checks/left-out.py h1-maps "$t/observed/h1/maps.tsv"
   fi
   if (( ${titles[(Ie)h2]} )); then
     pipelines live "$game" "$B/h2" "$D" "$t/observed/h2" | tee "$D/logs/h2-rules.log"
+    python3 -I checks/left-out.py h2 "$t/observed/h2/left-out.tsv"
     # The lit smoke, whose hull and domain shaders are shaders of our own.
     pipelines lit "$B/h2" "$t/observed/h2/lit"
   fi
   for title in $titles; do
     if [[ $title == h1 ]]; then
-      version=h1-ce parts=("$t"/observed/h1/recorded "$t"/observed/h1/rules-*/draw.json(:h))
+      version=h1-ce parts=("$t"/observed/h1/recorded "$t"/observed/h1/rules-*/draw.json(:h) "$t/observed/h1/kept")
     else
-      version=0.1.0 parts=("$t"/observed/h2/{recorded,loading} "$t"/observed/h2/rules-*/draw.json(:h) "$t/observed/h2/lit")
+      version=0.1.0 parts=("$t"/observed/h2/{recorded,loading} "$t"/observed/h2/rules-*/draw.json(:h) "$t"/observed/h2/{lit,kept})
     fi
     copies=("$D/uploads/$title"/*.json(N))
     if (( ${#copies} )); then jq -cs 'add|unique' $copies >"$t/$title-uploads.json"; else print '[]' >"$t/$title-uploads.json"; fi
@@ -73,7 +79,10 @@ compile)
     cmp -s "$t/$title-uploads.json" "$out/uploads.json" || same=0
     [[ $title == h1 ]] || cmp -s offline/hn-h2-pipelines/src/lit_particles.metal "$t/observed/h2/lit/done.metal" || same=0
     for part in $parts; do
-      cmp -s "$part/draw.json" "$out/shard-${(l:3::0:)i}/pipelines.json" || same=0
+      # A short archive (offline/shorten.zsh) keeps what was asked for beside what it has.
+      built=$out/shard-${(l:3::0:)i}/asked.json
+      [[ -f $built ]] || built=${built:h}/pipelines.json
+      cmp -s "$part/draw.json" "$built" || same=0
       i=$((i+1))
     done
     [[ ! -e $out/shard-${(l:3::0:)i} ]] || same=0
@@ -104,6 +113,7 @@ compile)
     [[ ! -e $out ]] || mv "$out" "$out.old"
     mv "$new" "$out"
     [[ ! -e $out.old ]] || rm -r "$out.old"
+    print "$title-archive is whole again: offline/shorten.zsh before it goes into an app"
   done
   libs=($B/h1-objs/slots11-13/*.a $B/h2-objs/slots10-14-16/*.a $B/shared-objs/libbink2w64.a)
   (( ${#libs} == 8 )) || exit 2

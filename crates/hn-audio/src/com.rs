@@ -1,8 +1,9 @@
 //! What the game calls: `XAudio2_9Redist.dll`'s functions, and the methods of its objects.
 //!
-//! The method tables have the order of Microsoft's `xaudio2.h` for version 2.9. Halo 3 uses 4 functions, and of the
-//! methods those that make, join, start, stop, feed, tune and end voices; the others are here because the Bink player
-//! gets the same `IXAudio2`.
+//! The method tables have the order of Microsoft's `xaudio2.h` for version 2.9. Halo 3, ODST and Reach load these as
+//! they are; Halo 4 and Groundhog come through `hn-h4/src/xaudio27.rs`. Written first for what Halo 3 calls (4
+//! functions, and of the methods those that make, join, start, stop, feed, tune and end voices); the others are here
+//! because the Bink player gets the same `IXAudio2`.
 use crate::{
     AudioServices, XAudioHost, clock,
     dsp::{FilterDesc, speaker_mask},

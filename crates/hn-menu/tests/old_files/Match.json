@@ -1,0 +1,70 @@
+{
+  "kind": "match",
+  "game": "halo3",
+  "mode": 1,
+  "map": 70,
+  "insertion": 2,
+  "mission": 7,
+  "difficulty": 3,
+  "skulls": 5,
+  "variant": "rules/a.bin",
+  "layout": "maps/b.mvar",
+  "players": [
+    {
+      "controller": 1,
+      "name": "Made-up Controller",
+      "twin": 1,
+      "ids": [
+        "made-up-1"
+      ],
+      "team": 0,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "width": 2,
+        "height": 1
+      },
+      "style": {
+        "invert": true,
+        "sensitivity": 140,
+        "vibration": false,
+        "swapSticks": true,
+        "swapShoulders": true,
+        "classicScope": true,
+        "deadZone": 12
+      }
+    },
+    {
+      "controller": 0,
+      "name": "Another Controller",
+      "twin": 0,
+      "team": 1,
+      "view": {
+        "x": 0,
+        "y": 1,
+        "width": 2,
+        "height": 1
+      },
+      "style": {
+        "invert": false,
+        "sensitivity": 100,
+        "vibration": true,
+        "swapSticks": false,
+        "swapShoulders": false,
+        "deadZone": 0
+      }
+    }
+  ],
+  "picture": {
+    "width": 1920,
+    "height": 1080,
+    "hz": 60,
+    "quality": 2,
+    "fieldOfView": 95
+  },
+  "volume": 40,
+  "collection": "/made-up/Collection",
+  "private": "/made-up/Private",
+  "film": null,
+  "resume": "/made-up/Private/Saved games/halo3-70.save"
+}

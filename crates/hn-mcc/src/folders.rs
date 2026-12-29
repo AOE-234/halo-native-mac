@@ -1,10 +1,12 @@
 //! Where a match may read and write. The game sees `C:\Couch\`, as in today's app. We keep that in one private folder,
-//! which can never be one of Halo Couch's: those hold the user's saves.
+//! which can never be one of Halo Couch's: those hold the player's saves.
+use crate::ahead::Aside;
 use hn_abi::{HostError, HostResult};
 use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 
 /// What the game calls the private folder.
@@ -12,7 +14,7 @@ pub const DRIVE: &str = r"C:\Couch\";
 /// The largest rule or layout file.
 const LARGEST_ASSET: u64 = 4 << 20;
 /// Whoever has one of these beside or above it is Halo Couch, or a copy of it. A link counts even when it leads nowhere:
-/// the user's saves stay there after the app itself has moved.
+/// The player's saves stay there after the app itself has moved.
 const HALO_COUCH: &str = "Halo Couch.app";
 
 #[derive(Clone, Debug)]
@@ -20,6 +22,8 @@ pub struct Folders {
     /// Both without symbolic links.
     private: PathBuf,
     game: PathBuf,
+    /// Until somebody presses Play, what the game writes goes here instead.
+    aside: Option<Arc<Aside>>,
 }
 
 fn refuse<T>(why: impl Into<String>) -> HostResult<T> {
@@ -64,7 +68,23 @@ impl Folders {
         Ok(Self {
             private: resolved,
             game,
+            aside: None,
         })
+    }
+    /// The same, for a match that nobody has asked for yet: the game finds what is in the private folder and changes a
+    /// copy of it, until [`Aside::move_in`].
+    pub fn aside(self, aside: Arc<Aside>) -> Self {
+        Self {
+            aside: Some(aside),
+            ..self
+        }
+    }
+    /// Where the game's own files are now.
+    fn root(&self) -> &Path {
+        match &self.aside {
+            Some(aside) if !aside.is_over() => aside.root(),
+            _ => &self.private,
+        }
     }
 
     pub fn private(&self) -> &Path {
@@ -77,6 +97,9 @@ impl Folders {
     /// The place on this Mac for a path the game was given. For hn-win32: everything the game opens below [`DRIVE`]
     /// goes through this.
     pub fn on_this_mac(&self, windows: &str) -> HostResult<PathBuf> {
+        Self::below(self.root(), windows)
+    }
+    fn below(root: &Path, windows: &str) -> HostResult<PathBuf> {
         let below = windows
             .get(..DRIVE.len())
             .filter(|start| start.replace('/', "\\").eq_ignore_ascii_case(DRIVE))
@@ -84,7 +107,7 @@ impl Folders {
         let Some(below) = below else {
             return refuse(format!("{windows} is outside {DRIVE}"));
         };
-        let mut path = self.private.clone();
+        let mut path = root.to_owned();
         for part in below.split(['\\', '/']).filter(|p| !p.is_empty()) {
             if matches!(part, "." | "..") || part.contains([':', '\0']) {
                 return refuse(format!("{windows} is not a plain path"));
@@ -93,7 +116,7 @@ impl Folders {
         }
         // A symbolic link must not lead out.
         match resolve(&path) {
-            Ok(real) if real.starts_with(&self.private) => Ok(path),
+            Ok(real) if real.starts_with(root) => Ok(path),
             Ok(_) => refuse(format!("{windows} leads out of the private folder")),
             Err(e) => refuse(format!("{windows}: {e}")),
         }
@@ -117,12 +140,12 @@ impl Folders {
 
     /// A layout that was saved before.
     pub(crate) fn creation(&self, name: &str) -> HostResult<Vec<u8>> {
-        read(&self.on_this_mac(&format!("{DRIVE}{name}"))?)
+        read(&Self::below(&self.private, &format!("{DRIVE}{name}"))?)
     }
 
     /// Keeps a new Forge layout. It appears in one step, and one that is there already always wins.
     pub(crate) fn save_creation(&self, name: &str, bytes: &[u8]) -> HostResult<()> {
-        let path = self.on_this_mac(&format!("{DRIVE}{name}"))?;
+        let path = Self::below(&self.private, &format!("{DRIVE}{name}"))?;
         let part = path.with_extension("mvar.part");
         let write = || -> io::Result<()> {
             if let Some(folder) = path.parent() {

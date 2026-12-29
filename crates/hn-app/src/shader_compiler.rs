@@ -16,11 +16,14 @@ use hn_shaders::{
 use hn_win32::Windows;
 use std::{
     ffi::{CStr, c_char},
+    path::Path,
     sync::OnceLock,
 };
 
 const S_OK: u32 = 0;
 const INVALID_ARGUMENT: u32 = 0x8007_0057;
+/// `E_FAIL`: the text did not compile. Halo 2 then goes on without that shader (0x10f7cd).
+const FAILED: u32 = 0x8000_4005;
 
 const DLL: &str = "D3DCOMPILER_47.dll";
 const fn method(name: &'static str, call: hn_abi::GuestFn) -> HostFunction {
@@ -56,9 +59,29 @@ struct Ready {
 }
 static READY: OnceLock<Ready> = OnceLock::new();
 
-/// Set only by a run that records what is missing and cannot pass. Otherwise an unknown text stops the program.
+/// Set by a run that records what is missing and cannot pass, and by a match that goes on without it (`left_out`).
+/// Otherwise an unknown text stops the program.
 #[allow(dead_code)]
 pub static OTHERWISE: OnceLock<Record> = OnceLock::new();
+
+/// Leaves a text in a folder of its own below `dir`, as `offline/hn-h2-pipelines/compile_texts.zsh` takes it.
+#[allow(dead_code)]
+pub fn write_down(
+    dir: &Path,
+    request: &Request,
+    source: &[u8],
+    macros: &[String],
+) -> std::io::Result<()> {
+    let dir = dir.join(request.key().to_string());
+    if dir.join("ask.json").try_exists()? {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("source.hlsl"), source)?;
+    let ask = serde_json::json!({"entry":request.entry,"profile":request.profile,
+        "flags1":request.flags1,"flags2":request.flags2,"include":request.has_include,"macros":macros});
+    std::fs::write(dir.join("ask.json"), serde_json::to_vec(&ask)?)
+}
 
 fn ready() -> &'static Ready {
     READY
@@ -434,10 +457,17 @@ host_fn! {
             let recorded;
             let code = match (ready().texts.find(&request), OTHERWISE.get()) {
                 (Some(code), _) => code,
-                (None, Some(record)) => {
-                    recorded = record(&request, source, &macros);
-                    &recorded[..]
-                }
+                (None, Some(record)) => match record(&request, source, &macros) {
+                    Some(code) => {
+                        recorded = code;
+                        &recorded[..]
+                    }
+                    None => {
+                        store(errors, 0);
+                        store(out, 0);
+                        return FAILED;
+                    }
+                },
                 (None, None) => {
                     eprintln!("macros of the text below: {}", macros.join(" "));
                     ready().texts.require(&request)
@@ -486,3 +516,46 @@ host_fn! {
 
 pub static FUNCTIONS: &[HostFunction] =
     host_table! { "D3DCOMPILER_47.dll": D3DCompile, D3DGetInputSignatureBlob, D3DReflect };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn halo_2_hears_that_a_missing_text_did_not_compile() {
+        let nothing = Ready {
+            texts: TextShaders::default(),
+            blob: 0,
+            reflection: 0,
+            buffer: 0,
+        };
+        assert!(READY.set(nothing).is_ok());
+        assert!(OTHERWISE.set(|_, _, _| None).is_ok());
+        let mut stack = vec![0u128; 1024];
+        let mut ctx = GuestCtx {
+            rsp: stack.as_mut_ptr_range().end as u64,
+            ..Default::default()
+        };
+        let source = b"float4 fill;";
+        let one = [c"GLT_FOG".as_ptr() as u64, c"1".as_ptr() as u64, 0, 0];
+        let (mut out, mut errors) = (u64::MAX, u64::MAX);
+        let args = [
+            source.as_ptr() as u64,
+            source.len() as u64,
+            0,
+            one.as_ptr() as u64,
+            1,
+            c"main".as_ptr() as u64,
+            c"vs_5_0".as_ptr() as u64,
+            0,
+            0,
+            &raw mut out as u64,
+            &raw mut errors as u64,
+        ];
+        let compile = &FUNCTIONS[0];
+        assert_eq!(compile.name, "D3DCompile");
+        // SAFETY: a stack with room, and texts and places that outlive the call.
+        let answer = unsafe { call_guest(&raw mut ctx, compile.call, &args) };
+        assert_eq!((answer as u32, out, errors), (FAILED, 0, 0));
+    }
+}

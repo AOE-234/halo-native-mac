@@ -29,7 +29,7 @@ from code_compare.reference import pefile
 
 HERE = Path(__file__).parent
 HOOKS = HERE / "hooks"
-GAME = Path(__file__).resolve().parent.parent / "build/step0-reference/Library/Halo The Master Chief Collection"
+GAME = Path.home() / "Desktop/Projects/halo-native/build/step0-reference/Library/Halo The Master Chief Collection"
 KINDS = ["replace_call"] * 3 + ["replace_function"] * 2 + ["replace_import", "call_function"] + ["call_import"] * 2
 NOON, SEED, LAST, SHOTS = 1_798_113_600, 4660, 2000, (300, 900, 1500)
 

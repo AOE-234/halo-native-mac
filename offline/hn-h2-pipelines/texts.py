@@ -16,7 +16,7 @@ import sys
 # came out the same (15 the same file, 4 the same program). The other 3 have DEPTH_DOWNSAMPLE, whose shipped form was
 # made from another edition of fill.psh than the one that comes with the game.
 KNOWN = {"h2": [("common_pc_sm50_fill", 1, "vs_5_0", "fill.vsh"), ("common_pc_sm50_fill", 2, "ps_5_0", "fill.psh")]}
-# Halo CE only asks for `glt` so far, so that one is compared too.
+# Halo CE asks for `glt`, so that one is compared too. Halo 2 asks for it as well, but its comparison leaves it out.
 KNOWN["h1"] = [*KNOWN["h2"], ("pc_sm50_glt", 1, "vs_5_0", "glt.vsh"), ("pc_sm50_glt", 2, "ps_5_0", "glt.psh")]
 SHIPPED = {"h1": "h1-anniversary", "h2": "h2"}
 FLAGS = "0x1002"  # what the engine passes

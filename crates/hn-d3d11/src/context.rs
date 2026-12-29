@@ -24,6 +24,7 @@ use objc2::runtime::ProtocolObject as Obj;
 use objc2_metal::*;
 pub use quads::SPARED;
 use quads::Screen;
+use std::io::Write as _;
 use std::{
     collections::{HashMap, VecDeque},
     hash::{BuildHasherDefault, Hasher},
@@ -36,6 +37,8 @@ mod beside;
 mod h2_particles;
 #[path = "later.rs"]
 mod later;
+#[path = "left_out.rs"]
+mod left_out;
 #[path = "quads.rs"]
 mod quads;
 #[path = "stamps.rs"]
@@ -274,7 +277,8 @@ pub(crate) struct Core {
     pub counts: bool,
     state: State,
     dirty: u32,
-    pipelines: Quickly<Key, Arc<Ready>>,
+    /// `None`: not built ahead, and left out.
+    pipelines: Quickly<Key, Option<Arc<Ready>>>,
     programs: Quickly<u32, Arc<Ready>>,
     layouts: Vec<Arc<Layout>>,
     ready: Option<Arc<Ready>>,
@@ -304,6 +308,9 @@ pub(crate) struct Core {
     press: stamps::Press,
     later: Vec<later::Later>,
     beside: Option<beside::Beside>,
+    /// `None`: what is missing ends the program.
+    left_out: Option<left_out::LeftOut>,
+    reach: left_out::Reach,
 }
 // SAFETY: it lives inside the device's lock, and Metal's objects may be used from any thread, one at a time.
 unsafe impl Send for Core {}
@@ -330,7 +337,10 @@ fn name_close_border(shader: &Slotted, slot: usize) -> Res<()> {
     let mut named = NAMED.lock().map_err(|_| "a thread stopped")?;
     if !named.contains(&(id, slot)) {
         named.push((id, slot));
-        eprintln!("[d3d11] {id} samples s{slot} with a border whose alpha is only close");
+        let _ = writeln!(
+            std::io::stderr(),
+            "[d3d11] {id} samples s{slot} with a border whose alpha is only close"
+        );
     }
     Ok(())
 }
@@ -368,6 +378,11 @@ enum Got {
     Wait(u64),
 }
 
+/// The pipelines of our own that every [`Core`] has. For the warm-up: the driver keeps them, and no match makes them anew.
+pub fn own_pipelines(device: Device) -> Res<()> {
+    stamps::Press::new(&Gpu::new(device)?).map(drop)
+}
+
 impl Core {
     pub fn new(device: Device, bindings: &'static dyn Bindings) -> Res<Self> {
         let gpu = Gpu::new(device)?;
@@ -401,6 +416,8 @@ impl Core {
             smoke: Hazard::default(),
             later: vec![],
             beside: None,
+            left_out: None,
+            reach: Default::default(),
         })
     }
 
@@ -659,6 +676,7 @@ impl Core {
             self.count_into = Some((s, 0));
         }
         self.gpu.begin_render(&d)?;
+        self.reach.is_noted = false;
         for (_, o) in bound.iter().flatten() {
             let view = o.what.view()?;
             // A read-only plane may also be sampled by a vertex shader.
@@ -674,7 +692,21 @@ impl Core {
 
     // --- pipelines ---
 
-    fn find(&self, desc: &PipelineDesc) -> Res<(Pipeline, PipelineBinding)> {
+    /// For `draw`, or a step of it. `None` if it was not built ahead and is to be left out, which is then written down.
+    fn find(
+        &self,
+        desc: &PipelineDesc,
+        draw: &PipelineDesc,
+    ) -> Res<Option<(Pipeline, PipelineBinding)>> {
+        if let (Some(l), Some(archive)) = (&self.left_out, self.archive)
+            && archive.find(desc).is_none()
+        {
+            l.pipeline(desc, draw);
+            return Ok(None);
+        }
+        self.require(desc).map(Some)
+    }
+    fn require(&self, desc: &PipelineDesc) -> Res<(Pipeline, PipelineBinding)> {
         let archive = self.archive.ok_or("drawing before the archive is there")?;
         // Ends the program with exit code 71 if it was not built ahead.
         let pipeline = archive.require(desc);
@@ -734,7 +766,8 @@ impl Core {
         Ok(room)
     }
 
-    fn pipeline(&mut self, topology: u32) -> Res<Arc<Ready>> {
+    /// `None` for a draw that is left out.
+    fn pipeline(&mut self, topology: u32) -> Res<Option<Arc<Ready>>> {
         let Room { colors, depth, .. } = self.room()?;
         let s = &self.state;
         let id = |o: &Slotted| o.as_ref().map_or(0, |o| o.id);
@@ -750,10 +783,11 @@ impl Core {
         if let Some(r) = self.pipelines.get(&key) {
             return Ok(r.clone());
         }
-        let vertex = s.stages[VS]
-            .shader
-            .as_ref()
-            .ok_or("a draw without a vertex shader")?;
+        let Some(vertex) = &s.stages[VS].shader else {
+            self.not_drawn("a draw without a vertex shader".into())?;
+            self.pipelines.insert(key, None);
+            return Ok(None);
+        };
         let vertex = vertex.what.shader()?;
         let pixel = s.stages[PS]
             .shader
@@ -802,11 +836,16 @@ impl Core {
             },
             depth_output: DepthOutput::Metal,
         }));
-        let (desc, lit) = match self.lit(&desc)? {
-            Some((desc, lit)) => (desc, Some(Box::new(lit))),
-            None => (desc, None),
+        // Three steps for lit smoke: all of them or none, but each that is missing is written down.
+        let (last, lit, whole) = match self.lit(&desc)? {
+            Some((last, lit)) => (last, lit.map(Box::new), false),
+            None => (desc.clone(), None, true),
         };
-        let found = self.find(&desc)?;
+        let found = self.find(&last, &desc)?;
+        let Some(found) = found.filter(|_| whole || lit.is_some()) else {
+            self.pipelines.insert(key, None);
+            return Ok(None);
+        };
         let read = (0..32).filter(|n| found.1.first.vertex_slots >> n & 1 == 1);
         let slot = |n: u32| {
             layout.map_or(Err("a shader with inputs but no input layout"), |l| {
@@ -817,8 +856,8 @@ impl Core {
             .map(|n| slot(n).map(|s| (n as usize, s)))
             .collect::<Result<_, _>>()?;
         let made = Arc::new(self.ready(found, slots, lit));
-        self.pipelines.insert(key, made.clone());
-        Ok(made)
+        self.pipelines.insert(key, Some(made.clone()));
+        Ok(Some(made))
     }
 
     // --- binding ---
@@ -848,7 +887,7 @@ impl Core {
                             live.copied = None;
                         }
                     }
-                    let end = if declared == 0 {
+                    let end = if declared == 0 || shader.indexed >> slot & 1 == 1 {
                         b.desc.bytes as usize
                     } else {
                         declared
@@ -861,12 +900,12 @@ impl Core {
         Ok(table.gpu)
     }
 
-    /// The table of a stage's textures, buffers and samplers. 0 if the shader has none.
-    fn others_table(&mut self, stage: usize, f: &Layout) -> Res<u64> {
+    /// The table of a stage's textures, buffers and samplers. 0 if the shader has none, `None` for a draw that is left out.
+    fn others_table(&mut self, stage: usize, f: &Layout) -> Res<Option<u64>> {
         let Self { gpu, state, .. } = self;
         let s = &state.stages[stage];
         if f.other_words == 0 && f.others.is_empty() {
-            return Ok(0);
+            return Ok(Some(0));
         }
         let mut table = gpu.bytes(8 * f.other_words)?;
         // SAFETY: fresh memory for this submission. Resolving views and addresses can
@@ -915,22 +954,25 @@ impl Core {
                 None => [0, 0],
                 Some(v) if a.flags & 0x20 != 0 => {
                     let Seen::Typed(..) = &v.seen else {
-                        return Err(named("no typed buffer where the shader has one".into()));
+                        let what = named("no typed buffer where the shader has one".into());
+                        return self.wrong_kind(stage, what);
                     };
                     v.for_shader(gpu, false).map_err(named)?.into()
                 }
                 Some(v) if a.flags & 1 != 0 => {
                     let Seen::Buffer(from, len) = v.seen else {
-                        return Err(named("a texture where the shader reads a buffer".into()));
+                        let what = named("a texture where the shader reads a buffer".into());
+                        return self.wrong_kind(stage, what);
                     };
                     let b = v.of.what.buffer()?;
                     let base = b.address(gpu, from, from + len).map_err(named)?;
                     [base.wrapping_add(from as u64), len as u64]
                 }
                 Some(v) => {
-                    if let Seen::Typed(..) = &v.seen {
-                        return Err(named("a buffer where the shader reads a texture".into()));
-                    }
+                    let Seen::Texture { .. } = &v.seen else {
+                        let what = named("a buffer where the shader reads a texture".into());
+                        return self.wrong_kind(stage, what);
+                    };
                     let (t, slices) = v.for_shader(gpu, a.flags & 0x40 != 0).map_err(named)?;
                     let lod = match a.flags & 0x10 {
                         0 => 0,
@@ -944,15 +986,13 @@ impl Core {
                 .ok_or("the table is too short")?
                 .copy_from_slice(&words);
         }
-        Ok(table.gpu)
+        Ok(Some(table.gpu))
     }
 
     /// Both.
-    fn stage_tables(&mut self, stage: usize, f: &Layout) -> Res<[u64; 2]> {
-        Ok([
-            self.constants_table(stage, f)?,
-            self.others_table(stage, f)?,
-        ])
+    fn stage_tables(&mut self, stage: usize, f: &Layout) -> Res<Option<[u64; 2]>> {
+        let constants = self.constants_table(stage, f)?;
+        Ok(self.others_table(stage, f)?.map(|o| [constants, o]))
     }
 
     fn set_table(&self, stage: usize, tables: [u64; 2]) {
@@ -1025,9 +1065,6 @@ impl Core {
     // Tables are often reused across passes. Track their resources even when
     // no addresses needed to be encoded again. `beside`: what it writes, the
     // dispatches just before write too, and none of them the same place.
-    fn use_stage(&mut self, stage: usize, layout: &Layout, at: MTLStages, beside: bool) -> Res<()> {
-        self.use_views(stage, layout, at, beside)
-    }
     fn use_views(&mut self, stage: usize, layout: &Layout, at: MTLStages, beside: bool) -> Res<()> {
         let s = &self.state.stages[stage];
         for a in &layout.others {
@@ -1116,13 +1153,14 @@ impl Core {
             cut,
         };
         if self.stamp(&call, &screen)? {
+            self.draws();
             return Ok(());
         }
         let s = &self.state;
         // Metal has no patches of control points. The only ones there are become three steps (`h2_particles`).
         let patches = s.topology >= 33;
         if patches != s.stages[HS].shader.is_some() || patches != s.stages[DS].shader.is_some() {
-            return Err(format!(
+            return self.not_drawn(format!(
                 "topology {} with hull shader {}, domain shader {}",
                 s.topology,
                 s.stages[HS].shader.is_some(),
@@ -1131,10 +1169,42 @@ impl Core {
         }
         let (primitive, class) = match patches {
             true => (MTLPrimitiveType::Triangle, s.topology),
-            false => formats::primitive(s.topology)?,
+            false => match formats::primitive(s.topology) {
+                // As it is after `ClearState`.
+                Err(why) if s.topology == 0 => return self.not_drawn(why),
+                other => other?,
+            },
         };
         if self.postpone(&call, class, &screen)? {
+            self.draws();
             return Ok(());
+        }
+        // Before anything is recorded for this draw: one that is left out leaves nothing behind, and takes no place for
+        // counting.
+        if self.dirty & dirty::PIPELINE != 0 || self.ready.is_none() {
+            let Some(ready) = self.pipeline(class)? else {
+                self.misses();
+                return Ok(());
+            };
+            match &self.ready {
+                Some(old) if Arc::ptr_eq(old, &ready) => {}
+                Some(old) => {
+                    self.dirty |= dirty::VERTICES;
+                    if !Arc::ptr_eq(&old.first, &ready.first) {
+                        self.dirty |= dirty::STAGE;
+                    }
+                    let same = match (&old.pixel, &ready.pixel) {
+                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                        _ => false,
+                    };
+                    if !same {
+                        self.dirty |= dirty::STAGE << PS;
+                    }
+                }
+                None => self.dirty |= dirty::VERTICES | dirty::STAGE | dirty::STAGE << PS,
+            }
+            self.ready = Some(ready);
+            self.dirty |= dirty::PIPELINE;
         }
         self.before_draw()?;
         let call = match patches {
@@ -1179,28 +1249,6 @@ impl Core {
             };
         }
 
-        if self.dirty & dirty::PIPELINE != 0 || self.ready.is_none() {
-            let ready = self.pipeline(class)?;
-            match &self.ready {
-                Some(old) if Arc::ptr_eq(old, &ready) => {}
-                Some(old) => {
-                    self.dirty |= dirty::VERTICES;
-                    if !Arc::ptr_eq(&old.first, &ready.first) {
-                        self.dirty |= dirty::STAGE;
-                    }
-                    let same = match (&old.pixel, &ready.pixel) {
-                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                        _ => false,
-                    };
-                    if !same {
-                        self.dirty |= dirty::STAGE << PS;
-                    }
-                }
-                None => self.dirty |= dirty::VERTICES | dirty::STAGE | dirty::STAGE << PS,
-            }
-            self.ready = Some(ready);
-            self.dirty |= dirty::PIPELINE;
-        }
         let ready = self.ready.take().expect("just found");
         let e = self.gpu.render();
         // A new encoder knows nothing, whether or not the pipeline changed.
@@ -1296,7 +1344,12 @@ impl Core {
                     self.set_table(stage, [table, 0]);
                 }
                 if changed & dirty::OTHERS != 0 {
-                    let table = self.others_table(stage, f)?;
+                    let Some(table) = self.others_table(stage, f)? else {
+                        // The next draw is told everything again but this: the place to count into is taken already.
+                        self.dirty &= !dirty::COUNT;
+                        self.ready = Some(ready.clone());
+                        return Ok(());
+                    };
                     self.set_table(stage, [0, table]);
                 }
             }
@@ -1309,6 +1362,9 @@ impl Core {
         }
         self.dirty = 0;
         self.ready = Some(ready);
+        if !self.reach.is_noted && !(call.indexed && self.state.indices.is_none()) {
+            self.draws();
+        }
         self.emit(primitive, &call)
     }
 
@@ -1340,11 +1396,9 @@ impl Core {
             }
             return Ok(());
         }
-        let (o, format, offset) = self
-            .state
-            .indices
-            .as_ref()
-            .ok_or("an indexed draw without an index buffer")?;
+        let Some((o, format, offset)) = &self.state.indices else {
+            return self.not_drawn("an indexed draw without an index buffer".into());
+        };
         let b = o.what.buffer()?;
         let (kind, each) = index_kind(*format)?;
         let at = *offset as usize + call.start as usize * each;
@@ -1384,16 +1438,16 @@ impl Core {
                 let desc = PipelineDesc::Compute(ComputeDesc {
                     cs: o.what.shader()?.id,
                 });
-                let (id, found) = (o.id, self.find(&desc)?);
+                let (id, found) = (o.id, self.require(&desc)?);
                 let made = Arc::new(self.ready(found, vec![], None));
                 self.programs.insert(id, made.clone());
                 made
             }
         };
         let (e, beside) = self.compute_beside(&ready, groups)?;
-        self.use_stage(CS, &ready.first, MTLStages::Dispatch, beside)?;
+        self.use_views(CS, &ready.first, MTLStages::Dispatch, beside)?;
         let tables = self.stage_tables(CS, &ready.first)?;
-        self.set_table(CS, tables);
+        self.set_table(CS, tables.ok_or("a dispatch that was left out")?);
         // SAFETY: the archive keeps it alive, and this is a compute pipeline: it was asked for with a `ComputeDesc`.
         e.setComputePipelineState(unsafe {
             ready
@@ -1412,6 +1466,7 @@ impl Core {
             size(groups),
             size(ready.binding.first.threadgroup),
         );
+        self.works_out();
         Ok(())
     }
 
@@ -1767,6 +1822,7 @@ impl Core {
             return self.copy_buffer(to, at.x, f, range);
         }
         let (t, f) = (to.what.texture()?, from.what.texture()?);
+        self.copied(to.what.texture_root()?, from.what.texture_root()?);
         if to_part >= t.shape.parts() || from_part >= f.shape.parts() {
             return Err(format!(
                 "part {from_part} to part {to_part}, which are not there"
@@ -2639,7 +2695,7 @@ per_stage_shader! {
     ds_shader(DS, "DSSetShader");
 }
 
-/// Stages Halo 3 does not have: switching them off is fine, anything else ends the program with exit code 70.
+/// Stages that are not supported: switching them off is fine, anything else ends the program with exit code 70.
 macro_rules! absent {
     ($($shader:ident $many:ident $stage:literal;)*) => {$(
         host_fn! {

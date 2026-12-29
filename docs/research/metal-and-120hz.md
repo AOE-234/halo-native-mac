@@ -1,6 +1,6 @@
 # D3D11 to Metal, shaders built ahead, even 120 Hz
 
-> Research report by an Opus 5.6 helper, 24 December 2026, unedited. Web claims are leads to check against the linked page or by running them, not proven facts.
+> Research report by an AI helper, 24 December 2026, unedited. Web claims are leads to check against the linked page or by running them, not proven facts.
 
 # Native Metal route for SM5.0 D3D11 engines: findings, 24 Dec 2026
 

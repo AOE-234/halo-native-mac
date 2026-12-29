@@ -47,7 +47,7 @@ program=$work/recorder; cp -c $CARGO_TARGET_DIR/release/hn-app $program
 parts=$app/Contents/Resources started=()
 for e in $engines; do
   mkdir -p $work/private/$e
-  HN_FROM=9 HN_DUMP=30 LLVM_PROFILE_FILE=$work/$e.profraw zsh tools/game-slot.zsh --max 4 --wait 3600 -- $program play --engine $name[$e] --mute \
+  HN_FROM=9 HN_DUMP=30 LLVM_PROFILE_FILE=$work/$e.profraw zsh tools/game-slot.zsh --max 4 --wait 3600 -- $program play --strict --engine $name[$e] --mute \
     --game $game --private $work/private/$e --archive $parts/Pipelines --fonts $parts/Fonts --menu $parts --players 4 ${=match[$e]} \
     --seed 4660 --smooth --end-tick 1400 --input checks/h3-tour.csv > $work/$e.log 2>&1 & started+=($!)
 done

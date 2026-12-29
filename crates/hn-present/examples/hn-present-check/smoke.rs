@@ -107,22 +107,10 @@ pub fn run(out: &Path, mode: Mode) -> Result<bool, Failed> {
         );
         std::process::exit(5);
     });
-    // Any input since then means the user is back.
+    // Any input since then means the player is back.
     let alone = move || gate::idle_seconds() + 0.05 >= now() - began;
-    let window = match GameWindow::open(
-        &screen,
-        &layer,
-        screen.covering(mode),
-        "Halo Native screen test",
-        alone,
-    ) {
-        Ok(window) => window,
-        Err(e) if !alone() => {
-            println!("NOT COUNTED: the user came back ({e})");
-            return Ok(false);
-        }
-        Err(e) => return Err(e.into()),
-    };
+    let kind = screen.covering(mode);
+    let window = GameWindow::open(&screen, &layer, kind, "Halo Native screen test")?;
 
     let stop = Arc::new(AtomicBool::new(false));
     let thread = {
@@ -158,7 +146,7 @@ pub fn run(out: &Path, mode: Mode) -> Result<bool, Failed> {
 
     let counts = presenter.counts();
     let why = if back {
-        Some("the user came back".to_owned())
+        Some("the player came back".to_owned())
     } else if let Err(e) = drawing {
         Some(e)
     } else if !whole {

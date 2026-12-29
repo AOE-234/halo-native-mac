@@ -11,7 +11,9 @@
 //!   seconds, all of them are ours and Apple's stay unread, until it lists them all.
 //! * A Pro Controller or a virtual controller whose listed twin stays silent while its own reports show a press is ours.
 //! * Joy-Cons and Switch 2 controllers are always ours. What Apple shows of them is left unread once ours have reported.
-use std::time::Duration;
+//!
+//! What the waiting showed is kept from one run to the next in the same program ([`Learned`]), so nobody waits for it twice.
+use std::{collections::BTreeSet, time::Duration};
 
 const PROMISED: Duration = Duration::from_secs(2);
 const TWINS: Duration = Duration::from_secs(3);
@@ -65,10 +67,39 @@ pub struct Verdict {
     pub again: Option<Duration>,
 }
 
+/// Controllers that turned out to be ours only after a wait, by their links. macOS gives a device another number each time
+/// it is plugged in, so a number never comes to mean another controller.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Learned {
+    /// Promised, and never listed.
+    pub late: BTreeSet<u64>,
+    /// Identical ones, of which Apple lists fewer.
+    pub twins: BTreeSet<u64>,
+    /// Wired Xbox controllers that no driver of macOS wants.
+    pub wired: BTreeSet<u64>,
+}
+impl Learned {
+    pub const NOTHING: Self = Self {
+        late: BTreeSet::new(),
+        twins: BTreeSet::new(),
+        wired: BTreeSet::new(),
+    };
+    pub fn forget(&mut self, link: u64) {
+        for kind in [&mut self.late, &mut self.twins, &mut self.wired] {
+            kind.remove(&link);
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Arbiter {
-    /// Models with more controllers than are listed, and since when.
+    pub learned: Learned,
+    /// Apple's framework has listed all that it had at the start. Before that nothing is missing from its list.
+    pub all_listed: bool,
+    /// Models with more controllers than are listed, and when they are ours.
     twins: Vec<((u16, u16), Duration)>,
+    /// Models whose twins came to an end in this run: what the last run learned about them is used up.
+    ended: Vec<(u16, u16)>,
     /// A link and the silent entry it replaces.
     silent: Vec<(u64, u64)>,
 }
@@ -150,23 +181,32 @@ impl Arbiter {
             match at {
                 Some(at) if alive < 2 || alive <= known => {
                     self.twins.remove(at);
+                    self.ended.push(model);
                 }
-                None if alive >= 2 && alive > known => self.twins.push((model, now)),
+                None if alive >= 2 && alive > known => self.twins.push((model, now + TWINS)),
                 _ => {}
             }
+            if alive >= 2 && alive <= known {
+                // Apple's framework reads them all now.
+                of().for_each(|s| _ = self.learned.twins.remove(&s.link));
+            }
+            let again = self.all_listed
+                && !self.ended.contains(&model)
+                && of()
+                    .filter(|s| s.alive(now))
+                    .all(|s| self.learned.twins.contains(&s.link));
+            if again && let Some((_, due)) = self.twins.iter_mut().find(|(m, _)| *m == model) {
+                *due = now.min(*due);
+            }
         }
-        for (_, since) in &self.twins {
-            if now < *since + TWINS {
-                soon(*since + TWINS);
+        for (_, due) in &self.twins {
+            if now < *due {
+                soon(*due);
             }
         }
         let twin = |s: &Seen| {
-            let since = self
-                .twins
-                .iter()
-                .find(|(m, _)| *m == s.model)
-                .map(|(_, since)| *since);
-            s.can_be_twin() && s.alive(now) && since.is_some_and(|since| now >= since + TWINS)
+            let mut due = self.twins.iter().filter(|(m, _)| *m == s.model);
+            s.can_be_twin() && s.alive(now) && due.any(|(_, due)| now >= *due)
         };
 
         // Silent ones. Only when there is one of each, so that nobody else's entry is taken for theirs.
@@ -196,11 +236,21 @@ impl Arbiter {
 
         for s in seen {
             let silent = self.silent.iter().any(|(link, _)| *link == s.link);
+            if twin(s) {
+                self.learned.twins.insert(s.link);
+            }
             let ours = s.always_ours() || silent || twin(s) || {
                 let there = listed.iter().any(|l| s.is(l));
-                let waited = now >= s.came + PROMISED;
-                if s.promised && !s.apples() && !there && !waited {
-                    soon(s.came + PROMISED);
+                let known = self.all_listed && self.learned.late.contains(&s.link);
+                let waited = known || now >= s.came + PROMISED;
+                if there {
+                    self.learned.late.remove(&s.link);
+                } else if s.promised && !s.apples() {
+                    if waited {
+                        self.learned.late.insert(s.link);
+                    } else {
+                        soon(s.came + PROMISED);
+                    }
                 }
                 !there && !s.apples() && (!s.promised || waited)
             };
@@ -325,6 +375,83 @@ mod tests {
         });
         a.decide(ms(1), &x, &[]);
         assert_eq!(a.decide(ms(90_000), &x, &[]).ours, []);
+    }
+
+    /// The next run in the same program, as the lobby has one after each match.
+    fn next_run(last: Arbiter) -> Arbiter {
+        Arbiter {
+            learned: last.learned,
+            ..Arbiter::default()
+        }
+    }
+
+    #[test]
+    fn a_controller_that_was_waited_for_once_is_ours_at_once_the_next_time() {
+        let mut a = Arbiter::default();
+        let pad = [seen(1, (0x2dc8, 0x301b), "8BitDo Ultimate 2C")];
+        let entry = [listed(7, "HID", "8BitDo Ultimate 2C")];
+        a.decide(ms(0), &pad, &[]);
+        assert_eq!(a.learned, Learned::NOTHING);
+        assert_eq!(a.decide(ms(2000), &pad, &[]).ours, [1]);
+        let mut a = next_run(a);
+        // Not before Apple's list is whole: it may be on it this time.
+        assert_eq!(a.decide(ms(0), &pad, &[]).ours, []);
+        a.all_listed = true;
+        assert_eq!(a.decide(ms(5), &pad, &[]).ours, [1]);
+        // Another one of the same make is waited for.
+        let other = [Seen {
+            link: 2,
+            ..pad[0].clone()
+        }];
+        assert_eq!(a.decide(ms(5), &other, &[]).ours, []);
+        // Listed after all: it goes back at once, and next time it is waited for again.
+        assert_eq!(a.decide(ms(900), &pad, &entry).ours, []);
+        let mut a = next_run(a);
+        a.all_listed = true;
+        assert_eq!(a.decide(ms(0), &pad, &entry).ours, []);
+        assert_eq!(a.decide(ms(1), &pad, &[]).ours, []);
+    }
+
+    #[test]
+    fn twins_that_were_waited_for_once_are_ours_as_soon_as_both_speak() {
+        let one = [listed(10, "Switch Pro Controller", "Pro Controller")];
+        let two = [
+            one[0].clone(),
+            listed(11, "Switch Pro Controller", "Pro Controller"),
+        ];
+        let learned = || {
+            let mut a = Arbiter::default();
+            a.decide(ms(0), &pros(0), &one);
+            assert_eq!(a.decide(ms(3000), &pros(3000), &one).ours, [1, 2]);
+            let mut a = next_run(a);
+            assert_eq!(a.decide(ms(0), &pros(0), &one).ours, []);
+            a.all_listed = true;
+            a
+        };
+        let mut a = learned();
+        // An entry that macOS forgot to remove says nothing, and one alone stays Apple's.
+        let mut dead = pros(10);
+        dead[1].heard = None;
+        assert_eq!(a.decide(ms(10), &dead, &one).ours, []);
+        let mut a = learned();
+        let v = a.decide(ms(10), &pros(10), &one);
+        assert_eq!((v.ours, v.unread), (vec![1, 2], vec![10]));
+        // If one falls silent for a moment, the usual time begins anew.
+        a.decide(ms(5000), &dead, &one);
+        assert_eq!(a.decide(ms(5010), &pros(5010), &one).ours, []);
+        assert_eq!(a.decide(ms(8010), &pros(8010), &one).ours, [1, 2]);
+        // A new one of the same make makes it all uncertain again.
+        let mut a = learned();
+        let mut three = pros(10).to_vec();
+        three.push(Seen {
+            link: 3,
+            ..three[0].clone()
+        });
+        assert_eq!(a.decide(ms(10), &three, &two).ours, []);
+        // Listed as two: they are Apple's, and what was learned is over.
+        let mut a = learned();
+        assert_eq!(a.decide(ms(10), &pros(10), &two).ours, []);
+        assert_eq!(a.learned, Learned::NOTHING);
     }
 
     #[test]

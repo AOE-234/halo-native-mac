@@ -83,7 +83,7 @@ part_files() {
 }
 compiles() { sed -n 's/^compiles: //p' $logs/launch-$1.compiler.txt }
 launch() { # number, sandbox file or -, last step, more options
-  $fresh run $new $logs/launch-$1 $2 play $where --private $tmp/play --archive $parts/Pipelines --fonts $parts/Fonts \
+  $fresh run $new $logs/launch-$1 $2 play --strict $where --private $tmp/play --archive $parts/Pipelines --fonts $parts/Fonts \
     --input $reference/input-a.csv --end-tick $3 ${@:4} || { tail -5 $logs/launch-$1.log; return 1 }
   grep -q ' graphics errors 0;' $logs/launch-$1.log && tail -1 $logs/launch-$1.log | grep -qx 'stop 0: the match is over'
 }
@@ -118,7 +118,7 @@ P
   # This app's own Metal cache, with the driver's small programs, stays readable.
   grep -v 'com\\.apple\\.metal(fe)' $here/tools/step0-shaders/no-compile.sb > $tmp/blocked.sb
   print '(deny process-exec* file-read-data (subpath "/Library/Apple/usr/libexec/oah") (subpath "/usr/libexec/rosetta"))' >> $tmp/blocked.sb
-  grep -q MTLCompiler $tmp/blocked.sb
+  grep -q MTLCompiler $tmp/blocked.sb || return 1
   launch 3 $tmp/blocked.sb 600 || return 1
   [[ $(compiles 3) == 0 ]] || return 1
   pass "third launch, compiler, network and Rosetta out of reach: 0 compiles, $(grep '^played' $logs/launch-3.log | cut -d';' -f1)"
@@ -127,7 +127,7 @@ part_referee() {
   local run=$tmp/recorded
   mkdir -p $run/private/halo3-2/autosave
   HN_REFEREE_DIR=$run HN_REFEREE_FILMS=$run/private/halo3-2/autosave HN_REFEREE_SEED=4660 HN_REFEREE_END_TICK=2000 \
-    HN_REFEREE_SHOT_TICKS=300,900,1500 $tmp/recorder play $where --private $run/private --archive $parts/Pipelines \
+    HN_REFEREE_SHOT_TICKS=300,900,1500 $tmp/recorder play --strict $where --private $run/private --archive $parts/Pipelines \
     --fonts $parts/Fonts --input $reference/input-a.csv > $logs/recorded.log 2>&1 || { tail -5 $logs/recorded.log; return 1 }
   python3 referee/compare_runs.py --native $reference/runs/fix1 $run --json $logs/compared.json > /dev/null || { cat $logs/compared.json; return 1 }
   python3 -I - $logs/compared.json <<'P'
@@ -146,6 +146,7 @@ app_new=$($fresh make $tmp $program); new=$app_new
 bad=()
 exec {game}>>$build/halo-game.lock
 /usr/bin/lockf -s -t 3600 $game || fail "another game has held the game lock for an hour"
+# set -e is off inside a part that stands before "||": each line of these three ends in its own "|| return 1".
 for part in files launches referee; do ( trap - EXIT; part_$part $app_new ) || bad+=($part); done
 exec {game}>&-
 wait $one || bad+=(program); cat $tmp/program.log

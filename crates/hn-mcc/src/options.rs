@@ -55,8 +55,9 @@ pub struct Table {
     pub teams: Option<Vec<u8>>,
 }
 
-/// What a match can go on from, and the campaign's skulls. Empty for an ordinary start. The places in the block are in
-/// `installation08` (MIT, `s_game_options`) and were read again in Halo 3's own code.
+/// What a match can go on from, and the campaign's skulls. Empty for an ordinary start. The places in the block were first
+/// read in `installation08` (`s_game_options`; MIT, but its licence names no owner), and then again in Halo 3's own code.
+/// Nothing is copied from there.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Extra {
     /// Bits as in the collection's own menu.
@@ -88,7 +89,7 @@ fn wrong<T>(what: &str) -> HostResult<T> {
 }
 
 /// The start of the name of every layout saved for this map.
-pub(crate) fn creation_prefix(rules: &EngineRules, map: i32) -> String {
+pub fn creation_prefix(rules: &EngineRules, map: i32) -> String {
     format!("Creations/{}-{map}-", rules.folder)
 }
 

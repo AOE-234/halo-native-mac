@@ -1,0 +1,77 @@
+{
+  "options": {
+    "resolution": 3,
+    "quality": 2,
+    "fps": 60,
+    "volume": 40,
+    "fov": 95,
+    "difficulty": 3,
+    "more": true,
+    "pads": [
+      {
+        "invert": true,
+        "sensitivity": 140,
+        "vibration": false,
+        "swapSticks": true,
+        "swapShoulders": true,
+        "classicScope": true,
+        "deadZone": 12
+      },
+      {
+        "invert": false,
+        "sensitivity": 70,
+        "vibration": true,
+        "swapSticks": false,
+        "swapShoulders": true,
+        "deadZone": 5
+      },
+      {
+        "invert": false,
+        "sensitivity": 100,
+        "vibration": true,
+        "swapSticks": false,
+        "swapShoulders": false,
+        "deadZone": 0
+      },
+      {
+        "invert": true,
+        "sensitivity": 100,
+        "vibration": true,
+        "swapSticks": false,
+        "swapShoulders": false,
+        "deadZone": 0
+      }
+    ],
+    "skulls": 5
+  },
+  "selection": {
+    "game": "halo3",
+    "mode": "campaign",
+    "rule": "campaign",
+    "map": "halo3-70",
+    "layout": ""
+  },
+  "games": {
+    "haloreach": {
+      "game": "haloreach",
+      "mode": "versus",
+      "rule": "slayer",
+      "map": "haloreach-200",
+      "layout": "Creations/haloreach-200-7-1.mvar"
+    }
+  },
+  "shelves": {
+    "recent": {
+      "halo3": [
+        "halo3-70",
+        "halo3-80"
+      ]
+    },
+    "favourites": {
+      "haloreach": [
+        "haloreach-200"
+      ]
+    }
+  },
+  "setUp": true
+}

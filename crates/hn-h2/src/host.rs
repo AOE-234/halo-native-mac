@@ -4,6 +4,7 @@ use crate::imports::k;
 use hn_abi::{
     HostFunction, HostResult, Win32Host, host_fn, host_table,
     memory::{LiveAllocation, MemoryRange, Protection},
+    services::InFront,
 };
 pub(crate) struct Host<'a>(pub &'a dyn Win32Host);
 const ENGINE_BASE: u64 = crate::FILES[0].base;
@@ -23,6 +24,12 @@ impl Win32Host for Host<'_> {
             .find(|f| f.dll.eq_ignore_ascii_case(dll) && f.name == name)
             .copied()
             .or_else(|| self.0.function(dll, name))
+    }
+    fn in_front_of(&self, dll: &str, name: &str) -> Option<InFront> {
+        crate::miles::DOOR
+            .iter()
+            .find(|f| f.dll.eq_ignore_ascii_case(dll) && f.name == name)
+            .map(|&f| InFront::Ours(f))
     }
     fn allocate(
         &self,

@@ -1,6 +1,6 @@
 # Turning Windows x64 code into Mac code ahead of time
 
-> Research report by an Opus 5.6 helper, 24 December 2026, unedited. Web claims are leads to check against the linked page or by running them, not proven facts.
+> Research report by an AI helper, 24 December 2026, unedited. Web claims are leads to check against the linked page or by running them, not proven facts.
 
 # Turning the seven x64 DLLs into native arm64: best method
 

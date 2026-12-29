@@ -1,7 +1,12 @@
-//! The macOS window, after Halo Couch's `app/src/window.rs`. It covers the screen the match will use, as a couch needs it.
+//! The macOS window, after Halo Couch's `app/src/window.rs`. It covers one screen, as a couch needs it, and the
+//! match goes to the same one.
 //! AppKit is driven only by the main thread. Callbacks queue events; [`Window::tick`] hands them to the [`Desk`] and asks
 //! for a redraw when something changed.
-use super::{Artwork, Board, Rect};
+use super::{
+    Artwork, Board, Rect,
+    arrival::{Arrival, Step},
+    fit::{Fit, screens},
+};
 use crate::{Desk, Device, Outcome, Zone};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
@@ -41,6 +46,8 @@ struct Glide {
     to: Option<(Zone, Rect)>,
     from: Option<Rect>,
     since: f64,
+    /// The last picture has it, so one more is needed without it.
+    painted: bool,
 }
 /// How long it takes, in seconds.
 const GLIDE: f64 = 0.14;
@@ -192,13 +199,17 @@ impl Glide {
             self.since = now;
         }
         self.to = next;
-        if let Some(rect) = self.at(now) {
+        let rect = self.at(now);
+        self.painted = rect.is_some();
+        if let Some(rect) = rect {
             super::native::frame(rect.inset(-6.));
         }
     }
-    /// What has to be painted again while it moves.
+    /// What has to be painted again while it moves, and once more when it has arrived.
     fn area(&self, now: f64) -> Option<Rect> {
-        self.part(now)?;
+        if self.part(now).is_none() && !self.painted {
+            return None;
+        }
         let (a, (_, b)) = (self.from?, self.to?);
         let (x, y) = (a.x.min(b.x), a.y.min(b.y));
         let (right, low) = (a.max_x().max(b.max_x()), a.max_y().max(b.max_y()));
@@ -346,6 +357,8 @@ pub struct Window {
     pub desk: Rc<RefCell<Desk>>,
     window: Retained<NSWindow>,
     view: Retained<View>,
+    fit: Fit,
+    arrival: RefCell<Arrival>,
     _delegate: Retained<HaloDelegate>,
 }
 
@@ -367,19 +380,11 @@ define_class!(
     }
 );
 
-/// The screen a match goes to: the one with the menu bar, not the one that was clicked last.
-fn screen(mtm: MainThreadMarker) -> NSRect {
-    let first = NSScreen::screens(mtm).firstObject();
-    first.map_or(
-        NSRect::new(NSPoint::new(0., 0.), NSSize::new(1920., 1080.)),
-        |s| s.frame(),
-    )
-}
-
 impl Window {
     /// Makes the window without showing it.
-    pub fn new(desk: Desk, art: Artwork, mtm: MainThreadMarker) -> Self {
-        let frame = screen(mtm);
+    pub fn new(desk: Desk, art: Artwork, display: Option<u32>, mtm: MainThreadMarker) -> Self {
+        let fit = Fit::new(display);
+        let frame = fit.frame(&screens(mtm));
         let alloc = CouchWindow::alloc(mtm).set_ivars(());
         // SAFETY: NSWindow's designated initialiser.
         let window: Retained<CouchWindow> = unsafe {
@@ -416,33 +421,89 @@ impl Window {
             desk,
             window,
             view,
+            fit,
+            arrival: RefCell::default(),
             _delegate: delegate,
         }
     }
 
     /// Shows the window and takes the keyboard.
     pub fn show(&self) {
+        self.make_ready();
+        self.take_the_front();
+    }
+    /// After a match: on top of all others at once, and to the front with the next [`Self::tick`]. See [`Arrival`].
+    pub fn show_after_match(&self) {
+        self.make_ready();
+        self.window.setLevel(NSFloatingWindowLevel);
+        self.window.orderFrontRegardless();
+        self.window.displayIfNeeded();
+        self.arrival.borrow_mut().begin();
+    }
+    fn take_the_front(&self) {
+        self.window.makeKeyAndOrderFront(None);
+        self.window.makeFirstResponder(Some(&self.view));
+        #[allow(deprecated)]
+        NSApplication::sharedApplication(self.window.mtm()).activateIgnoringOtherApps(true);
+    }
+    /// Shows it behind everything else, and takes nothing: another game is in front.
+    pub fn show_behind(&self) {
+        self.make_ready();
+        self.window.orderBack(None);
+    }
+    fn make_ready(&self) {
         let app = NSApplication::sharedApplication(self.window.mtm());
-        // Another TV may have been connected since.
-        self.window
-            .setFrame_display(screen(self.window.mtm()), false);
+        self.settle();
+        // The screen may have gone or changed meanwhile.
+        let frame = self.fit.frame(&screens(self.window.mtm()));
+        self.window.setFrame_display(frame, false);
         // Only while Halo is in front: whoever goes to another app finds their Mac as they know it.
         app.setPresentationOptions(
             NSApplicationPresentationOptions::AutoHideDock
                 | NSApplicationPresentationOptions::AutoHideMenuBar,
         );
         self.view.setNeedsDisplay(true);
-        self.window.makeKeyAndOrderFront(None);
-        self.window.makeFirstResponder(Some(&self.view));
-        #[allow(deprecated)]
-        app.activateIgnoringOtherApps(true);
+    }
+
+    fn settle(&self) {
+        self.arrival.borrow_mut().end();
+        self.make_ordinary();
+    }
+    /// A match's window can come over it from here on. It may still be on its way to the front.
+    pub fn make_ordinary(&self) {
+        // A window that enters a level lies on top of it, so only once.
+        if self.window.level() != NSNormalWindowLevel {
+            self.window.setLevel(NSNormalWindowLevel);
+        }
     }
 
     /// Out of the way while a match runs.
     pub fn hide(&self) {
+        self.settle();
         self.window.orderOut(None);
         let app = NSApplication::sharedApplication(self.window.mtm());
         app.setPresentationOptions(NSApplicationPresentationOptions::Default);
+    }
+
+    /// The screen it is on, or comes back to after a match.
+    pub fn display(&self) -> Option<u32> {
+        self.fit.display()
+    }
+    /// The match has moved. The window comes back there.
+    pub fn come_back_on(&self, display: u32) {
+        self.fit.set_display(display);
+    }
+    /// It opened a moment ago, and its real screen has only now come. Nothing is brought to the front.
+    pub fn put_on(&self, display: u32) {
+        self.fit.set_display(display);
+        let frame = self.fit.frame(&screens(self.window.mtm()));
+        self.window.setFrame_display(frame, false);
+        self.view.setNeedsDisplay(true);
+    }
+    /// The player wants it on the next screen.
+    pub fn go_on(&self) {
+        self.fit.go_on(&screens(self.window.mtm()));
+        self.show();
     }
 
     /// Runs AppKit's waiting events, then the desk. `lines` come from the preparing process.
@@ -459,6 +520,12 @@ impl Window {
                 app.sendEvent(&event);
             }
         }
+        let step = self.arrival.borrow_mut().look(app.isActive(), now);
+        match step {
+            Some(Step::TakeTheFront) => self.take_the_front(),
+            Some(Step::Settle) => self.settle(),
+            None => {}
+        }
         {
             let mut desk = self.desk.borrow_mut();
             desk.pads(devices, now);
@@ -469,6 +536,15 @@ impl Window {
             }
         }
         self.view.deliver();
+        if self.window.isVisible()
+            && let on = self.window.screen().map(|s| s.CGDirectDisplayID())
+            && let Some(frame) =
+                self.fit
+                    .next(&screens(self.window.mtm()), on, self.window.frame(), now)
+        {
+            self.window.setFrame_display(frame, false);
+            self.view.setNeedsDisplay(true);
+        }
         let mut desk = self.desk.borrow_mut();
         if desk.take_pressed() {
             // It comes back when the mouse is moved.
@@ -482,3 +558,6 @@ impl Window {
         desk.take_outcomes()
     }
 }
+
+#[cfg(test)]
+mod tests;

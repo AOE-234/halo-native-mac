@@ -48,10 +48,46 @@ impl Control {
 /// A tap stays visible this long, so that one between two game steps is not lost. hn-input keeps a controller's own
 /// buttons as long; here it is for those that a player's settings move somewhere else.
 const TAP: f64 = 0.021;
+/// The games zoom like this: a press shorter than about a third of a second steps the scope on, from out to closer, to
+/// closest where a weapon has that, and out again. A longer one lets go of the scope when it ends. So a press of the
+/// trigger is made at least this long, or a quick pull would leave the scope in and the next pull would take it out.
+/// Measured in all seven games: 20 of 60 steps are long enough everywhere (work/reports/96).
+const SCOPE: f64 = 0.4;
+/// Between two presses of the zoom button, and how long a quick one lasts.
+const SCOPE_GAP: f64 = 0.07;
+const SCOPE_TAP: f64 = 0.09;
+/// The games count steps, not seconds. While the match hangs there are none, so at most this much passes for the
+/// scope between two looks at a controller.
+const SCOPE_STEP: f64 = 0.05;
 /// Whatever cannot be taken back is held this long: leaving a seat, ending the match, quitting.
 pub const HOLD: f64 = 0.8;
 /// The chord that ends a match from anywhere takes longer, because it can be pressed in the middle of a fight.
 const END: f64 = 2.;
+
+/// How a controller that lacks a button still reaches it: this way on the direction pad, and then the left trigger. It
+/// lasts until the trigger is let go of, so the thumb can go back to the stick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StandIn {
+    button: Button,
+    way: Button,
+}
+const STAND_INS: [StandIn; 3] = [
+    // The usual settings make a grenade of it.
+    StandIn {
+        button: Button::RightStick,
+        way: Button::Left,
+    },
+    // Crouch.
+    StandIn {
+        button: Button::LeftStick,
+        way: Button::Down,
+    },
+    // The scores.
+    StandIn {
+        button: Button::View,
+        way: Button::Right,
+    },
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
@@ -100,11 +136,8 @@ pub trait PadLabels {
     fn cancel(&self) -> u16;
     fn menu_name(&self) -> &'static str;
     fn view_name(&self) -> &'static str;
-    fn join_button(&self) -> &'static str;
     fn confirm_name(&self) -> &'static str;
     fn cancel_name(&self) -> &'static str;
-    fn shuffle_name(&self) -> &'static str;
-    fn option_name(&self) -> &'static str;
     fn short_name(&self) -> String;
     fn nav_buttons(&self) -> u16;
 }
@@ -145,6 +178,17 @@ impl Device {
             _ => glyph.label,
         })
     }
+    /// What to press for a button that it has not got, such as `← + L`. `None` when it has it, or cannot do without.
+    /// `trigger`: what this player's left trigger is.
+    pub fn stand_in(&self, button: Button, trigger: Button) -> Option<String> {
+        let kind = self.kind();
+        if self.is_half() || kind.glyph(button).is_some() {
+            return None;
+        }
+        let way = STAND_INS.iter().find(|s| s.button == button)?.way;
+        let (way, trigger) = (kind.glyph(way)?.label, self.printed(trigger)?);
+        Some(format!("{way} + {trigger}"))
+    }
 }
 
 impl PadLabels for Device {
@@ -169,21 +213,11 @@ impl PadLabels for Device {
     fn view_name(&self) -> &'static str {
         self.printed(Button::View).unwrap_or("View")
     }
-    fn join_button(&self) -> &'static str {
-        let glyph = self.kind().glyph(self.kind().confirm());
-        glyph.map_or("the bottom button", |g| g.spoken)
-    }
     fn confirm_name(&self) -> &'static str {
         self.printed(self.kind().confirm()).unwrap_or("A")
     }
     fn cancel_name(&self) -> &'static str {
         self.printed(self.kind().cancel()).unwrap_or("B")
-    }
-    fn shuffle_name(&self) -> &'static str {
-        self.printed(Button::West).unwrap_or("X")
-    }
-    fn option_name(&self) -> &'static str {
-        self.printed(Button::North).unwrap_or("Y")
     }
     fn short_name(&self) -> String {
         let name = match self.kind() {
@@ -231,6 +265,70 @@ pub enum InputAction {
     End,
 }
 
+/// What the zoom button does for a player who scopes with the trigger: the scope is in while the trigger is held. Up on
+/// the D-pad goes on to the closest view of a sniper rifle. The app cannot see how many views a weapon has: one with a
+/// single view goes out at that and comes back with the next pull.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Scope {
+    #[default]
+    Out,
+    /// One long press.
+    In,
+    /// That press ends, which takes the scope out, and two quick ones follow.
+    GoingCloser,
+    /// The button is up here: letting go of a long press would only go back one step.
+    Closest,
+    /// A long press takes the scope out from there, and leaves it out if the game took it out already.
+    Leaving,
+}
+
+impl Scope {
+    /// When the button goes down, up, down and up on the way to the closest view.
+    const CLOSER: [f64; 4] = [
+        SCOPE_GAP,
+        SCOPE_GAP + SCOPE_TAP,
+        2. * SCOPE_GAP + SCOPE_TAP,
+        2. * (SCOPE_GAP + SCOPE_TAP),
+    ];
+
+    /// The state and its age after a menu, where the game sees every button let go of. Whether a press that ended too soon
+    /// by that was a quick or a long one is the game's own to say, so the scope may be in or out. Two quick presses and
+    /// a long one take it out from both, with one view and with two.
+    fn cut_short(self, age: f64) -> (Self, f64) {
+        match self {
+            Self::In | Self::Leaving if age < SCOPE => (Self::GoingCloser, 0.),
+            Self::GoingCloser if age >= Self::CLOSER[2] => (Self::Closest, 0.),
+            Self::GoingCloser if age >= Self::CLOSER[0] => (Self::GoingCloser, Self::CLOSER[1]),
+            // A second menu before the first press: still all to do.
+            Self::GoingCloser => (Self::GoingCloser, 0.),
+            Self::Closest => (Self::Closest, 0.),
+            _ => (Self::Out, 0.),
+        }
+    }
+
+    /// The next state and whether the zoom button is down. `age`: seconds in this state.
+    fn next(self, trigger: bool, closer: bool, age: f64) -> (Self, bool) {
+        match self {
+            Self::Out if trigger && age >= SCOPE_GAP => (Self::In, true),
+            Self::Out => (Self::Out, false),
+            Self::In if age < SCOPE => (Self::In, true),
+            Self::In if !trigger => (Self::Out, false),
+            Self::In if closer => (Self::GoingCloser, false),
+            Self::In => (Self::In, true),
+            Self::GoingCloser if age >= Self::CLOSER[3] => (Self::Closest, false),
+            Self::GoingCloser => {
+                let [down, up, again, _] = Self::CLOSER;
+                let down = (down..up).contains(&age) || age >= again;
+                (Self::GoingCloser, down)
+            }
+            Self::Closest if !trigger && age >= SCOPE_GAP => (Self::Leaving, true),
+            Self::Closest => (Self::Closest, false),
+            Self::Leaving if age < SCOPE => (Self::Leaving, true),
+            Self::Leaving => (Self::Out, false),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Seat {
     pub device: Device,
@@ -240,9 +338,20 @@ pub struct Seat {
     triggers_ready: [bool; 2],
     /// Triggers standing in for the bumpers, pressed at 70 and let go at 45 of 255.
     trigger_bumpers: [bool; 2],
-    alternate_trigger: bool,
+    /// The way on the direction pad and the button it stands for now: [`STAND_INS`].
+    stand_in: Option<(u16, u16)>,
+    /// The left trigger was down already, so a way on the direction pad is only that.
+    trigger_first: bool,
+    /// Whether the trigger counts as pulled for the scope.
     scope_down: bool,
-    scope_since: f64,
+    scope: Scope,
+    /// Seconds in that state, and when they were last counted.
+    scope_age: f64,
+    scope_seen: f64,
+    /// Up went to the scope, so the game does not hear of it until it is let go of.
+    closer: bool,
+    /// Up was pressed in this pull, and its turn has not come yet.
+    closer_soon: bool,
     pub combination: Option<f64>,
     pub menu_down: Option<f64>,
     /// Since when View is held to leave the seat.
@@ -263,9 +372,14 @@ impl Seat {
             online: true,
             triggers_ready: [false; 2],
             trigger_bumpers: [false; 2],
-            alternate_trigger: false,
+            stand_in: None,
+            trigger_first: false,
             scope_down: false,
-            scope_since: -10.,
+            scope: Scope::Out,
+            scope_age: SCOPE_GAP,
+            scope_seen: 0.,
+            closer: false,
+            closer_soon: false,
             combination: None,
             menu_down: None,
             leaving: None,
@@ -281,9 +395,11 @@ impl Seat {
         self.suppressed = self.device.pad.buttons;
         self.triggers_ready = [false; 2];
         self.trigger_bumpers = [false; 2];
-        self.alternate_trigger = false;
+        self.stand_in = None;
+        self.trigger_first = false;
         self.scope_down = false;
-        self.scope_since = -10.;
+        self.closer_soon = false;
+        (self.scope, self.scope_age) = self.scope.cut_short(self.scope_age);
         self.last_buttons = self.device.nav_buttons();
         self.await_center = self.last_buttons & Control::DIRECTIONS != 0;
         self.combination = None;
@@ -341,19 +457,25 @@ impl Seat {
         if buttons & Control::EXIT == Control::EXIT {
             buttons &= !Control::EXIT
         }
-        // An unknown pad can lack thumb clicks. Keep the chord engaged until trigger release
+        // Some controllers lack stick clicks and View, and an unknown one can. Keep the chord engaged until trigger release
         // so letting go of the D-pad first never fires a second action.
         if lt <= 20 {
-            self.alternate_trigger = false;
+            self.stand_in = None;
         } else if lt > 40
-            && !self.scope_down
-            && buttons & Control::LEFT != 0
-            && self.device.family() == Family::Other
+            && !self.trigger_first
+            && self.stand_in.is_none()
+            && buttons & Control::DIRECTIONS != 0
         {
-            self.alternate_trigger = true;
+            let kind = self.device.kind();
+            let lacks = |b| kind == Kind::Generic || kind.glyph(b).is_none();
+            let bit = |b: Button| b.bit().unwrap_or(0);
+            let held = |s: &&StandIn| buttons & bit(s.way) != 0 && lacks(s.button);
+            let found = STAND_INS.iter().find(held);
+            self.stand_in = found.map(|s| (bit(s.way), bit(s.button)));
         }
-        if self.alternate_trigger {
-            buttons = (buttons & !Control::LEFT) | Control::RIGHT_CLICK;
+        self.trigger_first = lt > if self.trigger_first { 20 } else { 40 };
+        if let Some((way, button)) = self.stand_in {
+            buttons = (buttons & !way) | button;
             lt = 0;
         }
         let dead = style.dead_zone as f32 / 100.;
@@ -385,25 +507,38 @@ impl Seat {
         // Exchange only the two gameplay bindings, after the existing stick,
         // bumper and accessibility mappings. The press takes effect this tick.
         // Use different squeeze and release thresholds to prevent trigger chatter.
-        if self.alternate_trigger {
-            packet.buttons &= !Control::LEFT;
+        if let Some((way, _)) = self.stand_in {
+            packet.buttons &= !way;
         }
         if !style.classic_scope {
             const THUMB: u16 = Control::RIGHT_CLICK;
             let click = packet.buttons & THUMB != 0;
-            let pressed = lt > if self.scope_down { 20 } else { 40 };
-            if pressed && !self.scope_down {
-                self.scope_since = now;
+            self.scope_down = lt > if self.scope_down { 20 } else { 40 };
+            let up = packet.buttons & Control::UP != 0;
+            let pressed = up && !self.closer;
+            self.closer = up && (self.closer || self.scope_down);
+            self.closer_soon = self.scope_down && (self.closer_soon || pressed);
+            if self.closer {
+                packet.buttons &= !Control::UP;
             }
-            self.scope_down = pressed;
+            self.scope_age += (now - self.scope_seen).clamp(0., SCOPE_STEP);
+            self.scope_seen = now;
+            let (scope, zoom) = self
+                .scope
+                .next(self.scope_down, self.closer_soon, self.scope_age);
+            if scope != self.scope {
+                (self.scope, self.scope_age) = (scope, 0.);
+                self.closer_soon &= scope != Scope::GoingCloser;
+            }
             packet.buttons &= !THUMB;
-            if pressed || now - self.scope_since < TAP {
+            if zoom {
                 packet.buttons |= THUMB;
             }
             packet.left_trigger = if click { 255 } else { 0 };
         } else {
             self.scope_down = false;
-            self.scope_since = -10.;
+            (self.scope, self.scope_age) = (Scope::Out, SCOPE_GAP);
+            (self.closer, self.closer_soon) = (false, false);
         }
         packet
     }
@@ -431,6 +566,8 @@ pub struct Party {
     last_join: f64,
     end_latched: bool,
     gate_until: f64,
+    /// Whose the first `Move`, `Shoulder` or `Players` of the last [`Self::update`] was.
+    mover: Option<usize>,
 }
 
 impl Default for Party {
@@ -442,6 +579,7 @@ impl Default for Party {
             last_join: -100.,
             end_latched: false,
             gate_until: -1.,
+            mover: None,
         }
     }
 }
@@ -455,6 +593,10 @@ impl Party {
     }
     pub fn connected(&self) -> usize {
         self.seats.iter().filter(|s| s.online).count()
+    }
+    /// Who moved the cursor or turned a page at the last look: those actions do not say it themselves.
+    pub fn mover(&self) -> Option<usize> {
+        self.mover
     }
     pub fn missing(&self) -> Option<usize> {
         self.seats.iter().position(|s| !s.online)
@@ -538,6 +680,7 @@ impl Party {
         let active = accept && now >= self.gate_until;
         let mut actions = Vec::new();
         let mut any_chord = false;
+        self.mover = None;
         for (i, seat) in self.seats.iter_mut().enumerate() {
             let Some(d) = devices.iter().find(|d| d.place == seat.device.place) else {
                 if seat.online {
@@ -644,6 +787,7 @@ impl Party {
                     .is_some_and(|p| p.pad.right_x <= FLICK)
             {
                 actions.push(Players);
+                self.mover.get_or_insert(i);
             }
             if pressed & d.confirm() != 0 {
                 actions.push(Select(i))
@@ -658,10 +802,12 @@ impl Party {
                 actions.push(North(i))
             }
             if pressed & Control::LB != 0 {
-                actions.push(Shoulder(-1))
+                actions.push(Shoulder(-1));
+                self.mover.get_or_insert(i);
             }
             if pressed & Control::RB != 0 {
-                actions.push(Shoulder(1))
+                actions.push(Shoulder(1));
+                self.mover.get_or_insert(i);
             }
             let dirs = bits & Control::DIRECTIONS;
             if dirs == 0 {
@@ -678,6 +824,7 @@ impl Party {
                     isize::from(dirs & Control::DOWN != 0) - isize::from(dirs & Control::UP != 0);
                 if x != 0 || y != 0 {
                     actions.push(Move(x, y));
+                    self.mover.get_or_insert(i);
                     moved = true;
                 }
                 seat.next_repeat = now + if fresh { 0.36 } else { 0.12 };

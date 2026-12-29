@@ -1,6 +1,6 @@
 # Halo CE offline coverage
 
-This is a partial draw catalogue plus a complete **shader inventory test** for the pinned DLL, and the rules for the pipelines of play. Keep the CE gameplay gate closed. No game ran. All addresses are RVAs in the DLL identified by `rules::DLL`.
+This is a partial draw catalogue plus a complete **shader inventory test** for the pinned DLL, and the rules for the pipelines of play. The catalogue was made before any game ran; the rules for play are now played on all ten missions (below). All addresses are RVAs in the DLL identified by `rules::DLL`.
 
 ## What the files prove
 
@@ -20,9 +20,11 @@ Anniversary looks up the two stages separately (21e8d2, 21e8f2, then an indirect
 
 `hn-h1-pipelines live HALO1 DRAWS WORK` (run by `checks/BOOT-H1-H2.zsh`) writes the lists that play is built from, in folders of at most 6,000 (one of 10,000 did not fit in an archive: docs/tried.md). A recorded draw of a shader that has rules must follow from them, or it stops.
 
-* Classic (`src/live.rs`): 57,939 pipelines, by effect table, map tags and the engine's states.
-* Anniversary (`src/scene.rs`): 164,247 pipelines from the 30 shader caches. Each family has a class in the DLL that sets the blend selectors, the write mask and the macros from the same parameters, so a pixel shader's macros give its state. 22fb30 lays out the vertex streams. `meshes.py HALO1` reads the packs and lists every mesh form with the families of its textures. 2d44b0 makes the targets.
-* Shaders that the caches lack: the engine compiles them in play. `boot_h1_h2 ... discover` writes them to `boot-h1-h2/texts/h1`, `compile_texts.zsh BUILD h1` (beside Halo 2's rules) makes them ahead, and `live` puts them into `played/startup.texts` with the nine probes. `shipped HALO1 build/h1-anniversary` writes what both need. So far four, all rock or metal with parallax shadows, on The Pillar of Autumn and Keyes.
+The app gets only the archive's `played` folder (`crates/hn-app/bundle.zsh`); its `manifest.json` has the count. What the first list has beyond that and no draw can ask for is left out, each kind with its reason in `checks/left-out/h1.tsv`.
+
+* Classic (`src/live.rs`): by effect table, map tags and the engine's states.
+* Anniversary (`src/scene.rs`): from the 30 shader caches. Each family has a class in the DLL that sets the blend selectors, the write mask and the macros from the same parameters, so a pixel shader's macros give its state. 22fb30 lays out the vertex streams. `meshes.py HALO1` reads the packs and lists every mesh form with the families of its textures. 2d44b0 makes the targets.
+* Shaders that the caches lack: the engine compiles them in play. `boot_h1_h2 ... discover` writes them to `boot-h1-h2/texts/h1`, `compile_texts.zsh BUILD h1` (beside Halo 2's rules) makes them ahead, and `live` puts them into `played/startup.texts` with the nine probes. `shipped HALO1 build/h1-anniversary` writes what both need. So far four, on The Pillar of Autumn and Keyes: two forms each of a honeycomb glass and of a metal office chair. The caches hold no pixel shader with `GLT_PARALLAX_SHADOW` or `GLT_MASK_HEIGHT`, so the engine compiles those in play.
 
 All 521 recorded draws follow, on all ten missions, most of them in both graphics (26 December 2026; `final-gate.zsh` plays all ten in both). Until then the Anniversary half rested on reading alone and play proved it wrong: the scene is drawn as format 91 (sRGB), not 87; meshes can carry more than their shader names; and grass, trails and sparks have a stream for each copy. Two `particles` pixel shaders have no vertex shader in the caches.
 
@@ -34,7 +36,7 @@ Run in this checkout with the project build lock, at least 100 GB free and a pri
 
 ```zsh
 export PATH="$HOME/.cargo/bin:$PATH" CARGO_NET_OFFLINE=true
-B=./build
+B=$HOME/Desktop/Projects/halo-native/build
 H="$B/step0-reference/Library/Halo The Master Chief Collection/halo1"
 W=$B/h1-3
 export CARGO_TARGET_DIR=$W/target

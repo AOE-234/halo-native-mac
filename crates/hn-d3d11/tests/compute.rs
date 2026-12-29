@@ -323,3 +323,103 @@ fn five_compute_shaders_do_what_their_code_says() {
         assert!(reached >= s.reach);
     }
 }
+
+/// A shader may read a constant buffer past the bytes it declares, at a place it works out: it gets what is bound. Halo 2
+/// keeps the bones of many objects in one buffer and its shaders declare 200 rows, so an object further back was drawn
+/// with whatever lay behind the copy: no weapon in the hands, and huge black pieces before the view.
+///
+/// `58708ee8` moves particle `n` to `16 * cb2[n / 16 + 1].x + n % 16` and declares 9 rows of `cb2`. Here it moves 160 to
+/// 223, so rows 11 to 14 say where to.
+#[test]
+fn constants_past_the_declared_ones_are_the_bound_ones() {
+    const ROWS: usize = 64;
+    const PLACES: usize = 16;
+    const STRIDE: usize = 0x20;
+    let dir = game::archive_dir().join("dxbc");
+    let file = std::fs::read_dir(dir)
+        .expect("the shaders")
+        .map(|e| e.expect("a file").path())
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("58708ee8"))
+        });
+    let code = std::fs::read(file.expect("the shader")).expect("readable");
+    let bytes = |rows: &[[u32; 4]]| -> Vec<u8> {
+        let words = rows.as_flattened().iter();
+        words.flat_map(|v| v.to_le_bytes()).collect()
+    };
+    // Every other row names place 0, where nothing may arrive.
+    let mut rows = vec![[0u32; 4]; ROWS];
+    for (row, place) in [(11, 9f32), (12, 3.0), (13, 14.0), (14, 6.0)] {
+        rows[row][0] = place.to_bits();
+    }
+    let rows = bytes(&rows);
+    let mut lengths = vec![[0u32; 4]; 18];
+    lengths[3][0] = 2f32.to_bits();
+    let others = [
+        (0, vec![[0u32; 4]; 112]),
+        (1, lengths),
+        (3, vec![[160, 224, 0, 0]]),
+    ];
+
+    let mut g = game::shared(|_| [0; 4]);
+    let shader = g.create(dev::COMPUTE_SHADER, &[at(&code[..]), code.len() as u64, 0]);
+    for way in ["thrown away", "updated", "thrown away with no page left"] {
+        let mut made = vec![];
+        for (slot, rows) in &others {
+            let b = g.buffer(
+                dynamic(16 * rows.len() as u32, BIND_CONSTANT),
+                Some(&bytes(rows)),
+            );
+            g.context(ctx::CS_CONSTANTS, &[*slot, 1, at(&b)]);
+            made.push(b);
+        }
+        if way.ends_with("left") {
+            // A crowded picture: 16 MiB of rewritten buffers that are all still in use.
+            for _ in 0..70 {
+                let b = g.buffer(dynamic(256 << 10, 1), None);
+                g.write(b, MAP_WRITE_DISCARD, 0, &[1]);
+                made.push(b);
+            }
+        }
+        let places = if way == "updated" {
+            let b = g.buffer(buffer(rows.len() as u32, BIND_CONSTANT), None);
+            g.context(ctx::UPDATE, &[b, 0, 0, at(&rows[..]), 0, 0]);
+            b
+        } else {
+            let b = g.buffer(dynamic(rows.len() as u32, BIND_CONSTANT), None);
+            g.write(b, MAP_WRITE_DISCARD, 0, &rows);
+            b
+        };
+        g.context(ctx::CS_CONSTANTS, &[2, 1, at(&places)]);
+        let desc = BufferDesc {
+            misc: MISC_STRUCTURED,
+            stride: STRIDE as u32,
+            ..buffer((PLACES * 16 * STRIDE) as u32, BIND_UNORDERED)
+        };
+        let before = vec![0x5a; desc.bytes as usize];
+        let particles = g.buffer(desc, Some(&before));
+        let view = RtvDesc {
+            format: 0,
+            dimension: 1,
+            union: [0, (PLACES * 16) as u32, 0],
+        };
+        let writable = g.create(dev::UNORDERED_VIEW, &[particles, at(&view)]);
+        g.context(ctx::CS_WRITABLE, &[0, 1, at(&writable), 0]);
+        g.context(ctx::CS_SHADER, &[shader, 0, 0]);
+        g.context(ctx::DISPATCH, &[1, 1, 1]);
+        let after = g.read_buffer(particles, desc.bytes);
+        g.context(ctx::CLEAR_STATE, &[]);
+        made.extend([places, writable, particles]);
+        made.into_iter().for_each(|o| assert_eq!(g.release(o), 0));
+
+        let written: Vec<usize> = (0..PLACES)
+            .filter(|p| {
+                let place = p * 16 * STRIDE..(p + 1) * 16 * STRIDE;
+                after[place.clone()] != before[place]
+            })
+            .collect();
+        assert_eq!(written, [3, 6, 9, 14], "{way}");
+    }
+    assert_eq!(g.release(shader), 0);
+}

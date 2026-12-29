@@ -2,8 +2,8 @@
 
 `LOOK_AT` in that header leaves a loop's fast path with `cbnz`, which reaches 1 MiB, and clang does not lengthen a branch
 inside inline assembly. A file that fails with "fixup value out of range" is compiled again with a copy of the header that
-jumps with `b` instead (128 MiB). Only that file: the copy costs one taken branch on the fast path. The integrator should
-move this into convert/include/converted.h.
+jumps with `b` instead (128 MiB). Only that file: the copy costs one taken branch on the fast path. It has not been moved into
+convert/include/converted.h, where it would belong.
 """
 import pathlib
 import subprocess

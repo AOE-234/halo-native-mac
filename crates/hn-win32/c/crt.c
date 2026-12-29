@@ -170,10 +170,7 @@ static _Noreturn void finish(int code) { flush_all(); fflush(NULL); _exit(code);
 static void h_exit(y0_ctx* c) { int code = (int)c->rcx; table_run(c, &exe_table); finish(code); }
 static void h__exit(y0_ctx* c) { finish((int)c->rcx); }
 static void h__cexit(y0_ctx* c) { table_run(c, &exe_table); flush_all(); }
-static uint64_t sig_handlers[23];
 static void h_abort(y0_ctx* c) {
-    uint64_t h = sig_handlers[22];
-    if (h > 1) { sig_handlers[22] = 0; uint64_t a[1] = { 22 }; y0_guest_call(c, h, 1, a); }
     flush_all();
     hn_w32_stop(74, "the game called abort()");
 }
@@ -188,9 +185,9 @@ static void h__initterm_e(y0_ctx* c) {
         if (*p) { uint32_t r = (uint32_t)y0_guest_call(c, *p, 0, NULL); if (r) { RET(c, r); return; } }
     RET(c, 0);
 }
-static uint64_t purecall_handler, new_handler;
-static int fmode_v;
-static void h__callnewh(y0_ctx* c) { RET(c, new_handler ? (uint32_t)y0_guest_call(c, new_handler, 1, (uint64_t[]){ c->rcx }) : 0); }
+static uint64_t purecall_handler;
+// `_set_new_handler` is not offered, so there is none to call.
+static void h__callnewh(y0_ctx* c) { RET(c, 0); }
 static void h__set_purecall_handler(y0_ctx* c) { uint64_t o = purecall_handler; purecall_handler = c->rcx; RET(c, o); }
 static void h__purecall(y0_ctx* c) {
     if (purecall_handler) y0_guest_call(c, purecall_handler, 0, NULL);
@@ -198,25 +195,15 @@ static void h__purecall(y0_ctx* c) {
     y0_fatal("the game called a pure virtual function");
 }
 static void h__seh_filter_dll(y0_ctx* c) { RET(c, 0); }
-static pthread_mutex_t sig_m = PTHREAD_MUTEX_INITIALIZER;
 static int sig_index(int s) { return s == 2 || s == 4 || s == 8 || s == 11 || s == 15 || s == 21 || s == 22 ? s : s == 6 ? 22 : -1; }
+// `signal` is not offered, so the game handles none of them.
 static void h_raise(y0_ctx* c) {
     int s = sig_index((int)c->rcx);
     if (s < 0) { t_errno = 22; RET(c, (uint32_t)-1); return; }
-    pthread_mutex_lock(&sig_m);
-    uint64_t h = sig_handlers[s];
-    if (h > 1) sig_handlers[s] = 0;
-    pthread_mutex_unlock(&sig_m);
-    if (h == 1) { RET(c, 0); return; }
-    if (h == 0) {
-        char what[64];
-        snprintf(what, sizeof what, "the game raised signal %d and handles none", s);
-        flush_all();
-        hn_w32_stop(74, what);
-    }
-    uint64_t a[2] = { (uint64_t)(uint32_t)c->rcx, 0x8c };
-    y0_guest_call(c, h, s == 8 ? 2 : 1, a);
-    RET(c, 0);
+    char what[64];
+    snprintf(what, sizeof what, "the game raised signal %d and handles none", s);
+    flush_all();
+    hn_w32_stop(74, what);
 }
 // From host/rt.c. Leaves FPCR.AH alone.
 static void y0_set_mxcsr(y0_ctx* c) {
@@ -358,7 +345,7 @@ static cfile* cf_new(FILE* f) {
 static cfile* cf_open(const char* path, const char* mode) {
     if (!mode || !path) { t_errno = 22; return NULL; }
     char hp[1024], m[8];
-    int mi = 0, text = !(fmode_v & 0x8000), plus = 0, x = 0;
+    int mi = 0, text = 1, plus = 0, x = 0;
     char kind = 0;
     for (const char* p = mode; *p && *p != ','; p++) {
         if (*p == 'r' || *p == 'w' || *p == 'a') { if (kind) { t_errno = 22; return NULL; } kind = *p; }
@@ -522,7 +509,6 @@ static void put_narrow(sink* s, const char* p, size_t n) {
         i++;
     }
 }
-static size_t units_of_narrow(const char* p, size_t n, int wide) { (void)wide; return n; }
 static void put_wide(sink* s, const wch* p, size_t n) {
     if (s->wide || s->f) { for (size_t i = 0; i < n; i++) put_unit(s, p[i]); return; }
     for (size_t i = 0; i < n; i++) {
@@ -538,7 +524,6 @@ static size_t wnlen(const wch* w, size_t m) { size_t n = 0; while (n < m && w[n]
 typedef struct { const uint8_t* p; int wide; } fmtsrc;
 static uint32_t fat(fmtsrc* f, size_t i) { return f->wide ? ((const wch*)f->p)[i] : f->p[i]; }
 
-static char crt_dec;
 static void fmt_float(char* out, size_t cap, char conv, int flags_minus, int plus, int space, int alt, int zero, int width, int prec, double v, int three) {
     if (isnan(v) || isinf(v)) {
         uint64_t bits;
@@ -570,7 +555,6 @@ static void fmt_float(char* out, size_t cap, char conv, int flags_minus, int plu
     spec[k] = 0;
     if (prec < 0) prec = (conv == 'a' || conv == 'A') ? 13 : 6;
     snprintf(out, cap, spec, width, prec, v);
-    if (crt_dec != '.') { char* d = strchr(out, '.'); if (d) *d = crt_dec; }
     if (three && (conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G')) {
         char* e = strpbrk(out, "eE");
         if (e && strlen(out) + 1 < cap && (e[1] == '+' || e[1] == '-') && isdigit((uint8_t)e[2]) && isdigit((uint8_t)e[3]) && !isdigit((uint8_t)e[4])) {
@@ -678,7 +662,7 @@ static int64_t vformat(sink* s, uint64_t opts, fmtsrc* f, uint64_t* ap) {
             } else {
                 const char* p = v ? (const char*)v : "(null)";
                 size_t n = prec >= 0 ? strnlen(p, (size_t)prec) : strlen(p);
-                int units = (int)units_of_narrow(p, n, s->wide);
+                int units = (int)n;
                 if (!minus) put_rep(s, ' ', width - units);
                 put_narrow(s, p, n);
                 if (minus) put_rep(s, ' ', width - units);
@@ -797,26 +781,16 @@ static void fprintf_common(y0_ctx* c, int wide, int ap_idx) {
 }
 static void h___stdio_common_vfprintf(y0_ctx* c) { fprintf_common(c, 0, 4); }
 
-typedef struct { const uint8_t* p; int wide; size_t pos, lim; cfile* f; int pend; } scansrc;
+typedef struct { const uint8_t* p; int wide; size_t pos, lim; } scansrc;
 static int sget(scansrc* s) {
     if (s->pos >= s->lim) { s->pos++; return EOF; }
     int ch;
-    if (s->f) {
-        if (s->pend != EOF - 1) { ch = s->pend; s->pend = EOF - 1; }
-        else ch = cf_getc(s->f);
-        if (ch == EOF) { s->pos++; return EOF; }
-    } else {
-        ch = s->wide ? ((const wch*)s->p)[s->pos] : s->p[s->pos];
-        if (!ch) { s->pos++; return EOF; }
-    }
+    ch = s->wide ? ((const wch*)s->p)[s->pos] : s->p[s->pos];
+    if (!ch) { s->pos++; return EOF; }
     s->pos++;
     return ch;
 }
-static void sunget(scansrc* s, int ch) {
-    s->pos--;
-    if (ch == EOF) return;
-    if (s->f) s->pend = ch;
-}
+static void sunget(scansrc* s) { s->pos--; }
 static int is_ws(int ch) { return ch == ' ' || (ch >= 9 && ch <= 13); }
 static int dig_val(int ch) {
     if (ch >= '0' && ch <= '9') return ch - '0';
@@ -834,13 +808,13 @@ static int64_t vscan(scansrc* src, uint64_t opts, fmtsrc* f, uint64_t* ap) {
             while (is_ws((int)fat(f, i))) i++;
             int ch;
             while ((ch = sget(src)) != EOF && is_ws(ch)) {}
-            sunget(src, ch);
+            sunget(src);
             continue;
         }
         if (fc != '%' || fat(f, i + 1) == '%') {
-            if (fc == '%') { i++; int ch; while ((ch = sget(src)) != EOF && is_ws(ch)) {} if (ch != '%') { sunget(src, ch); goto done; } i++; continue; }
+            if (fc == '%') { i++; int ch; while ((ch = sget(src)) != EOF && is_ws(ch)) {} if (ch != '%') { sunget(src); goto done; } i++; continue; }
             int ch = sget(src);
-            if (ch != (int)fc) { sunget(src, ch); if (ch == EOF && !any) return EOF; goto done; }
+            if (ch != (int)fc) { sunget(src); if (ch == EOF && !any) return EOF; goto done; }
             i++;
             continue;
         }
@@ -866,7 +840,7 @@ static int64_t vscan(scansrc* src, uint64_t opts, fmtsrc* f, uint64_t* ap) {
             int ch;
             while ((ch = sget(src)) != EOF && is_ws(ch)) {}
             if (ch == EOF) { if (!any) return EOF; goto done; }
-            sunget(src, ch);
+            sunget(src);
         }
         if (!width) width = (conv == 'c' || conv == 'C') ? 1 : INT_MAX;
         switch (conv) {
@@ -889,7 +863,7 @@ static int64_t vscan(scansrc* src, uint64_t opts, fmtsrc* f, uint64_t* ap) {
             }
             if (!base) base = 10;
             while (ch != EOF && n < width && dig_val(ch) < base) { v = v * (uint64_t)base + (uint64_t)dig_val(ch); digits++; n++; ch = sget(src); }
-            sunget(src, ch);
+            sunget(src);
             if (!digits) goto done;
             any = 1;
             if (neg) v = 0 - v;
@@ -917,9 +891,8 @@ static int64_t vscan(scansrc* src, uint64_t opts, fmtsrc* f, uint64_t* ap) {
             char* end;
             double v = strtod(b, &end);
             int used = (int)(end - b);
-            sunget(src, ch);
-            for (int k = n - 1; k >= used; k--) { if (src->f) { src->pos--; if (k == n - 1) {} } else src->pos--; }
-            if (src->f && used < n) src->pend = EOF - 1;
+            sunget(src);
+            for (int k = n - 1; k >= used; k--) src->pos--;
             if (!used) goto done;
             any = 1;
             if (!skip) {
@@ -954,7 +927,7 @@ static int64_t vscan(scansrc* src, uint64_t opts, fmtsrc* f, uint64_t* ap) {
             uint32_t o = 0;
             while (n < width && (ch = sget(src)) != EOF) {
                 int stop = conv == 's' || conv == 'S' ? is_ws(ch) : conv == '[' ? (ch < 256 ? (set[ch] == inv) : !inv) : 0;
-                if (stop) { sunget(src, ch); break; }
+                if (stop) { sunget(src); break; }
                 n++;
                 if (d) {
                     if (o + 1 > cap) { if (w) *(wch*)d = 0; else *(char*)d = 0; goto done; }
@@ -978,13 +951,13 @@ done:
     return assigned;
 }
 static void h___stdio_common_vsscanf(y0_ctx* c) {
-    scansrc s = { (const uint8_t*)c->rdx, 0, 0, (size_t)c->r8, NULL, EOF - 1 };
+    scansrc s = { (const uint8_t*)c->rdx, 0, 0, (size_t)c->r8 };
     fmtsrc f = { (const uint8_t*)c->r9, 0 };
     if (!c->rdx || !c->r9) { t_errno = 22; RET(c, (uint32_t)EOF); return; }
     RET(c, (uint32_t)(int32_t)vscan(&s, c->rcx, &f, (uint64_t*)ARG(c, 5)));
 }
 static void h___stdio_common_vswscanf(y0_ctx* c) {
-    scansrc s = { (const uint8_t*)c->rdx, 1, 0, (size_t)c->r8, NULL, EOF - 1 };
+    scansrc s = { (const uint8_t*)c->rdx, 1, 0, (size_t)c->r8 };
     fmtsrc f = { (const uint8_t*)c->r9, 1 };
     if (!c->rdx || !c->r9) { t_errno = 22; RET(c, (uint32_t)EOF); return; }
     RET(c, (uint32_t)(int32_t)vscan(&s, c->rcx, &f, (uint64_t*)ARG(c, 5)));
@@ -1055,7 +1028,6 @@ static uint16_t* ct(void) {
     return ctab + 1;
 }
 static uint16_t ctype_of(int ch) { return ch >= -1 && ch < 256 ? ct()[ch] : 0; }
-static uint32_t crt_cp;
 #define CT(n, m) static void h_##n(y0_ctx* c) { RET(c, ctype_of((int)c->rcx) & (m)); }
 CT(isupper, 1) CT(isdigit, 4) CT(isspace, 8) CT(isalnum, 0x107)
 static void h_toupper(y0_ctx* c) { int ch = (int)c->rcx; RET(c, (uint32_t)(ch >= 'a' && ch <= 'z' ? ch - 32 : ch)); }
@@ -1140,49 +1112,29 @@ static void h_atoi(y0_ctx* c) { RET(c, (uint32_t)(int32_t)parse_int((cs)c->rcx, 
 static void h_atol(y0_ctx* c) { h_atoi(c); }
 static void h_atoll(y0_ctx* c) { RET(c, parse_int((cs)c->rcx, NULL, 10, 64, 1)); }
 static void h__atoi64(y0_ctx* c) { h_atoll(c); }
-static const char* loc_num(const char* s, char* buf, size_t cap) {
-    if (crt_dec == '.') return s;
-    size_t i = 0;
-    for (; s[i] && i + 1 < cap; i++) buf[i] = s[i] == '.' ? '#' : s[i] == crt_dec ? '.' : s[i];
-    buf[i] = 0;
-    return buf;
-}
 static double parse_dbl(const char* s, char** end) {
-    char b[512];
-    const char* p = loc_num(s, b, sizeof b);
     char* e;
     errno = 0;
-    double v = strtod(p, &e);
-    if (end) *end = (char*)s + (e - p);
+    double v = strtod(s, &e);
+    if (end) *end = e;
     if (errno == ERANGE) t_errno = 34;
     return v;
 }
 static void h_strtod(y0_ctx* c) { RETD(c, parse_dbl((cs)c->rcx, (char**)c->rdx)); }
 static void h_atof(y0_ctx* c) { RETD(c, parse_dbl((cs)c->rcx, NULL)); }
-static void wparse(y0_ctx* c, int kind) {
+static void wparse(y0_ctx* c, int sign) {
     char b[512];
     const wch* w = (const wch*)c->rcx;
     w2tmp(w, b, sizeof b);
     char* e = b;
-    int64_t v = 0;
-    double d = 0;
-    if (kind == 0) v = (int32_t)parse_int(b, &e, (int)c->r8, 32, 1);
-    else if (kind == 1) v = (uint32_t)parse_int(b, &e, (int)c->r8, 32, 0);
-    else if (kind == 2) v = parse_int(b, &e, (int)c->r8, 64, 1);
-    else if (kind == 3) v = parse_int(b, &e, (int)c->r8, 64, 0);
-    else d = parse_dbl(b, &e);
+    uint32_t v = (uint32_t)parse_int(b, &e, (int)c->r8, 32, sign);
     if (c->rdx) *(const wch**)c->rdx = w + (e - b);
-    if (kind == 4) RETD(c, d);
-    else RET(c, kind < 2 ? (uint64_t)(uint32_t)v : (uint64_t)v);
+    RET(c, (uint64_t)v);
 }
-static void h_wcstol(y0_ctx* c) { wparse(c, 0); }
-static void h_wcstoul(y0_ctx* c) { wparse(c, 1); }
+static void h_wcstol(y0_ctx* c) { wparse(c, 1); }
+static void h_wcstoul(y0_ctx* c) { wparse(c, 0); }
 
-int k32_cp_a2w(uint32_t cp, const char* s, int n, uint16_t* out, int cap);
-int k32_cp_w2a(uint32_t cp, const uint16_t* s, int n, char* out, int cap);
-int k32_cp_lead(uint32_t cp, uint8_t b);
 static int crt_w2a(const wch* s, int n, char* out, int cap) {
-    if (crt_cp) return k32_cp_w2a(crt_cp, s, n, out, cap);
     if (n < 0) n = (int)wlen(s) + 1;
     for (int i = 0; i < n; i++) if (s[i] > 255) return -1;
     if (!out) return n;
@@ -1220,9 +1172,6 @@ static void h_div(y0_ctx* c) {
 }
 static void h_ldiv(y0_ctx* c) { h_div(c); }
 
-const char* k32_locale_lookup(const char* name, uint32_t* lcid, uint32_t* acp, const char** lang, const char** ctry, const char** dec, const char** thou);
-int k32_cp_valid(uint32_t cp);
-static char crt_dec = '.';
 
 typedef struct { int32_t sec, min, hour, mday, mon, year, wday, yday, isdst; } wtm;
 static void to_wtm(const struct tm* t, wtm* w) { *w = (wtm){ t->tm_sec, t->tm_min, t->tm_hour, t->tm_mday, t->tm_mon, t->tm_year, t->tm_wday, t->tm_yday, t->tm_isdst }; }
@@ -1240,17 +1189,16 @@ static int tm_conv(int64_t t, wtm* out, int local) {
 static void h__gmtime64(y0_ctx* c) { RET(c, c->rcx && !tm_conv(*(int64_t*)c->rcx, &tm_buf, 0) ? &tm_buf : NULL); }
 static void h__gmtime64_s(y0_ctx* c) { RET(c, c->rcx && c->rdx ? tm_conv(*(int64_t*)c->rdx, (wtm*)c->rcx, 0) : 22); }
 static void h__localtime64_s(y0_ctx* c) { RET(c, c->rcx && c->rdx ? tm_conv(*(int64_t*)c->rdx, (wtm*)c->rcx, 1) : 22); }
-static void mk(y0_ctx* c, int gm, int bits) {
+static void h__mkgmtime64(y0_ctx* c) {
     if (!c->rcx) { t_errno = 22; RET(c, -1); return; }
     wtm* w = (wtm*)c->rcx;
     struct tm t;
     from_wtm(w, &t);
-    time_t r = gm ? timegm(&t) : mktime(&t);
+    time_t r = timegm(&t);
     if (r == (time_t)-1) { RET(c, (uint64_t)-1); return; }
     to_wtm(&t, w);
-    RET(c, bits == 32 ? (uint64_t)(uint32_t)(int32_t)r : (uint64_t)(int64_t)r);
+    RET(c, (uint64_t)(int64_t)r);
 }
-static void h__mkgmtime64(y0_ctx* c) { mk(c, 1, 64); }
 static void asctime_into(char* b, const wtm* w) {
     static const char* d[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
     static const char* m[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
@@ -1267,26 +1215,18 @@ static uint16_t win_mode(const struct stat* st) {
     m |= (uint16_t)((m & 0x1c0) >> 3 | (m & 0x1c0) >> 6);
     return m;
 }
-static void fill_stat(uint8_t* b, const struct stat* st, int big_size, int big_time) {
+static void fill_stat(uint8_t* b, const struct stat* st) {
     uint32_t dev = 2;
     uint16_t mode = win_mode(st);
     int16_t nlink = 1;
-    memset(b, 0, !big_time ? 36 : !big_size ? 48 : 56);
+    memset(b, 0, 48);
     memcpy(b, &dev, 4);
     memcpy(b + 6, &mode, 2);
     memcpy(b + 8, &nlink, 2);
     memcpy(b + 16, &dev, 4);
     int64_t a = st->st_atimespec.tv_sec, m = st->st_mtimespec.tv_sec, cr = st->st_birthtimespec.tv_sec;
-    if (!big_time) {
-        int32_t sz = (int32_t)st->st_size, a3 = (int32_t)a, m3 = (int32_t)m, c3 = (int32_t)cr;
-        memcpy(b + 20, &sz, 4); memcpy(b + 24, &a3, 4); memcpy(b + 28, &m3, 4); memcpy(b + 32, &c3, 4);
-    } else if (!big_size) {
-        int32_t sz = (int32_t)st->st_size;
-        memcpy(b + 20, &sz, 4); memcpy(b + 24, &a, 8); memcpy(b + 32, &m, 8); memcpy(b + 40, &cr, 8);
-    } else {
-        int64_t sz = st->st_size;
-        memcpy(b + 24, &sz, 8); memcpy(b + 32, &a, 8); memcpy(b + 40, &m, 8); memcpy(b + 48, &cr, 8);
-    }
+    int32_t sz = (int32_t)st->st_size;
+    memcpy(b + 20, &sz, 4); memcpy(b + 24, &a, 8); memcpy(b + 32, &m, 8); memcpy(b + 40, &cr, 8);
 }
 static int stat_path(const char* p, struct stat* st) {
     char hp[1024];
@@ -1299,16 +1239,15 @@ static int stat_path(const char* p, struct stat* st) {
     if (HN_WITHOUT_TURN(stat(hp, st))) { seterr(errno); return -1; }
     return 0;
 }
-static void stat_any(y0_ctx* c, int wide, int bs, int bt) {
+static void h__stat64i32(y0_ctx* c) {
     if (!c->rcx || !c->rdx) { t_errno = 22; RET(c, (uint32_t)-1); return; }
     char p[1024];
-    if (wide) w2n((const wch*)c->rcx, p, sizeof p); else snprintf(p, sizeof p, "%s", (cs)c->rcx);
+    snprintf(p, sizeof p, "%s", (cs)c->rcx);
     struct stat st;
     if (stat_path(p, &st)) { RET(c, (uint32_t)-1); return; }
-    fill_stat((uint8_t*)c->rdx, &st, bs, bt);
+    fill_stat((uint8_t*)c->rdx, &st);
     RET(c, 0);
 }
-static void h__stat64i32(y0_ctx* c) { stat_any(c, 0, 0, 1); }
 static void h__wassert(y0_ctx* c) {
     char m[512], f[512];
     w2n((const wch*)c->rcx, m, sizeof m);

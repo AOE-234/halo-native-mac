@@ -227,7 +227,7 @@ impl Canvas<'_> {
         self.list_foot(hints, index, count);
     }
     /// The signs below a list, and how far down it is.
-    fn list_foot(&mut self, mut hints: Vec<Hint>, index: usize, count: usize) {
+    pub(super) fn list_foot(&mut self, mut hints: Vec<Hint>, index: usize, count: usize) {
         if count > LINES {
             hints.push((Press::Shoulders, "", "Page"));
         }
@@ -446,7 +446,7 @@ impl Canvas<'_> {
         let room = self.room;
         self.top("Settings", "They count from the next match.");
         for (i, setting) in Setting::ALL.into_iter().enumerate() {
-            let row = r(LEFT, TOP + i as f64 * 80., 780, 69);
+            let row = r(LEFT, TOP + i as f64 * 72., 780, 62);
             let arrows = (!setting.is_held()).then_some([Zone::Adjust(i, -1), Zone::Adjust(i, 1)]);
             let value = room.setting_value(setting);
             self.line_item(row, Zone::Row(i), setting.name(), &value, arrows);
@@ -466,8 +466,9 @@ impl Canvas<'_> {
             Setting::FieldOfView => {
                 "A larger number shows more at the edges, and everything a little smaller. Some games keep their own when the screen is shared."
             }
-            Setting::Volume => {
-                "How loud the games are. Your Mac’s own volume stays as it is. You can change this in a match too: press Start."
+            Setting::Volume => &super::match_pages::about_volume(&room.sound),
+            Setting::Sound => {
+                "Automatic uses the TV or monitor Halo is on, or the Mac if it has no speakers. If you hear nothing, choose Mac’s speakers. Headphones, AirPods, and connected speakers always come first."
             }
             Setting::MoreVariants => {
                 "Standard shows the rules and layouts most people know. All installed shows every one there is."
@@ -556,18 +557,15 @@ impl Canvas<'_> {
         }
         self.live_pad(r(868, TOP + 72., 620, 300));
         let scope = room.scope_tip();
-        let (menu, view) = match room.party.seats.get(i) {
-            Some(s) => (s.device.menu_name(), s.device.view_name()),
-            None => ("Menu", "View"),
+        let device = room.party.seats.get(i).map(|s| &s.device);
+        let menu = device.map_or("Menu", |d| d.menu_name());
+        let ends = match device.map_or(Some("View"), |d| d.printed(Button::View)) {
+            Some(view) => format!("Holding {view} and {menu} for two seconds ends the match."),
+            None => "Choose “Return to lobby” to end the match.".into(),
         };
         let tips = [
             ("Scope and grenades", scope),
-            (
-                "The menu in a match",
-                format!(
-                    "{menu} opens it. Holding {view} and {menu} for two seconds ends the match."
-                ),
-            ),
+            ("The menu in a match", format!("{menu} opens it. {ends}")),
         ];
         for (i, (title, text)) in tips.into_iter().enumerate() {
             let y = 546. + i as f64 * 128.;
@@ -581,12 +579,20 @@ impl Canvas<'_> {
             self.describe(r(868, y, 620, 124), format!("{title}. {text}"));
         }
         self.hints(&[
-            (Press::Yes, "Return", "Change"),
+            (
+                Press::Yes,
+                "Return",
+                match room.current().is_some_and(|zone| room.needs_hold(zone)) {
+                    true => "Hold",
+                    false => "Change",
+                },
+            ),
             (Press::Shoulders, "Tab", "Player"),
             (Press::Back, "Esc", "Back"),
         ]);
     }
-    /// What this player's controller does at this moment, so that a change can be felt at once.
+    /// What this player's controller does at this moment, as it comes from the controller: the settings on this page
+    /// (inverting, swapping, dead zone, sensitivity) change nothing in the drawing.
     fn live_pad(&mut self, area: Rect) {
         let room = self.room;
         let i = room.seat.min(3);
@@ -632,7 +638,9 @@ impl Canvas<'_> {
             .enumerate()
         {
             let x = area.x + 24. + i as f64 * 296.;
-            let name = device.and_then(|d| d.printed(button)).unwrap_or(usual);
+            let Some(name) = device.map_or(Some(usual), |d| d.printed(button)) else {
+                continue;
+            };
             let y = area.y + 260.;
             label(name, r(x, y, 50, 30), bold(22), SECONDARY);
             let track = r(x + 56., y + 9., 216, 12);

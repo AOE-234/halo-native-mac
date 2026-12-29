@@ -1,103 +1,56 @@
 //! The one private folder that belongs to this app. Forge maps, films and the menu's settings are looked for there and
-//! nowhere else. Halo Couch's folders are refused, because they hold the user's saves; the game's folder is only read.
+//! nowhere else. Halo Couch's folders are refused, because they hold the player's saves; the game's folder is only read.
 //! `hn-mcc`'s `Folders` has the same rules for the game itself.
 use crate::{
-    Creations, ENGINES, Ended, LaunchRequest, Layout, MatchPlan, Options, SavedChoice, Shelves,
+    Creations, ENGINES, Ended, LaunchRequest, Layout, MatchPlan, Memory, Options, Remembered,
+    Since, lock_file, memory::Preferences,
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
-    fs, io,
+    collections::HashSet,
+    ffi::CStr,
+    fs::{self, TryLockError},
+    io::{self, Write},
     path::{Component, Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+mod films;
+mod progress;
+mod write;
+pub use films::Film;
+use films::films_in;
+pub use progress::{Made, Progress};
+pub(crate) use progress::{left_over_note, made, noted, of_mission};
+use write::staged;
+pub(crate) use write::{Part, real_folder, replace};
 
 /// Whoever has one of these beside or above it is Halo Couch, or a copy of it.
 const HALO_COUCH: &str = "Halo Couch.app";
 const LOBBY: &str = "Lobby.json";
+/// Who has a lock on this one may write [`LOBBY`].
+const TURN: &str = "Settings.lock";
+/// So long a program waits for that, and its picture with it.
+const PATIENCE: Duration = Duration::from_millis(500);
+/// The controllers that were used without a cable.
+const CONTROLLERS: &str = "Controllers.json";
 /// What a match leaves for the lobby.
 const LEFT: &str = "Seats.json";
 /// The checkpoints that matches keep, `GAME-MAP.save`, each with what is known about it beside it, `GAME-MAP.json`.
 const SAVES: &str = "Saved games";
-
+/// Below it: those that made room for another match's, `GAME-MAP-DATE.save` and `.json`. See [`crate::Checkpoints`].
+pub(crate) const OLDER: &str = "older";
 /// Both folders without symbolic links.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Places {
     private: PathBuf,
     game: PathBuf,
-}
-
-/// A saved film of one game.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Film {
-    pub game: String,
-    pub name: String,
-    pub file: PathBuf,
-}
-
-/// A mission that was left at a checkpoint.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Progress {
-    pub game: String,
-    pub map: i32,
-    pub insertion: i32,
-    pub mission: i32,
-    pub players: usize,
-    pub difficulty: i32,
-    pub skulls: u64,
-    /// The mission was finished afterwards, so nobody wants to go on with it.
-    #[serde(default)]
-    pub finished: bool,
-}
-impl Progress {
-    /// What to keep beside a checkpoint of this match. `None` when it has none to keep.
-    pub fn of(request: &LaunchRequest) -> Option<Self> {
-        Some(Self {
-            game: request.game.clone(),
-            map: request.map.filter(|_| request.mode == Some(1))?,
-            insertion: request.insertion,
-            mission: request.mission,
-            players: request.players.len(),
-            difficulty: request.difficulty,
-            skulls: request.skulls,
-            finished: false,
-        })
-    }
-    /// `GAME-MAP`.
-    pub fn name(&self) -> String {
-        format!("{}-{}", self.game, self.map)
-    }
-}
-
-/// The form of Halo Couch's `Lobby.json`, with more in it.
-#[derive(Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Preferences {
-    options: Options,
-    selection: SavedChoice,
-    /// The last choice in every other game.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    games: HashMap<String, SavedChoice>,
-    #[serde(default, skip_serializing_if = "nothing")]
-    shelves: Shelves,
-    /// The page about macOS's questions was read.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    set_up: bool,
-}
-fn nothing(shelves: &Shelves) -> bool {
-    *shelves == Shelves::default()
-}
-
-/// What the menu knew when it was closed.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Memory {
-    pub options: Options,
-    pub selection: Option<SavedChoice>,
-    pub games: HashMap<String, SavedChoice>,
-    pub shelves: Shelves,
-    /// The page about macOS's questions was read.
-    pub set_up: bool,
+    /// There are settings that this run could not read. Nothing takes their place before they have another name.
+    unread: Arc<AtomicBool>,
 }
 
 /// The path without symbolic links, whose last parts may not exist yet.
@@ -116,6 +69,13 @@ fn resolve(path: &Path) -> io::Result<PathBuf> {
 
 /// Such as `Dec 24, 20:15:03`, in this Mac's time zone.
 fn date(when: SystemTime) -> String {
+    local_time(when, c"%b %e, %H:%M:%S").replace("  ", " ")
+}
+/// Such as `2026-12-24-201503`, for a file's name.
+pub(crate) fn stamp(when: SystemTime) -> String {
+    local_time(when, c"%Y-%m-%d-%H%M%S")
+}
+fn local_time(when: SystemTime, form: &CStr) -> String {
     let seconds = when
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as libc::time_t);
@@ -124,17 +84,12 @@ fn date(when: SystemTime) -> String {
     let n = unsafe {
         let mut parts: libc::tm = std::mem::zeroed();
         libc::localtime_r(&seconds, &mut parts);
-        libc::strftime(
-            out.as_mut_ptr().cast(),
-            out.len(),
-            c"%b %e, %H:%M:%S".as_ptr(),
-            &parts,
-        )
+        libc::strftime(out.as_mut_ptr().cast(), out.len(), form.as_ptr(), &parts)
     };
-    String::from_utf8_lossy(&out[..n]).replace("  ", " ")
+    String::from_utf8_lossy(&out[..n]).into_owned()
 }
 
-fn written(meta: &fs::Metadata) -> SystemTime {
+pub(crate) fn written(meta: &fs::Metadata) -> SystemTime {
     meta.modified().unwrap_or(UNIX_EPOCH)
 }
 
@@ -151,7 +106,7 @@ impl Places {
         if resolved.starts_with(&game) || game.starts_with(&resolved) {
             return Err("The private folder and the game’s folder are inside each other.".into());
         }
-        // A link counts even when it leads nowhere: the user's saves stay there after the app itself has moved.
+        // A link counts even when it leads nowhere: the player's saves stay there after the app itself has moved.
         if resolved
             .ancestors()
             .any(|f| f.join(HALO_COUCH).symlink_metadata().is_ok())
@@ -165,6 +120,7 @@ impl Places {
         Ok(Self {
             private: resolved,
             game,
+            unread: Arc::default(),
         })
     }
     pub fn private(&self) -> &Path {
@@ -225,7 +181,7 @@ impl Places {
         found.into_iter().map(|(_, film)| film).collect()
     }
 
-    /// Where a mission's checkpoint is kept. `name` is `GAME-MAP`.
+    /// Where a mission's checkpoint is kept. `name` is `GAME-MAP`, or [`Progress::file`].
     pub fn saved_game(&self, name: &str) -> PathBuf {
         self.private.join(SAVES).join(format!("{name}.save"))
     }
@@ -235,35 +191,67 @@ impl Places {
         fs::create_dir_all(&folder).map_err(|e| format!("{SAVES}: {e}"))?;
         replace(&folder.join(format!("{}.json", progress.name())), progress)
     }
-    /// The missions to go on with, the one played last first.
+    /// The missions to go on with, each once, the one played last first.
     pub fn progress(&self) -> Vec<Progress> {
-        let mut found = Vec::new();
-        for item in entries(&self.private.join(SAVES)) {
-            let path = item.path();
-            // `DirEntry::metadata` does not follow a link, so a link is not a file here.
-            let small = item
-                .metadata()
-                .is_ok_and(|m| m.is_file() && m.len() < 1 << 16);
-            if !small || path.extension().is_none_or(|e| e != "json") {
-                continue;
+        let saves = self.private.join(SAVES);
+        let older = checkpoints(&saves.join(OLDER));
+        let all: Vec<_> = checkpoints(&saves)
+            .into_iter()
+            .chain(older.iter().cloned())
+            .collect();
+        // Whoever began a mission anew and left at once wants the checkpoint that made room for it. If that one is as short,
+        // the same is true of it, and so on to the first.
+        let (mut short, mut found): (Vec<_>, Vec<_>) = all
+            .iter()
+            .cloned()
+            .partition(|(_, progress)| progress.is_short());
+        // But not one from before the mission was finished, or a run by mistake would keep it open for ever.
+        let finished = |of: &Progress| {
+            let note = saves.join(format!("{}.json", of.file()));
+            let note = of.finished.then(|| fs::symlink_metadata(note).ok());
+            note.flatten().map(|meta| written(&meta))
+        };
+        short.retain(|(when, short)| {
+            !all.iter()
+                .any(|(_, other)| other.name() == short.name() && finished(other) > Some(*when))
+        });
+        // In the place of one that somebody has gone on from is what became of it.
+        for item in &mut short {
+            for _ in 0..all.len() {
+                let next = all.iter().find(|(_, other)| {
+                    other.from.is_some()
+                        && other.from == item.1.older
+                        && other.name() == item.1.name()
+                });
+                let Some(next) = next else { break };
+                item.clone_from(next);
             }
-            let read = fs::read(&path).ok();
-            let Some(progress) =
-                read.and_then(|bytes| serde_json::from_slice::<Progress>(&bytes).ok())
-            else {
-                continue;
-            };
-            let save = self.saved_game(&progress.name());
-            let there = fs::symlink_metadata(&save).ok().filter(|m| m.is_file());
-            let fits = ENGINES.contains(&progress.game.as_str())
-                && path.file_stem().is_some_and(|s| *s == *progress.name())
-                && (1..=4).contains(&progress.players);
-            if let Some(meta) = there.filter(|m| m.len() > 0 && fits && !progress.finished) {
-                found.push((written(&meta), progress));
-            }
+        }
+        found.extend(short.into_iter().rev());
+        let mut seen = HashSet::new();
+        // A finished one does not hide what others have not finished.
+        found.retain(|(_, progress)| !progress.finished && seen.insert(progress.name()));
+        for (when, progress) in &mut found {
+            let longer = older.iter().any(|(_, other)| {
+                let same = other.name() == progress.name() && !other.finished;
+                same && other.time() / 2 > progress.time()
+            });
+            progress.instead = longer.then(|| local_time(*when, c"%b %d, %H:%M"));
         }
         found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.map.cmp(&b.1.map)));
         found.into_iter().map(|(_, progress)| progress).collect()
+    }
+
+    /// The controllers of earlier evenings. A file that is damaged or not there is an empty list: it only helps the page
+    /// that shows them.
+    pub fn remembered(&self) -> Vec<Remembered> {
+        let bytes = fs::read(self.private.join(CONTROLLERS)).ok();
+        bytes
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+    pub fn remember_controllers(&self, kept: &[Remembered]) -> Result<(), String> {
+        replace(&self.private.join(CONTROLLERS), &kept)
     }
 
     /// For a match that ends: who sat where, and how it ended.
@@ -279,95 +267,172 @@ impl Places {
         serde_json::from_slice(&bytes).ok()
     }
 
-    /// The menu's settings and last choices. A damaged file is set aside under another name, never lost.
+    /// Gives the settings that cannot be read another name. If that fails they stay where they are, and
+    /// [`Self::remember_changes`] writes nothing. Only for who has the [`Self::settings_turn`].
+    fn settings_aside(&self) -> bool {
+        let path = self.private.join(LOBBY);
+        let aside = (0..100)
+            .map(|n| match n {
+                0 => format!("{LOBBY}.bad"),
+                n => format!("{LOBBY}.bad{n}"),
+            })
+            .map(|name| self.private.join(name))
+            .find(|p| p.symlink_metadata().is_err());
+        let kept = aside.is_some_and(|to| fs::rename(&path, to).is_ok());
+        self.unread.store(!kept, Relaxed);
+        kept
+    }
+    /// The menu's settings and last choices. A damaged file is set aside under another name, never lost, and what can still
+    /// be read of it counts.
     pub fn recall(&self) -> (Memory, Option<String>) {
         let path = self.private.join(LOBBY);
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return (Memory::default(), None);
+        let mut turn = None;
+        loop {
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    return (Memory::default(), None);
+                }
+                // It stays where it is until something is to be saved: the next start may be able to read it.
+                Err(e) => {
+                    self.unread.store(true, Relaxed);
+                    return (Memory::default(), Some(format!("{LOBBY}: {e}")));
+                }
+            };
+            if let Ok(p) = serde_json::from_slice::<Preferences>(&bytes) {
+                return (p.into(), None);
             }
-            Err(e) => return (Memory::default(), Some(format!("{LOBBY}: {e}"))),
-        };
-        match serde_json::from_slice::<Preferences>(&bytes) {
-            Ok(p) => {
-                let memory = Memory {
-                    options: p.options,
-                    selection: Some(p.selection),
-                    games: p.games,
-                    shelves: p.shelves,
-                    set_up: p.set_up,
-                };
-                (memory, None)
+            // Once more when it is our turn: somebody else may have mended it.
+            let Some(turn) = &turn else {
+                turn = Some(self.settings_turn());
+                continue;
+            };
+            let mended = Preferences::mended(&bytes);
+            // In its place, or the next one to look would find no settings at all.
+            let new = mended.as_ref().map(|readable| staged(&path, readable));
+            let ready = turn.is_ok() && new.as_ref().is_none_or(|new| new.is_ok());
+            let kept = ready && self.settings_aside();
+            self.unread.store(!kept, Relaxed);
+            if let Some(Ok(new)) = new.filter(|_| kept) {
+                let _ = new.place();
             }
-            Err(_) => {
-                let aside = (0..100)
-                    .map(|n| match n {
-                        0 => format!("{LOBBY}.bad"),
-                        n => format!("{LOBBY}.bad{n}"),
-                    })
-                    .map(|name| self.private.join(name))
-                    .find(|p| !p.exists());
-                let kept = aside.is_some_and(|to| fs::rename(&path, to).is_ok());
-                let words = if kept {
+            let words = match (kept, &mended) {
+                (true, Some(_)) => {
+                    "Some of the menu’s settings were damaged and reset. A copy was kept."
+                }
+                (true, None) => {
                     "The menu’s settings were damaged. A copy was kept. Using the defaults."
-                } else {
-                    "The menu’s settings are damaged. Using the defaults."
-                };
-                (Memory::default(), Some(words.into()))
+                }
+                (false, _) => {
+                    "The menu’s settings are damaged. What you change now will not be saved."
+                }
+            };
+            let memory = mended.map_or_else(Memory::default, Memory::from);
+            return (memory, Some(words.into()));
+        }
+    }
+
+    /// Whoever writes the settings has to have this from reading them to replacing them. Free again when it is dropped.
+    /// Nobody keeps it for longer than writing one small file takes.
+    fn settings_turn(&self) -> Result<fs::File, String> {
+        let failed = |e: io::Error| format!("{TURN}: {e}");
+        let file = lock_file(&self.private.join(TURN)).map_err(failed)?;
+        let began = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(TryLockError::WouldBlock) if began.elapsed() < PATIENCE => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err("Another part of Halo was saving just then. Your next change will save this too.".into());
+                }
+                // A disk that knows no locks. There it is as it always was.
+                Err(TryLockError::Error(_)) => return Ok(file),
             }
         }
     }
 
-    /// Keeps the settings and the choices.
+    /// Keeps the settings and the choices, all of them.
     pub fn remember(&self, plan: &MatchPlan, set_up: bool) -> Result<(), String> {
-        let kept = Preferences {
-            options: plan.options.clone(),
-            selection: plan.saved(),
-            games: plan.recent.clone(),
-            shelves: plan.shelves.clone(),
-            set_up,
+        self.remember_changes(plan, set_up, &mut Since::default())
+    }
+    /// Keeps what was changed here, and leaves everything else in the file as it is now. If that fails, the next call
+    /// tries it again. Never in place of settings that nobody could read.
+    pub fn remember_changes(
+        &self,
+        plan: &MatchPlan,
+        set_up: bool,
+        since: &mut Since,
+    ) -> Result<(), String> {
+        let mine = Preferences::of(plan, set_up);
+        if since.0.as_ref() == Some(&mine) {
+            return Ok(());
+        }
+        let path = self.private.join(LOBBY);
+        let _turn = self.settings_turn()?;
+        let mut there = None;
+        let known = match fs::read(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.unread.store(false, Relaxed);
+                true
+            }
+            _ if self.unread.load(Relaxed) => false,
+            old => {
+                there = old.ok().and_then(|b| serde_json::from_slice(&b).ok());
+                there.is_some()
+            }
         };
-        replace(&self.private.join(LOBBY), &kept)
+        let named = |e: &dyn std::fmt::Display| format!("{LOBBY}: {e}");
+        let there: Option<Preferences> = there;
+        let all = match there.zip(since.0.as_ref()) {
+            Some((there, since)) => there.with_changes(since, &mine).map_err(|e| named(&e))?,
+            None => mine.clone(),
+        };
+        // On the disk before the old file gives up its name. On a full disk the next start would find no settings at all.
+        let new = staged(&path, &all)?;
+        if !known && !self.settings_aside() {
+            return Err(
+                "The settings file that is there cannot be read, and stays as it is.".into(),
+            );
+        }
+        new.place().map_err(|e| named(&e))?;
+        since.0 = Some(mine);
+        Ok(())
     }
 }
-
-/// The new file replaces the old one in one step.
-fn replace(path: &Path, value: &impl Serialize) -> Result<(), String> {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
-    let part = path.with_file_name(format!("{name}.part"));
-    fs::write(&part, bytes)
-        .and_then(|()| fs::rename(&part, path))
-        .map_err(|e| format!("{name}: {e}"))
+/// The saved games in this folder that somebody can go on with, newest first, each with when it was made.
+fn checkpoints(folder: &Path) -> Vec<(SystemTime, Progress)> {
+    let mut found = Vec::new();
+    for item in entries(folder) {
+        let save = item.path();
+        let there = item.metadata().ok().filter(|m| m.is_file() && m.len() > 0);
+        let stem = save.file_stem().and_then(|s| s.to_str());
+        let (Some(meta), Some(stem)) = (there, stem) else {
+            continue;
+        };
+        if save.extension().is_none_or(|e| e != "save") {
+            continue;
+        }
+        let Some(mut progress) = noted(&save) else {
+            continue;
+        };
+        let name = progress.name();
+        if of_mission(stem, &name) {
+            progress.older = Some(stem.into());
+        } else if stem != name {
+            continue;
+        }
+        if ENGINES.contains(&progress.game.as_str()) && (1..=4).contains(&progress.players) {
+            found.push((written(&meta), progress));
+        }
+    }
+    found.sort_by_key(|(when, _)| std::cmp::Reverse(*when));
+    found
 }
 
 fn entries(folder: &Path) -> impl Iterator<Item = fs::DirEntry> {
     fs::read_dir(folder).into_iter().flatten().flatten()
-}
-
-fn films_in(folder: &Path, game: &str, depth: usize, found: &mut Vec<(SystemTime, Film)>) {
-    for item in entries(folder) {
-        let path = item.path();
-        // Links are neither: a film may not lead out of the private folder.
-        let Ok(meta) = item.metadata() else { continue };
-        if meta.is_dir() && depth > 0 {
-            films_in(&path, game, depth - 1, found);
-        } else if meta.is_file()
-            && meta.len() > 0
-            && path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("film"))
-        {
-            let when = written(&meta);
-            let film = Film {
-                game: game.into(),
-                name: format!("Film · {}", date(when)),
-                file: path,
-            };
-            found.push((when, film));
-        }
-    }
 }
 
 /// `GAME-MAP`, if this is the name of a layout that was saved for one.

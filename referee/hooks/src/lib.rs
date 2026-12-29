@@ -18,7 +18,7 @@
 //! | `HN_REFEREE_SHOT_TICKS` | ticks whose picture is saved, such as `300,900,1500`, rising and before the end |
 //!
 //! **Pictures do not pass through any of the nine places.** Whoever builds the program for recordings hands them over
-//! with [`hn_referee_wants_frame`] and [`hn_referee_frame`]. The app the user gets has neither.
+//! with [`hn_referee_wants_frame`] and [`hn_referee_frame`]. The app the player gets has neither.
 //!
 //! A hook may run on any thread that holds the turn. The state's lock is never held while game code runs.
 #[cfg(not(target_arch = "aarch64"))]

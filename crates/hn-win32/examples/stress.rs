@@ -302,6 +302,5 @@ fn main() {
             if right { "right" } else { "WRONG" }
         );
     });
-    game::remove_folders();
     exit(i32::from(!right));
 }

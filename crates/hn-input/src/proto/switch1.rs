@@ -416,6 +416,7 @@ impl Driver for Switch1 {
         !self.line.is_empty() || self.buzz.busy()
     }
     fn seat(&mut self, player: Option<usize>, _: &mut Out) {
+        self.buzz.quiet();
         let ask = Ask::Command(LIGHTS, vec![lights(player)]);
         // One that is on its way already stays, or its answer would count for this one.
         let sent = usize::from(self.sent.is_some());
@@ -680,8 +681,8 @@ mod tests {
             })[1],
             2 * strength(0.98) as u8 + 1
         );
-        survives_anything(|| Box::new(Switch1::new(0x2009, true)));
-        survives_anything(|| Box::new(Switch1::new(0x2006, false)));
+        survives_anything(&[], Switch1::new(0x2009, true));
+        survives_anything(&[], Switch1::new(0x2006, false));
     }
 
     #[test]

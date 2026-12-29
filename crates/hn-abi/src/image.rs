@@ -1,6 +1,6 @@
 //! What the converter writes beside the converted code of one DLL, and what the loader makes of it.
 //!
-//! Everything else (sections, relocations, imports, start values) hn-image reads from the user's own file when it loads it.
+//! Everything else (sections, relocations, imports, start values) hn-image reads from the player's own file when it loads it.
 //! `include/hn_abi.h` has the two C structures.
 use crate::GuestFn;
 use std::ffi::{CStr, c_char};

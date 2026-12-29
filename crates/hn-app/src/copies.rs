@@ -41,10 +41,8 @@ pub fn known_uploads(file: &Path) -> HostResult<Vec<Upload>> {
     if !file.exists() {
         return Ok(vec![]);
     }
-    let text = String::from_utf8_lossy(
-        &std::fs::read(file).map_err(|e| HostError(format!("{}: {e}", file.display())))?,
-    )
-    .into_owned();
+    let bytes = std::fs::read(file).map_err(|e| HostError(format!("{}: {e}", file.display())))?;
+    let text = String::from_utf8_lossy(&bytes);
     let mut all = vec![];
     for line in text.lines() {
         let numbers: Vec<u32> = line

@@ -10,183 +10,16 @@
 use super::*;
 use hn_abi::pipeline::*;
 use hn_shaders::{dxbc::Stage, state, texts::TextShaders};
+use kinds::*;
 use list::{List, Named};
 use rules::Rules;
 
+mod kinds;
+
 /// The MDB file behind one archive fills up beyond this (docs/tried.md).
 const LIMIT: usize = 6_000;
-type Surface = (u32, u32);
-const FRAME: Surface = (87, 20);
-/// Without depth: what is drawn into small pictures, for the sun, shadows and water.
-const SMALL: Surface = (87, 0);
-/// The engine's last copy to the screen.
-const SCREEN: Surface = (28, 0);
-
-/// Color factors that single effects set by themselves, beside the engine's eight functions.
-const OWN: [(u32, u32, u32); 9] = [
-    (7, 2, 1),   // reflections and highlights, by what is already in the picture's alpha
-    (7, 1, 1),   // the same, as a mask
-    (8, 2, 1),   // by what is missing from it
-    (5, 2, 1),   // glass, plasma, sprites
-    (1, 3, 1),   // tinted glass, water
-    (1, 4, 1),   // shadows
-    (2, 5, 1),   // meters
-    (1, 5, 1),   // the motion sensor's fading
-    (10, 15, 5), // flashes
-];
-
-#[derive(Clone, Copy, PartialEq)]
-enum Factors {
-    /// The engine's eight functions.
-    Engine,
-    /// And [`OWN`].
-    Own,
-    /// And any that these effects could make of theirs: flashes and filters over the whole view set the factors and the
-    /// operation one by one, so what was there before stays.
-    Any,
-}
-struct Kind {
-    /// Which effects, by the start of their names.
-    names: &'static [&'static str],
-    /// Vertex shaders beside the one in the table. Those whose signature does not match are left out.
-    vertices: &'static [usize],
-    /// Write masks of draws that blend.
-    masks: &'static [u32],
-    factors: Factors,
-    surfaces: &'static [Surface],
-}
-/// `psh.bin` and the last three of `fx.bin`, which have no names.
-const PLAIN: &str = "plain";
-/// The shaders of transparent surfaces. The maps' tags give most of their pairs, but recorded draws have the same shaders
-/// with other functions.
-const SURFACE: &str = "surface";
-const PARTICLE: &str = "particle";
-/// The nameless ones again, with every vertex shader that fits.
-const WITH_ANY: &str = "nameless";
-const EVERY: [usize; 65] = {
-    let mut all = [0; 65];
-    let mut i = 0;
-    while i < all.len() {
-        all[i] = i;
-        i += 1;
-    }
-    all
-};
-const KINDS: [Kind; 14] = [
-    Kind {
-        names: &[WITH_ANY],
-        vertices: &EVERY,
-        masks: &[7],
-        factors: Factors::Engine,
-        surfaces: &[FRAME],
-    },
-    Kind {
-        names: &[PARTICLE],
-        vertices: &[2, 3, 4],
-        masks: &[7, 15],
-        factors: Factors::Engine,
-        surfaces: &[FRAME],
-    },
-    Kind {
-        names: &[SURFACE],
-        vertices: &[37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47],
-        masks: &[7],
-        factors: Factors::Engine,
-        surfaces: &[FRAME],
-    },
-    Kind {
-        names: &["env_spec_light"],
-        vertices: &[20, 21],
-        masks: &[7, 8, 15],
-        factors: Factors::Own,
-        surfaces: &[FRAME],
-    },
-    Kind {
-        names: &["env_"],
-        vertices: &[],
-        masks: &[7, 8, 15],
-        factors: Factors::Own,
-        surfaces: &[FRAME],
-    },
-    Kind {
-        names: &["model_shadow"],
-        vertices: &[33],
-        masks: &[7],
-        factors: Factors::Own,
-        surfaces: &[FRAME, SMALL],
-    },
-    Kind {
-        names: &["model_", "active_camouflage"],
-        vertices: &[25, 26, 27, 28, 29, 30, 31],
-        masks: &[7],
-        factors: Factors::Engine,
-        surfaces: &[FRAME],
-    },
-    Kind {
-        names: &["eff_"],
-        vertices: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 24, 35, 36],
-        masks: &[7],
-        factors: Factors::Engine,
-        surfaces: &[FRAME],
-    },
-    Kind {
-        names: &[
-            "transparent_water_bumpmap",
-            "shadow_convolve",
-            "sun_glow_convolve",
-        ],
-        vertices: &[0, 24, 35, 36],
-        masks: &[7, 15],
-        factors: Factors::Own,
-        surfaces: &[FRAME, SMALL],
-    },
-    Kind {
-        names: &["transparent_"],
-        vertices: &[
-            34, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
-        ],
-        masks: &[7],
-        factors: Factors::Own,
-        surfaces: &[FRAME],
-    },
-    Kind {
-        names: &["screen_flash"],
-        vertices: &[35, 36],
-        masks: &[7],
-        factors: Factors::Any,
-        surfaces: &[FRAME],
-    },
-    Kind {
-        names: &["screen_effect"],
-        vertices: &[0],
-        masks: &[7],
-        factors: Factors::Any,
-        surfaces: &[FRAME],
-    },
-    Kind {
-        names: &["screen_", "hud_", "sun_glow_draw", "widget_"],
-        vertices: &[24, 35, 36, 64],
-        masks: &[7, 15],
-        factors: Factors::Own,
-        // The motion sensor is drawn into a small picture (b51670).
-        surfaces: &[FRAME, SMALL],
-    },
-    Kind {
-        names: &[PLAIN],
-        vertices: &[
-            0, 2, 12, 24, 32, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 60, 64,
-        ],
-        masks: &[7, 8, 15],
-        factors: Factors::Own,
-        surfaces: &[FRAME, SMALL, SCREEN],
-    },
-];
-fn kind(name: &str) -> Result<&'static Kind> {
-    KINDS
-        .iter()
-        .find(|k| k.names.iter().any(|n| name.starts_with(n)))
-        .ok_or_else(|| format!("{name}: an effect of no known kind").into())
-}
+/// Pipelines of the first list (`rules.rs`).
+const FIRST: usize = 9_152;
 
 /// Direct3D 9 had one set of factors. For alpha the engine takes the alpha form of each.
 fn target(factors: Option<(u32, u32, u32)>, write_mask: u32) -> BlendTarget {
@@ -210,10 +43,71 @@ fn target(factors: Option<(u32, u32, u32)>, write_mask: u32) -> BlendTarget {
     }
 }
 
+/// Glass with a picture in it. The engine always takes vertex shader 48, which also hands on the place in the light map.
+/// For a piece without a light map it gives it layout 0, which has none (c19e2b).
+const GLASS: (&str, usize, u32) = ("transparent_glass_diffuse", 48, 0);
+
+/// The kinds of pieces the rules were made for: class of the shader, kind of the vertices, and whether there is a light
+/// map. Another kind may ask for a pair of shader and layout that is not listed, and that would end the match.
+const LEVEL: [(&[u8; 4], bool); 8] = [
+    (b"scex", false),
+    (b"schi", false),
+    (b"senv", false),
+    (b"senv", true),
+    (b"sgla", false), // [`GLASS`]
+    (b"sgla", true),
+    (b"sotr", false),
+    (b"swat", false),
+];
+const MODELS: [&[u8; 4]; 9] = [
+    b"scex", b"schi", b"senv", b"sgla", b"smet", b"soso", b"sotr", b"spla", b"swat",
+];
+fn has_a_rule((class, vertices, light_map): generic::Piece) -> bool {
+    match vertices {
+        0 => LEVEL.contains(&(&class, light_map)),
+        4 => !light_map && MODELS.contains(&&class),
+        _ => false,
+    }
+}
+/// Looks at every piece of every map, and stops at a kind that has no rule.
+fn pieces(maps: &Path) -> Result<BTreeMap<generic::Piece, usize>> {
+    let mut all = BTreeMap::new();
+    for entry in fs::read_dir(maps)? {
+        let path = entry?.path();
+        if path.extension().is_none_or(|s| s != "map") {
+            continue;
+        }
+        let map = fs::read(&path)?;
+        if !map.starts_with(b"daeh") {
+            continue;
+        }
+        let found = generic::pieces(&map).map_err(|e| format!("{}: {e}", path.display()))?;
+        // Only the menu's map has a level with nothing in it.
+        if !path.ends_with("ui.map") && found.keys().all(|(_, vertices, _)| *vertices != 0) {
+            return Err(format!("{}: no pieces of the level", path.display()).into());
+        }
+        for (piece, n) in found {
+            if !has_a_rule(piece) {
+                let (class, vertices, light_map) = piece;
+                let class = String::from_utf8_lossy(&class);
+                return Err(format!(
+                    "{}: {n} pieces of a kind with no rule: {class}, vertices {vertices}, light map: {light_map}",
+                    path.display()
+                )
+                .into());
+            }
+            *all.entry(piece).or_default() += n;
+        }
+    }
+    Ok(all)
+}
+
 struct Live<'a> {
     rules: &'a Rules,
     code: BTreeMap<ShaderId, Dxbc<'a>>,
     list: BTreeMap<PipelineDesc, String>,
+    /// [`GLASS`] without a light map. Kept apart and written last, so that the archives before it stay as they are.
+    glass: BTreeMap<PipelineDesc, String>,
 }
 impl Live<'_> {
     fn add(
@@ -249,6 +143,17 @@ impl Live<'_> {
         };
         state::check(&desc)?;
         state::elements(&desc, &self.code[&vs])?;
+        if (name, vertex) == (GLASS.0, GLASS.1) {
+            let mut desc = desc.clone();
+            desc.input_layout = self.rules.layouts[&GLASS.2].clone();
+            // The pixel shader for a piece with a light map cannot do without.
+            if state::elements_drawn(&desc, &self.code[&vs], Some(&self.code[&pixel])).is_ok() {
+                let n = self.glass.len();
+                self.glass
+                    .entry(state::canonical(&PipelineDesc::Render(Box::new(desc))))
+                    .or_insert_with(|| format!("{name}_no_light_map/{n}"));
+            }
+        }
         let n = self.list.len();
         self.list
             .entry(state::canonical(&PipelineDesc::Render(Box::new(desc))))
@@ -360,14 +265,16 @@ fn write(dir: &Path, source: &str, part: &[Named], pack: &Pack) -> Result<()> {
 }
 
 /// The archives to make: folder, what is in it, its pipelines. The recorded draws that no rule gives come first. Whoever
-/// packs them expects a folder `recorded` and any number of `rules-NNN`, none of them empty.
+/// packs them expects a folder `recorded` and any number of `rules-NNN`, none of them empty. No archive has pipelines of
+/// two lists.
 fn parts<'a>(
     rest: &'a [Named],
-    rules: &'a [Named],
+    rules: &[&'a [Named]],
     limit: usize,
 ) -> impl Iterator<Item = (String, &'static str, &'a [Named])> {
     let rest = rest.chunks(limit).map(|part| ("Recorded draws", part));
-    let rules = rules.chunks(limit).map(|part| {
+    let rules = rules.iter().flat_map(move |list| list.chunks(limit));
+    let rules = rules.map(|part| {
         let source = "Map tags, effect table, shader switches and the engine's states";
         (source, part)
     });
@@ -381,9 +288,17 @@ fn parts<'a>(
 }
 
 /// HALO1, BOOT (with the recorded draws/h1 and texts/h1), PROBES (the archive's `texts.bin`), WORK: writes WORK/recorded
-/// and WORK/rules-NNN, of at most 6,000 pipelines each, and WORK/startup.texts, every text the engine compiles.
+/// and WORK/rules-NNN, of at most 6,000 pipelines each, WORK/startup.texts, every text the engine compiles, and
+/// WORK/left-out.tsv, what the rules leave out. WORK/kept has what the first list alone has: `list.json` beside PROBES.
 pub fn build(root: &Path, boot: &Path, probes: &Path, work: &Path) -> Result<()> {
     let mut texts = TextShaders::read(&fs::read(probes)?)?;
+    // bf6b94 of halo1.dll compiles these nine, makes an input layout with each (CreateInputLayout) and lets it go. None
+    // becomes a vertex shader, so none is ever drawn with.
+    let layouts = texts.shaders().map(|code| Ok(Dxbc::parse(code)?.id));
+    let layouts = layouts.collect::<Result<BTreeSet<_>>>()?;
+    if layouts.len() != 9 {
+        return Err(format!("{} texts for input layouts", layouts.len()).into());
+    }
     let asked = asked::read(&boot.join("texts/h1"), &mut texts)?;
     println!(
         "{} compiled shader variants in the startup table",
@@ -404,6 +319,12 @@ pub fn build(root: &Path, boot: &Path, probes: &Path, work: &Path) -> Result<()>
     }
     let mut maps = generic::Surfaces::new();
     generic::maps(&root.join("maps"), &variants, &mut maps)?;
+    let pieces = pieces(&root.join("maps"))?;
+    println!(
+        "{} pieces of {} kinds, all with a rule",
+        pieces.values().sum::<usize>(),
+        pieces.len()
+    );
     let mut live = Live {
         rules: &rules,
         code: classic
@@ -411,6 +332,7 @@ pub fn build(root: &Path, boot: &Path, probes: &Path, work: &Path) -> Result<()>
             .map(|(id, b)| Ok((*id, Dxbc::parse(b)?)))
             .collect::<Result<_>>()?,
         list: BTreeMap::new(),
+        glass: BTreeMap::new(),
     };
     for s in maps.values().flatten().copied().collect::<BTreeSet<_>>() {
         // Each tag asks for a stream that the kind has.
@@ -455,7 +377,7 @@ pub fn build(root: &Path, boot: &Path, probes: &Path, work: &Path) -> Result<()>
     for a in &asked {
         add(&mut pack, &a.code)?;
     }
-    let scene = scene::build(&rules, &families, &asked, &pack)?;
+    let mut scene = scene::build(&rules, &families, &asked, &pack)?;
 
     let seen = recorded(&boot.join("draws/h1"), &mut pack)?;
     let (mut follow, mut wrong, mut rest) = (0, vec![], vec![]);
@@ -466,7 +388,10 @@ pub fn build(root: &Path, boot: &Path, probes: &Path, work: &Path) -> Result<()>
             }
             PipelineDesc::Compute(_) => false,
         };
-        if live.list.contains_key(desc) || scene.list.contains_key(desc) {
+        if [&live.list, &live.glass, &scene.list]
+            .iter()
+            .any(|l| l.contains_key(desc))
+        {
             follow += 1;
         } else if ours || scene.answers_for(desc) {
             wrong.push(desc);
@@ -480,7 +405,7 @@ pub fn build(root: &Path, boot: &Path, probes: &Path, work: &Path) -> Result<()>
     println!(
         "{} shaders without a name, {} classic and {} Anniversary pipelines by rule; {follow} recorded draws follow, {} do not; {} others",
         plain.len(),
-        live.list.len(),
+        live.list.len() + live.glass.len(),
         scene.list.len(),
         wrong.len(),
         rest.len()
@@ -513,77 +438,47 @@ pub fn build(root: &Path, boot: &Path, probes: &Path, work: &Path) -> Result<()>
     }
     let mut all = live.list;
     all.extend(scene.list);
-    let all: Vec<_> = all
-        .into_iter()
-        .map(|(desc, name)| Named { name, desc })
-        .collect();
-    for (folder, source, part) in parts(&rest, &all, LIMIT) {
+    let bound = left_out::bound(all.keys().chain(live.glass.keys()).chain(seen.keys()));
+    left_out::bare_shapes(bound, &mut scene.left_out);
+    let first: List = serde_json::from_slice(&fs::read(probes.with_file_name("list.json"))?)?;
+    if first.pipelines.len() != FIRST {
+        return Err(format!("{} in the first list", first.pipelines.len()).into());
+    }
+    for code in texts.shaders() {
+        add(&mut pack, code)?;
+    }
+    let no_draw = scene::never(&families);
+    let never = |desc: &PipelineDesc| match desc {
+        PipelineDesc::Render(r) if layouts.contains(&r.vs) => {
+            Some("a text that only makes an input layout (bf6b94)")
+        }
+        _ => no_draw(desc),
+    };
+    let kept = first::left(
+        first.pipelines.into_iter().map(|p| (p.name, p.desc)),
+        &all.keys()
+            .chain(live.glass.keys())
+            .chain(seen.keys())
+            .collect(),
+        |id| first::own_depth(&pack, id),
+        never,
+        &mut scene.left_out,
+    )?;
+    println!("{} of the first list kept", kept.len());
+    left_out::write(&work.join("left-out.tsv"), &scene.left_out)?;
+    let named = |list: BTreeMap<_, _>| -> Vec<_> {
+        let one = |(desc, name)| Named { name, desc };
+        list.into_iter().map(one).collect()
+    };
+    let (all, last) = (named(all), named(live.glass));
+    for (folder, source, part) in parts(&rest, &[&all, &last], LIMIT) {
         write(&work.join(folder), source, part, &pack)?;
     }
+    let source = "What only the first list has";
+    write(&work.join("kept"), source, &named(kept), &pack)?;
     fs::write(work.join("startup.texts"), texts.write())?;
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn alpha_takes_the_alpha_form() {
-        let t = target(Some((9, 3, 1)), 15);
-        assert_eq!((t.src_alpha, t.dst_alpha, t.op_alpha), (7, 5, 1));
-        assert!(t.enable && !target(None, 7).enable);
-    }
-    #[test]
-    fn many_recorded_draws_go_into_more_archives() {
-        let named = |n: u32| -> Vec<_> {
-            let one = |i: u32| Named {
-                name: i.to_string(),
-                desc: PipelineDesc::Compute(ComputeDesc {
-                    cs: ShaderId([i as u8; 16]),
-                }),
-            };
-            (0..n).map(one).collect()
-        };
-        let folders = |rest, rules| -> Vec<_> {
-            parts(&named(rest), &named(rules), 3)
-                .map(|(folder, source, part)| (folder, source == "Recorded draws", part.len()))
-                .collect()
-        };
-        let part = |folder: &str, recorded, n| (folder.to_owned(), recorded, n);
-        assert_eq!(
-            folders(4, 5),
-            [
-                part("recorded", true, 3),
-                part("rules-000", true, 1),
-                part("rules-001", false, 3),
-                part("rules-002", false, 2),
-            ]
-        );
-        // With a rule for every draw there is still a first folder.
-        assert_eq!(
-            folders(0, 4),
-            [part("recorded", false, 3), part("rules-000", false, 1)]
-        );
-    }
-    #[test]
-    fn the_motion_sensor_has_no_depth() -> Result<()> {
-        for name in ["screen_clr_const", "hud_meters", "widget_sprite"] {
-            assert_eq!(kind(name)?.surfaces, [FRAME, SMALL]);
-        }
-        Ok(())
-    }
-    #[test]
-    fn kinds_by_the_longest_name() -> Result<()> {
-        assert_eq!(kind("env_spec_light_flat")?.vertices, [20, 21]);
-        assert!(kind("env_spec_lm_flat")?.vertices.is_empty());
-        assert!(kind("model_shadow")?.surfaces.contains(&SMALL));
-        assert!(!kind("model_mask_none")?.surfaces.contains(&SMALL));
-        assert!(
-            kind("transparent_water_bumpmap_convolution")?
-                .surfaces
-                .contains(&SMALL)
-        );
-        assert!(kind("something").is_err());
-        Ok(())
-    }
-}
+mod tests;

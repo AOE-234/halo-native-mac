@@ -47,8 +47,8 @@ fn words(gpu: &mut Gpu, words: &[u32]) -> Res<u64> {
 
 impl Core {
     /// The third step's description in place of a draw with a hull or domain shader, and the pipelines of the first two.
-    /// Refuses all that are not lit smoke, by name.
-    pub(super) fn lit(&self, desc: &PipelineDesc) -> Res<Option<(PipelineDesc, Lit)>> {
+    /// Without the latter if one of them was not built ahead. Refuses all that are not lit smoke, by name.
+    pub(super) fn lit(&self, desc: &PipelineDesc) -> Res<Option<(PipelineDesc, Option<Lit>)>> {
         let PipelineDesc::Render(r) = desc else {
             return Ok(None);
         };
@@ -66,26 +66,35 @@ impl Core {
             .ok_or("lit smoke without an input layout")?
             .what
             .input_layout()?;
-        let step = |desc| -> Res<Ready> {
-            let (pipeline, binding) = self.find(&desc)?;
+        let step = |one| -> Res<Option<Ready>> {
+            let Some((pipeline, binding)) = self.find(&one, desc)? else {
+                return Ok(None);
+            };
             let slots = (0..32)
                 .filter(|n| binding.first.vertex_slots >> n & 1 == 1)
                 .map(|n| (n as usize, layout.slot(n)))
                 .collect();
-            Ok(Ready {
+            Ok(Some(Ready {
                 pipeline,
                 first: Arc::new(Layout::new(&binding.first)),
                 pixel: None,
                 binding,
                 slots,
                 lit: None,
-            })
+            }))
         };
-        let lit = Lit {
-            capture: step(lit_particles::capture(r))?,
-            expand: step(lit_particles::expand())?,
-            projects,
-            indirect: self.bindings.lit_indirect(),
+        let steps = (
+            step(lit_particles::capture(r))?,
+            step(lit_particles::expand())?,
+        );
+        let lit = match steps {
+            (Some(capture), Some(expand)) => Some(Lit {
+                capture,
+                expand,
+                projects,
+                indirect: self.bindings.lit_indirect(),
+            }),
+            _ => None,
         };
         Ok(Some((lit_particles::draw(r), lit)))
     }
@@ -118,17 +127,25 @@ impl Core {
         }
     }
 
-    /// An encoder that is ready for one of the kernels, with what the game bound for `stage` and with `ours`.
-    fn kernel(&mut self, stage: usize, step: &Ready, ours: &[(usize, u64)]) -> Res<ComputeEncoder> {
+    /// An encoder that is ready for one of the kernels, with what the game bound for `stage` and with `ours`. `None` if
+    /// something else is bound there and the smoke is left out.
+    fn kernel(
+        &mut self,
+        stage: usize,
+        step: &Ready,
+        ours: &[(usize, u64)],
+    ) -> Res<Option<ComputeEncoder>> {
         let e = self.gpu.compute()?;
-        self.use_stage(stage, &step.first, MTLStages::Dispatch, false)?;
+        self.use_views(stage, &step.first, MTLStages::Dispatch, false)?;
         if stage == VS {
             self.use_vertices(step, MTLStages::Dispatch)?;
         } else if let Some((o, ..)) = &self.state.indices {
             self.gpu
                 .access(&o.what.buffer()?.hazard, MTLStages::Dispatch, false);
         }
-        let tables = self.stage_tables(stage, &step.first)?;
+        let Some(tables) = self.stage_tables(stage, &step.first)? else {
+            return Ok(None);
+        };
         // SAFETY: the archive keeps it alive, and this is a compute pipeline: it was asked for with a `ComputeDesc`.
         e.setComputePipelineState(unsafe {
             step.pipeline
@@ -139,12 +156,13 @@ impl Core {
         self.set_table(CS, tables);
         self.set_addresses(CS, ours);
         e.setArgumentTable(Some(&self.gpu.tables[CS]));
-        Ok(e)
+        Ok(Some(e))
     }
 
-    /// Steps 1 and 2 of `call`. Gives step 3's numbers: one copy for each of the game's triangles.
+    /// Steps 1 and 2 of `call`. Gives step 3's numbers: one copy for each of the game's triangles, or none if the smoke is
+    /// left out.
     pub(super) fn expand(&mut self, call: Call) -> Res<Call> {
-        let ready = self.pipeline(self.state.topology)?;
+        let ready = self.ready.clone().ok_or("patches without a pipeline")?;
         let lit = ready.lit.as_ref().ok_or("patches that are no lit smoke")?;
         if !call.indexed || call.indirect.is_some() {
             return Err("lit smoke without an index buffer".into());
@@ -163,16 +181,19 @@ impl Core {
             indexed: false,
             indirect: None,
         };
+        let nothing = Call {
+            instances: 0,
+            ..next
+        };
         if patches == 0 {
-            return Ok(next);
+            return Ok(nothing);
         }
         // The numbers may be known to the GPU alone, so the kernel reads them.
         let (indices, wide) = {
-            let (o, format, offset) = self
-                .state
-                .indices
-                .as_ref()
-                .ok_or("an indexed draw without an index buffer")?;
+            let Some((o, format, offset)) = &self.state.indices else {
+                self.not_drawn("an indexed draw without an index buffer".into())?;
+                return Ok(nothing);
+            };
             let b = o.what.buffer()?;
             let (_, each) = index_kind(*format)?;
             let from = *offset as usize + call.start as usize * each;
@@ -201,6 +222,9 @@ impl Core {
                 (AT_CAPTURED, captured.gpu),
             ],
         )?;
+        let Some(capture) = capture else {
+            return Ok(nothing);
+        };
         let input = Hazard::default();
         self.gpu.access(&input, MTLStages::Dispatch, true);
         capture.dispatchThreads_threadsPerThreadgroup(size(SHAPE, copies), size(SHAPE, 4));
@@ -232,6 +256,10 @@ impl Core {
                 (AT_PARTS, address),
             ],
         )?;
+        // Step 1 wrote into fresh memory that nobody reads then.
+        let Some(expand) = expand else {
+            return Ok(nothing);
+        };
         self.gpu.access(&input, MTLStages::Dispatch, false);
         self.smoke = Hazard::default();
         self.gpu.access(&self.smoke, MTLStages::Dispatch, true);

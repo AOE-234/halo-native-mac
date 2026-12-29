@@ -58,9 +58,81 @@ const GOOD_FOR: u64 = COUNTER_PER_SECOND / 1000;
 /// `mach_absolute_time` without the call: 24 million a second since this Mac started, sleep not counted. The same tick,
 /// but within a nanosecond of a tick's edge it may be the one next to it, because the processor's two counters are no
 /// closer than that.
-/// `rdtsc` and `QueryPerformanceCounter` both come from it, as they do on Windows.
+/// `rdtsc` and `QueryPerformanceCounter` both come from it, so they agree. `GetTickCount` and `timeGetTime` here do count
+/// sleep ([`tick_count_ms`]), so after one they are apart from these two by the time slept. (On Windows the counter
+/// counts sleep too.)
 #[inline]
 pub fn uptime_ticks() -> u64 {
+    TICKS.now(mac_ticks)
+}
+
+/// One of the game's clocks. It leaves out the time in which a match that was loaded ahead waited to be played.
+///
+/// One number says all, so that nobody reads half of a change: with [`STANDS`] it is what the clock shows while it stands
+/// still, and without it how long it has stood still altogether.
+struct GameClock(AtomicU64);
+const STANDS: u64 = 1 << 63;
+impl GameClock {
+    const fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+    /// `mac` reads the Mac's clock. If the game's clock stood still and went on meanwhile, both are read again: a thread can
+    /// be stopped between the two for as long as the match waits.
+    #[inline(always)]
+    fn now(&self, mac: impl Fn() -> u64) -> u64 {
+        let mut state = self.0.load(Acquire);
+        loop {
+            if state & STANDS != 0 {
+                return state & !STANDS;
+            }
+            let mac = mac();
+            match self.0.load(Acquire) {
+                same if same == state => return mac.wrapping_sub(state),
+                other => state = other,
+            }
+        }
+    }
+    fn stand(&self, still: bool, mac: u64) {
+        let state = self.0.load(Relaxed);
+        if still == (state & STANDS != 0) {
+            return;
+        }
+        let other = mac.saturating_sub(state & !STANDS);
+        self.0
+            .store(if still { other | STANDS } else { other }, Release);
+    }
+}
+static TICKS: GameClock = GameClock::new();
+/// Nanoseconds, without and with the time in which the Mac slept.
+static UPTIME: GameClock = GameClock::new();
+static ALL: GameClock = GameClock::new();
+
+/// Stops every clock that the game measures time by, and the limits of its waits, or lets them go on from there. The date
+/// is not one of them. One thread at a time, with the turn.
+pub fn stand_still(still: bool) {
+    TICKS.stand(still, mac_ticks());
+    // SAFETY: only read a clock.
+    let [uptime, all] = [libc::CLOCK_UPTIME_RAW, libc::CLOCK_MONOTONIC]
+        .map(|clock| unsafe { clock_gettime_nsec_np(clock) });
+    UPTIME.stand(still, uptime);
+    ALL.stand(still, all);
+}
+
+/// How far the clock for timers and the limits of waits is. It stands with the game's other clocks ([`stand_still`]), so
+/// a timer that is kept with it is not over when a match that waited goes on.
+pub fn timer_clock() -> std::time::Duration {
+    std::time::Duration::from_nanos(k32_uptime_ns())
+}
+
+/// The clock for the limits of waits, in nanoseconds. For the borrowed C.
+#[unsafe(no_mangle)]
+extern "C" fn k32_uptime_ns() -> u64 {
+    // SAFETY: only reads a clock.
+    UPTIME.now(|| unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) })
+}
+
+#[inline(always)]
+fn mac_ticks() -> u64 {
     let count = processor_counter();
     let compared = COMPARED.load(Acquire);
     let asleep = ASLEEP.load(Relaxed);
@@ -76,11 +148,58 @@ pub fn uptime_ticks() -> u64 {
 /// More of [`COUNTER_PER_SECOND`] than the two counters' edges are apart.
 const EDGE: u64 = 4;
 
+/// The processor's counter before and after a reading of macOS' clock.
+#[derive(Clone, Copy)]
+struct Pair {
+    before: u64,
+    ticks: u64,
+    after: u64,
+}
+impl Pair {
+    /// The fewest and the most ticks that the counter can be ahead. The same number if all of it was in one tick and
+    /// away from its edges.
+    fn ahead(&self) -> (i64, i64) {
+        let than_macos = |count| in_uptime_ticks(count) as i64 - self.ticks as i64;
+        (
+            than_macos(self.before - EDGE),
+            than_macos(self.after + EDGE),
+        )
+    }
+}
+/// How often the clocks are compared at most. At full speed the second or third time is exact.
+const TRIES: usize = 8;
+
+/// How many ticks the counter is ahead, if that can be told, and the last reading. On a slow core, on battery or in a
+/// hot Mac, no reading may fit into a tick, however often it is tried, and the game must never stand still for that.
+/// The number `known` from before is as good then: the Mac either slept much longer than such a reading takes, or not.
+#[inline(always)]
+fn compare(known: Option<i64>, mut read: impl FnMut() -> Pair) -> (Option<i64>, Pair) {
+    let mut pair = read();
+    for _ in 1..TRIES {
+        let (fewest, most) = pair.ahead();
+        if fewest == most {
+            break;
+        }
+        pair = read();
+    }
+    let (fewest, most) = pair.ahead();
+    let ahead = match fewest == most {
+        true => Some(fewest),
+        // One that takes longer than this may be one in which the Mac has slept: then both numbers fit.
+        false => known
+            .filter(|_| most - fewest < in_uptime_ticks(GOOD_FOR) as i64)
+            .filter(|known| (fewest..=most).contains(known)),
+    };
+    (ahead, pair)
+}
+
 /// Asks macOS, and notes how far apart the two clocks are.
 #[cold]
 #[inline(never)]
 fn compare_clocks() -> u64 {
     let last = COMPARED.load(Acquire);
+    // Only used if nobody has changed `COMPARED` until it is written below.
+    let known = (last != NEVER && last != BUSY).then(|| ASLEEP.load(Relaxed) as i64);
     let frequency: u64;
     // SAFETY: reads a register that every program may read.
     unsafe {
@@ -90,29 +209,31 @@ fn compare_clocks() -> u64 {
         // SAFETY: only reads a clock.
         return unsafe { mach_absolute_time() };
     }
-    loop {
+    let (ahead, Pair { ticks, after, .. }) = compare(known, || {
         let before = processor_counter();
         // SAFETY: only reads a clock. It waits for the instruction before it; the next one gets a fence of its own.
         let ticks = unsafe { mach_absolute_time() };
         // SAFETY: only waits.
         unsafe { asm!("isb", options(nostack, preserves_flags)) };
         let after = processor_counter();
-        // All in one tick and away from its edges, or the difference is not exact.
-        if in_uptime_ticks(before - EDGE) != in_uptime_ticks(after + EDGE) {
-            continue;
+        Pair {
+            before,
+            ticks,
+            after,
         }
-        // Whoever compared meanwhile knows it better.
-        if last != BUSY
-            && COMPARED
-                .compare_exchange(last, BUSY, Acquire, Relaxed)
-                .is_ok()
-        {
-            fence(Release);
-            ASLEEP.store(in_uptime_ticks(before).wrapping_sub(ticks), Relaxed);
-            COMPARED.store(after, Release);
-        }
-        return ticks;
+    });
+    // Whoever compared meanwhile knows it better. If it cannot be told, macOS is asked again the next time.
+    if let Some(ahead) = ahead
+        && last != BUSY
+        && COMPARED
+            .compare_exchange(last, BUSY, Acquire, Relaxed)
+            .is_ok()
+    {
+        fence(Release);
+        ASLEEP.store(ahead as u64, Relaxed);
+        COMPARED.store(after, Release);
     }
+    ticks
 }
 
 /// The counter of `QueryPerformanceCounter`.
@@ -122,9 +243,9 @@ fn counter() -> u64 {
 }
 
 /// What `GetTickCount64` counts. `GetTickCount` and `timeGetTime` are its low half.
-pub(crate) fn tick_count_ms() -> u64 {
+pub fn tick_count_ms() -> u64 {
     // SAFETY: only reads a clock.
-    unsafe { clock_gettime_nsec_np(libc::CLOCK_MONOTONIC) / 1_000_000 }
+    ALL.now(|| unsafe { clock_gettime_nsec_np(libc::CLOCK_MONOTONIC) }) / 1_000_000
 }
 
 fn realtime() -> libc::timespec {
@@ -412,6 +533,53 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_slow_core_never_holds_the_game_up() {
+        // Nothing fits into one tick of 41.7 ns: a comparison takes 140. The counter is 5000 ticks ahead.
+        let mut tries = 0;
+        let mut slow = |known| {
+            tries = 0;
+            compare(known, || {
+                tries += 1;
+                assert!(tries < 1000, "it never gives up");
+                let before = 1_000_000 * tries;
+                Pair {
+                    before,
+                    ticks: in_uptime_ticks(before + 100) - 5000,
+                    after: before + 140,
+                }
+            })
+            .0
+        };
+        assert_eq!(slow(None), None, "no guess");
+        assert_eq!(slow(Some(5000)), Some(5000));
+        assert_eq!(slow(Some(4000)), None, "the Mac slept since");
+        // The Mac falls asleep in the middle of a reading, for a minute.
+        let minute = 60 * COUNTER_PER_SECOND;
+        let asleep = || Pair {
+            before: minute,
+            ticks: in_uptime_ticks(minute) - 5000,
+            after: 2 * minute,
+        };
+        assert_eq!(
+            compare(Some(5000), asleep).0,
+            None,
+            "ahead by a minute more"
+        );
+        // One that fits is taken at once.
+        let mut tries = 0;
+        let (ahead, _) = compare(Some(9), || {
+            tries += 1;
+            // 1,000 ticks are 41,666.7 ns, so this lies in the middle of the next one.
+            Pair {
+                before: 41_680,
+                ticks: 990,
+                after: 41_695,
+            }
+        });
+        assert_eq!((tries, ahead), (1, Some(10)));
+    }
+
     /// Every reading lies between macOS' own just before and just after it. Next to a tick's edge, and only there, it may
     /// be one tick outside.
     #[test]
@@ -466,6 +634,46 @@ mod tests {
             unsafe { asm!("isb") };
             assert!(before <= ours + 1 && ours <= raw() + 1);
         }
+    }
+
+    #[test]
+    fn a_game_clock_leaves_out_the_time_it_stood() {
+        let clock = GameClock::new();
+        let at = |mac| clock.now(|| mac);
+        assert_eq!(at(1000), 1000);
+        clock.stand(true, 1100);
+        // Said twice it is the same.
+        clock.stand(true, 1500);
+        assert_eq!((at(1200), at(9000)), (1100, 1100));
+        clock.stand(false, 9000);
+        clock.stand(false, 9500);
+        assert_eq!((at(9000), at(9010)), (1100, 1110));
+        clock.stand(true, 9100);
+        clock.stand(false, 9200);
+        assert_eq!(at(9200), 1200);
+    }
+
+    /// The match waits and goes on while a thread is between its two looks.
+    #[test]
+    fn a_wait_in_the_middle_of_a_reading_is_left_out_once() {
+        let clock = GameClock::new();
+        let looks = std::cell::Cell::new(0);
+        let now = clock.now(|| {
+            looks.set(looks.get() + 1);
+            if looks.get() > 1 {
+                return 9010;
+            }
+            clock.stand(true, 1100);
+            clock.stand(false, 9000);
+            1050
+        });
+        assert_eq!((now, looks.get()), (1110, 2));
+        // It begins to stand still: what the clock shows then, not a moment before.
+        let now = clock.now(|| {
+            clock.stand(true, 9100);
+            9050
+        });
+        assert_eq!(now, 1200);
     }
 
     /// A reading handed to another thread is never later than that thread's next one.

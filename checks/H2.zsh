@@ -8,7 +8,7 @@ fi
 cd ${0:A:h:h}
 before=$(reports)
 export PATH="$HOME/.cargo/bin:$PATH"
-B=${HN_BUILD:-./build}
+B=${HN_BUILD:-$HOME/Desktop/Projects/halo-native/build}
 H=$B/h2
 T=$B/h2-3
 export CARGO_TARGET_DIR=$T/target CARGO_BUILD_JOBS=9 CARGO_NET_OFFLINE=true

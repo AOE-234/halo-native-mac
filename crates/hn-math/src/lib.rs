@@ -1,9 +1,10 @@
-//! Numbers: the 22 maths functions Halo 3 imports from Windows' C runtime, and Intel's reciprocal estimates.
+//! Numbers: the 22 maths functions that the games import from Windows' C runtime, and Intel's reciprocal estimates.
 //!
-//! The functions are ported from musl 1.2.3 (MIT), which today's app also uses (docs/plan.md 1.7). The same bits as
-//! today's app matter more than the last digit: a different last digit makes games drift apart. So every step that the
-//! C compiler fuses for Arm is written out here as [`fused`]. **Do not simplify the arithmetic**, and do not swap in a
-//! library that is "just as accurate".
+//! The functions are ported from musl 1.2.3 (MIT). Today's app uses Wine's, which is musl's for most but changed for
+//! `sinf`, `cosf`, `asinf` and `acosf`: **for these four our last digit sometimes differs from today's app** (measured
+//! against its recording, 27 December 2026). The same bits matter more than the last digit: a different last digit
+//! makes games drift apart. So every step that the C compiler fuses for Arm is written out here as [`fused`]. **Do not
+//! simplify the arithmetic**, and do not swap in a library that is "just as accurate".
 //!
 //! Everything here is meant to run with `FPCR.AH` = 1, as all game threads do, and leaves that setting alone.
 #![warn(clippy::undocumented_unsafe_blocks)]

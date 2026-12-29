@@ -74,8 +74,6 @@ static void h_GetEnvironmentVariableA(y0_ctx* c) {
     if (env_get((const char*)c->rcx, v, sizeof v) < 0) { SETERR(203); RET(c, 0); return; }
     RET(c, ret_str_a(v, (char*)c->rdx, (uint32_t)c->r8));
 }
-void k32_expand_env(const char* in, char* out, size_t cap);
-int k32_getenv(const char* name, char* out, size_t cap) { return env_get(name, out, cap); }
 void k32_setenv(const char* name, const char* val) { env_set(name, val); }
 char* k32_env_strings(void) {
     pthread_mutex_lock(&env_m);
@@ -90,34 +88,6 @@ char* k32_env_strings(void) {
     return b;
 }
 const char* k32_cmdline(void) { return cmdline_a; }
-void k32_expand_env(const char* in, char* out, size_t cap) {
-    size_t o = 0;
-    for (const char* p = in; *p && o + 1 < cap;) {
-        if (*p == '%') {
-            const char* e = strchr(p + 1, '%');
-            if (e && e > p + 1) {
-                char name[256], v[4096];
-                snprintf(name, sizeof name, "%.*s", (int)(e - p - 1), p + 1);
-                if (env_get(name, v, sizeof v) >= 0) {
-                    size_t l = strlen(v);
-                    if (o + l >= cap) l = cap - o - 1;
-                    memcpy(out + o, v, l);
-                    o += l;
-                    p = e + 1;
-                    continue;
-                }
-                size_t l = (size_t)(e - p);
-                if (o + l >= cap) l = cap - o - 1;
-                memcpy(out + o, p, l);
-                o += l;
-                p = e;
-                continue;
-            }
-        }
-        out[o++] = *p++;
-    }
-    out[o] = 0;
-}
 static void* env_block(int wide) {
     pthread_mutex_lock(&env_m);
     size_t total = 2;

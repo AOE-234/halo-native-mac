@@ -1,9 +1,9 @@
 //! The few calls of Apple's Audio Unit interface that playing sound takes.
 //!
 //! One unit pulls from one [`Ring`]. [`Kind::Speakers`] is the Mac's current output device; macOS moves it along when
-//! headphones come or go. [`Kind::Offline`] is Apple's unit without a device: it goes through the same code and
+//! headphones come or go. While [`device::wanted`] names a device, it is that one, and stays there. [`Kind::Offline`] is Apple's unit without a device: it goes through the same code and
 //! formats, but only when asked, and nothing can be heard.
-use crate::{clock, ring::Ring};
+use crate::{clock, device, ring::Ring};
 use hn_abi::{HostError, HostResult};
 use std::{
     ffi::c_void,
@@ -150,6 +150,8 @@ const MOST_FRAMES: u32 = 14;
 const RENDER_CALLBACK: u32 = 23;
 /// `kAudioDevicePropertyBufferFrameSize`, which the output unit passes on to its device.
 const DEVICE_BUFFER: u32 = code(b"fsiz");
+/// `kAudioOutputUnitProperty_CurrentDevice`
+const CURRENT_DEVICE: u32 = 2000;
 const GLOBAL: u32 = 0;
 const INPUT: u32 = 1;
 const OUTPUT: u32 = 2;
@@ -173,6 +175,7 @@ pub struct Unit {
     unit: AudioUnit,
     source: Box<Source>,
     kind: Kind,
+    device: u32,
     listening: bool,
     started: bool,
     rendered: u64,
@@ -211,10 +214,23 @@ pub struct Device {
     pub pull: u32,
 }
 
+/// Makes an output on the Mac's speakers. If the device that this app has chosen does not take it, the next one does.
+pub fn on_speakers<T>(open: impl Fn(Fresh) -> HostResult<T>) -> HostResult<T> {
+    loop {
+        let chosen = device::wanted();
+        match Fresh::new(Kind::Speakers).and_then(&open) {
+            Err(_) if chosen != 0 => device::refuse(chosen),
+            done => return done,
+        }
+    }
+}
+
 /// A unit that is made but not yet connected or started.
 pub struct Fresh {
     unit: AudioUnit,
     kind: Kind,
+    /// What [`device::wanted`] said.
+    device: u32,
 }
 
 impl Drop for Fresh {
@@ -228,9 +244,14 @@ impl Drop for Fresh {
 
 impl Fresh {
     pub fn new(kind: Kind) -> HostResult<Self> {
+        let device = match kind {
+            Kind::Speakers => device::wanted(),
+            Kind::Offline => 0,
+        };
         let what = ComponentDescription {
             kind: code(b"auou"),
             sub_type: code(match kind {
+                Kind::Speakers if device != 0 => b"ahal",
                 Kind::Speakers => b"def ",
                 Kind::Offline => b"genr",
             }),
@@ -250,7 +271,11 @@ impl Fresh {
                 "making the output",
             )?;
         }
-        Ok(Self { unit, kind })
+        let this = Self { unit, kind, device };
+        if device != 0 {
+            this.set(CURRENT_DEVICE, GLOBAL, &device, "choosing the output")?;
+        }
+        Ok(this)
     }
 
     fn get<T: Default>(&self, property: u32, scope: u32) -> HostResult<T> {
@@ -323,6 +348,7 @@ impl Fresh {
             unit,
             source,
             kind: self.kind,
+            device: self.device,
             listening: false,
             started: false,
             rendered: 0,
@@ -347,6 +373,16 @@ impl Unit {
     /// True once after the device or its format changed.
     pub fn take_device_changed(&self) -> bool {
         self.source.device_changed.swap(false, AcqRel)
+    }
+
+    /// Sound belongs to another device than when this was opened.
+    pub fn is_elsewhere(&self) -> bool {
+        self.kind == Kind::Speakers && self.device != device::wanted()
+    }
+
+    /// The device this app has chosen, 0 for the Mac's own.
+    pub fn chosen(&self) -> u32 {
+        self.device
     }
 
     /// [`Kind::Offline`] only: the next `frames` as Apple's unit gives them out.

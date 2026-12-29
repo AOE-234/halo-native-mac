@@ -533,16 +533,8 @@ fn watch(
             }
             continue;
         }
-        if s.leave.load(Acquire) {
-            note!("ending the match");
-            if paused {
-                game.send(Verb::Resume);
-            }
-            game.send(Verb::Leave);
-            leaving = Some(Instant::now());
-            continue;
-        }
-        let pause = s.pause.load(Acquire);
+        let leave = s.leave.load(Acquire);
+        let pause = s.pause.load(Acquire) && !leave;
         // Pausing waits until the map has loaded. Going on is always possible.
         if pause != paused && (!pause || s.loaded.load(Acquire)) {
             game.send(if pause { Verb::Pause } else { Verb::Resume });
@@ -550,6 +542,12 @@ fn watch(
         }
         if s.take_save_request() {
             game.send(Verb::SaveLayout);
+        }
+        // After that word the engine hands nothing over any more. A map that is being saved has a time limit of its own.
+        if leave && !s.is_saving() {
+            note!("ending the match");
+            game.send(Verb::Leave);
+            leaving = Some(Instant::now());
         }
     }
     match lock(&s.farewell).take() {

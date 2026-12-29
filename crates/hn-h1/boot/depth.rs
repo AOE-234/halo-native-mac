@@ -19,6 +19,12 @@ use std::collections::BTreeSet;
 /// What a pass draws into: colour formats by slot (0 is an empty one), and the depth format.
 type Targets = (Vec<u32>, u32);
 
+/// Whether CE's archives are whole: its first list has nine input signatures, all of them or, where the app has only
+/// `played` (bundle.zsh), none. Both have at least 129 draws of depth without stencil.
+fn whole(layouts: usize, count: usize) -> bool {
+    matches!(layouts, 0 | 9) && count >= 129
+}
+
 pub fn run(device: &Device, archive: &Archive, ce: bool) -> Res<usize> {
     let mut common = Vec::new();
     let mut count = 0;
@@ -68,9 +74,9 @@ pub fn run(device: &Device, archive: &Archive, ce: bool) -> Res<usize> {
         }
         common.push(Package::new(package.functions.clone(), entries)?);
     }
-    if ce && (layouts != 9 || count < 129) {
+    if ce && !whole(layouts, count) {
         return Err(format!(
-            "expected nine CE layout probes and at least 129 depth-only entries, saw {layouts} and {count}"
+            "expected nine or no CE layout probes and at least 129 depth-only entries, saw {layouts} and {count}"
         ));
     }
     let gpu = Gpu::new(device.clone(), ShapeList::for_packages(&common)?)?;
@@ -149,4 +155,11 @@ fn passes(
         }
     }
     Ok(2 << targets.len())
+}
+
+#[test]
+fn halo_ce_starts_with_and_without_its_first_list() {
+    // The app of 28 December 2026 refused the smaller package, and with it every match of Halo CE.
+    assert!(whole(0, 716) && whole(9, 129));
+    assert!(!whole(8, 716) && !whole(0, 128) && !whole(9, 0));
 }

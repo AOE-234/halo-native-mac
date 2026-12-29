@@ -11,12 +11,12 @@ use hn_turn::{Turns, adopt_thread};
 use hn_win32::{MappedFolder, Setup, Windows, install, provide};
 use std::{
     path::PathBuf,
-    sync::{Mutex, Once, PoisonError},
+    sync::{Barrier, Mutex, Once, PoisonError},
 };
 
 pub static TURNS: Turns = Turns::new();
 
-/// For this run alone. Whoever makes it removes it.
+/// For this run alone. All tests of a program use it, and it goes when the program ends: [`set_up`].
 pub fn user_folder() -> PathBuf {
     std::env::temp_dir().join(format!("hn-win32-{}", std::process::id()))
 }
@@ -24,8 +24,8 @@ pub fn user_folder() -> PathBuf {
 pub fn game_folder() -> PathBuf {
     std::env::temp_dir().join(format!("hn-win32-{}-game", std::process::id()))
 }
-/// For whoever is the last to use them.
-pub fn remove_folders() {
+/// Not while a test may still use them: macOS then refuses a new folder in there with "Invalid argument".
+extern "C" fn remove_folders() {
     for folder in [user_folder(), game_folder()] {
         let _ = std::fs::remove_dir_all(folder);
     }
@@ -64,6 +64,8 @@ pub fn set_up() {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
         hn_abi::install_fault_net();
+        // SAFETY: a function that stays, and only removes files.
+        unsafe { libc::atexit(remove_folders) };
         provide(D3D11);
         provide(NEW);
         let game_folder = game_folder();
@@ -136,10 +138,36 @@ impl Game {
 /// Runs `work` on this macOS thread as a game thread does: with the turn, a game stack and an environment block. One test
 /// after the other, also while one waits without the turn, because some count what is left behind.
 pub fn game(work: impl FnOnce(&Game)) {
-    const SIZE: usize = 0x4_0000;
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _this_one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     set_up();
+    on_a_game_thread(work);
+}
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+/// The same on two game threads at once, `rounds` times: both begin each round together. `work` gets its thread, 0 or 1,
+/// and the round.
+pub fn two_at_once(rounds: usize, work: impl Fn(&Game, usize, usize) + Sync) {
+    let _this_one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    set_up();
+    let together = Barrier::new(2);
+    std::thread::scope(|s| {
+        for me in 0..2 {
+            let (work, together) = (&work, &together);
+            s.spawn(move || {
+                on_a_game_thread(|g| {
+                    for round in 0..rounds {
+                        // Whoever waits for the other one may not keep the turn.
+                        TURNS.leave();
+                        together.wait();
+                        TURNS.enter();
+                        work(g, me, round);
+                    }
+                });
+            });
+        }
+    });
+}
+fn on_a_game_thread(work: impl FnOnce(&Game)) {
+    const SIZE: usize = 0x4_0000;
     let _turn = Turn::take();
     let mut stack = vec![0u128; SIZE / 16];
     let range = stack.as_mut_ptr_range();

@@ -198,6 +198,40 @@ fn forge_saves_go_to_the_private_folder_and_load_again() {
 }
 
 #[test]
+fn a_map_that_is_being_saved_is_kept_when_the_players_leave() {
+    let _one = alone();
+    // The menu is open, so the game stands still. The engine hands the map over at once, or takes its time.
+    for slow in [false, true] {
+        // The name has the second in it, and both may be saved in the same one.
+        let s = Scratch::new(&format!("forge-leave-{slow}"), "made-up", FILES);
+        let mcc = mcc(&s);
+        SLOW.store(slow, Release);
+        mcc.start(&options(4, "rules/forge.bin"), GRAPHICS).unwrap();
+        until("play", || mcc.state() == MatchState::Playing);
+        mcc.set_paused(true);
+        until("the pause", || calls().contains(&"send 0".into()));
+        assert!(mcc.save_layout().is_some());
+        if slow {
+            until("the engine was asked", || {
+                calls().contains(&"send 11".into())
+            });
+        }
+        let asked = std::time::Instant::now();
+        mcc.request_exit();
+        ended(&mcc);
+        SLOW.store(false, Release);
+        let saved = mcc.take_save_result();
+        let Some((_, SaveResult::Saved(name))) = saved else {
+            panic!("slow {slow}: {saved:?}")
+        };
+        assert!(s.0.join("private").join(name).is_file());
+        // It goes on when the map is there, not when the time for a map is over.
+        assert!(asked.elapsed().as_secs() < 5, "{:?}", asked.elapsed());
+        lock(&CALLS).clear();
+    }
+}
+
+#[test]
 fn what_cannot_start_says_why() {
     let _one = alone();
     let s = Scratch::new("refused", "made-up", FILES);

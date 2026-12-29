@@ -531,7 +531,7 @@ fn the_same_choices_are_refused() {
                                 options::Settings::parse(arguments("halo3", o, &t)).is_ok()
                             };
                             let mut theirs = original(&o);
-                            // The original wants two players for Forge and custom games. the user wants to play them
+                            // The original wants two players for Forge and custom games. The player wants to play them
                             // alone too, so there one player may choose what two may there. The teams here are for two.
                             if (mode, players) == (3, 1) {
                                 assert!(!theirs, "{o:?} {t:?}");

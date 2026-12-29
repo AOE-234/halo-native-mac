@@ -102,7 +102,7 @@ fn all_team_orders_and_controller_counts() {
         r.players.iter().map(|s| s.team).collect::<Vec<_>>()
     };
     let mut p = plan();
-    // Halo Couch refused one player here. Alone in a versus mode is a look around the map, which the user asked for.
+    // Halo Couch refused one player here. Alone in a versus mode is a look around the map, which the player asked for.
     assert_eq!(teams(&p, 1), [None]);
     for invalid in [0, 5] {
         assert_eq!(
@@ -439,7 +439,7 @@ fn one_player_can_play_everything_that_does_not_need_an_opponent() {
         for (mi, m) in g.modes.iter().enumerate() {
             p.change_mode(mi);
             modes += 1;
-            // Halo Couch let one player only into the modes with computer enemies. the user asked for Forge alone, and for a
+            // Halo Couch let one player only into the modes with computer enemies. The player asked for Forge alone, and for a
             // way to look around a versus map alone. Computer enemies are still only where they were.
             let enemies = matches!(m.id.as_str(), "firefight" | "campaign" | "spartan-ops");
             assert_eq!(p.mode().is_coop(), enemies, "{} {}", g.id, m.id);

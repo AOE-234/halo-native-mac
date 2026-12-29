@@ -4,7 +4,7 @@
 set -eu
 here=${0:A:h}
 halo="$HOME/Desktop/Projects/Halo"
-out=./build/step0-reference
+out=$HOME/Desktop/Projects/halo-native/build/step0-reference
 tc="$halo/work/toolchain"
 lib="$tc/aarch64-w64-mingw32/lib"
 sdk="$out/sdk"

@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Check for P1.3, turns, threads and fibers (docs/plan.md, M1). Exit 0 means everything below passed.
 # usage: checks/P1.3.zsh [WORK_DIR]     about a minute and a half; WORK_DIR/logs keeps the raw output
-# needs, in the main project folder: refs/decanter, build/step0-tso-6b (gen, job1-tools, results), build/step0-code
+# needs, in the main project folder: refs/decanter, build/step0-tso-6b (gen, results), build/step0-code
 #   (i08, candidates.json) and halo3.dll in build/step0-reference/analysis. All are only read.
 # Nothing here is expected to crash: every planted fault ends with exit code 66.
 set -eu -o pipefail
@@ -42,11 +42,11 @@ part_rust() {
   cargo clippy $toml --all-targets --all-features --locked -- -D warnings
   cargo test $toml --locked
   cargo tree $toml -e normal,build,dev --locked --prefix none --format '{p}|{l}' | sort -u
-  ! cargo tree $toml -e normal,build,dev --locked --prefix none --format '{l}' | grep GPL
+  ! cargo tree $toml -e normal,build,dev --locked --prefix none --format '{l}' | grep GPL || return 1
   step "only documented macOS functions"
   cargo rustc $toml --release --locked --lib --crate-type staticlib
   cargo build $toml --release --locked --example turn_lab --features trial
-  ! grep -rnE 'dlsym|fixedpriority|__ulock|bsdthread' $crate/src
+  ! grep -rnE 'dlsym|fixedpriority|__ulock|bsdthread' $crate/src || return 1
   step "backtraces and exceptions through the trampolines"
   $work/target/release/examples/turn_lab unwind
 }
@@ -66,7 +66,7 @@ part_thread() { sanitizer thread race }
 part_address() { sanitizer address forced-old }
 part_step0() {
   step "Step 0's programs"
-  local out=$work/bench tools=$old/job1-tools
+  local out=$work/bench tools=$here/tools/step0-code/bench
   # The case file of Step 0, made again from halo3.dll. make_cases.py then goes on to a second converter's files, which
   # are gone and not needed; so its exit code says nothing, and the file is judged by itself. The benchmarks also compare
   # every result with the answers in it.
@@ -121,5 +121,6 @@ for which in turn solo; do
   python3 -I $step0/quick.py couch_as_shipped $old/results/fex-rec2-*.csv $logs/speed-$which-*.csv > $logs/speed-$which.txt
   print "$which: $(sed -n 1p $logs/speed-$which.txt); $(grep '^solo_better' $logs/speed-$which.txt)"
 done
-awk '/^solo_better/ {exit !($2>=1.30)}' $logs/speed-turn.txt || fail "one thread below 1.30"
+speed_ok $logs/speed-solo.txt 1.33 1.36 || fail "the old solo.c is not at 1.33 to 1.36 as in Step 0, so today's numbers say nothing: $(grep '^solo_better' $logs/speed-solo.txt)"
+speed_ok $logs/speed-turn.txt 1.30 99 || fail "one thread below 1.30"
 grep -q ' 0 wrong' $logs/speed-turn.txt || fail "wrong results"

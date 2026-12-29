@@ -1,0 +1,45 @@
+# At most so often, what the list leaves out, why it may. Read by checks/left-out.py.
+648	a shape without a pixel shader, on the colour formats [10] with depth 20	not examined; as it was on 27 December 2026
+648	a shape without a pixel shader, on the colour formats [26, 49] with depth 20	not examined; as it was on 27 December 2026
+648	a shape without a pixel shader, on the colour formats [26] with depth 20	not examined; as it was on 27 December 2026
+648	a shape without a pixel shader, on the colour formats [28, 87] with depth 20	not examined; as it was on 27 December 2026
+647	a shape without a pixel shader, on the colour formats [28] with depth 20	not examined; as it was on 27 December 2026
+648	a shape without a pixel shader, on the colour formats [30] with depth 20	only the stencil fills use this place; not examined for these shapes, like the other formats
+648	a shape without a pixel shader, on the colour formats [41] with depth 20	not examined; as it was on 27 December 2026
+632	a shape without a pixel shader, on the colour formats [49] with depth 20	not examined; as it was on 27 December 2026
+1	a shape without a pixel shader, on the colour formats [87] with depth 20	not examined; as it was on 27 December 2026
+11	a shape without a pixel shader, on the colour formats [] with depth 20	not examined; as it was on 27 December 2026
+476	base: pixel shaders in no pipeline	no call in halo2.dll asks for them; the seven places were read
+3348	base: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+14	caustics: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+96	decal: keys for debugging, or for hull and domain shaders	forms marked for debugging; hull and domain shaders are lit.rs's matter; not examined further
+28	distort_postproc: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+28	edge_aa: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+12203	first list: a stream beside the place that no piece has there	965a21 of halo2.dll reads the streams from the piece's vertex buffers, and in all 43 maps the texture place, stream 23, comes after the place
+1	first list: the kernel for smoke that only a test program asks for	LaunchSpec::lit_particle, called by boot_h1_h2 alone, which opens the first list itself; the app draws lit smoke with lit.rs
+280	fog: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+10418	glt: keys for debugging, or for hull and domain shaders	forms marked for debugging; hull and domain shaders are lit.rs's matter; not examined further
+12	glt: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+8	grass: keys for debugging, or for hull and domain shaders	forms marked for debugging; hull and domain shaders are lit.rs's matter; not examined further
+144	grass: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+9	halo2.dll: pixel shaders that nothing binds	each has its reason in NEVER_BOUND of live.rs
+66	hdr: keys for debugging, or for hull and domain shaders	forms marked for debugging; hull and domain shaders are lit.rs's matter; not examined further
+154	hdr: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+2	item_burnout: pixel shaders in no pipeline	not examined; as it was on 27 December 2026
+520	item_burnout: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+80	item_highlight: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+14	motion_blur: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+3	particles: keys for debugging, or for hull and domain shaders	forms marked for debugging; hull and domain shaders are lit.rs's matter; not examined further
+232	rain: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+3	reflections: pixel shaders in no pipeline	not examined; as it was on 27 December 2026
+28	reflections: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+3	scope_effects: pixel shaders in no pipeline	not examined; as it was on 27 December 2026
+126	scope_effects: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+224	sfx: keys for debugging, or for hull and domain shaders	forms marked for debugging; hull and domain shaders are lit.rs's matter; not examined further
+2	skin: shaders of a family without a rule	two vertex shaders and not one pixel shader to go with them
+14	sm_mask: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+14	sm_mask_blur: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+14	stencil_fill: vertex keys that fit no stream	not examined; as it was on 27 December 2026
+18	tree: keys for debugging, or for hull and domain shaders	forms marked for debugging; hull and domain shaders are lit.rs's matter; not examined further
+216	zfill: keys for debugging, or for hull and domain shaders	forms marked for debugging; hull and domain shaders are lit.rs's matter; not examined further
+5346	zfill: vertex keys that fit no stream	not examined; as it was on 27 December 2026

@@ -1,4 +1,4 @@
-//! Every Halo 2 Anniversary multiplayer map the user can play, from Halo Couch's list (`HALO/work/catalog/curation/maps.tsv`). Films are left out.
+//! Every Halo 2 Anniversary multiplayer map the player can play, from Halo Couch's list (`HALO/work/catalog/curation/maps.tsv`). Films are left out.
 pub use hn_h4::maps::{Kind, Map, map_of};
 
 pub fn map(id: i32) -> Option<&'static Map> {

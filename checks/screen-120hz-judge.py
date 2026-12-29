@@ -431,7 +431,7 @@ def main() -> int:
 
     name = args.csv_path.rsplit("/", 1)[-1]
     step_note = (
-        f"{v.step_rate:.2f} steps/s (wall-clock)"
+        f"{v.step_rate:.2f} steps/s (by the clock: speed NOT CHECKED)"
         if args.wall_clock
         else f"{v.step_rate:.2f} steps/s"
     )

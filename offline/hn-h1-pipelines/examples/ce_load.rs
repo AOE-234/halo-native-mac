@@ -62,7 +62,7 @@ fn load() -> Result<()> {
         }
         count += archive.count();
         missing += archive.missing().count();
-        seconds += archive.total.as_secs_f64();
+        seconds += archive.times().0.as_secs_f64();
     }
     println!(
         "loaded {count} of {expected} pipelines, {missing} missing, {:.1} ms total Metal lookups, {:.1} ms including verification and setup",

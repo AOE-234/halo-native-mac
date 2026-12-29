@@ -9,7 +9,7 @@ default-run = "hn-app"
 
 [features]
 default = ["default-hooks"]
-# the shipping app. The referee turns this off and names its own library in HN_HOOKS_LIB (see build.rs).
+# The player's app. The referee turns this off and names its own library in HN_HOOKS_LIB (see build.rs).
 default-hooks = ["dep:hn-hooks-default"]
 # The boot runner of ODST and Reach (checks/BOOT-ODST-REACH.zsh): only its own check gives it their engines.
 odst-reach = []

@@ -3,7 +3,7 @@
 //!
 //! `stamp` is a small text file beside the archive. It names the archive file and its checksum, and ends with a checksum
 //! of itself.
-use crate::Res;
+use crate::{Res, seen::Seen};
 use hn_shaders::sha256::{Digest, confirm_file, sha256};
 use std::{
     fs,
@@ -111,7 +111,9 @@ impl Stamp {
     pub fn write(&self, dir: &Path) -> Res<()> {
         let (path, new) = (dir.join(FILE), dir.join("stamp.new"));
         let text = self.text()?;
-        let done = fs::File::create(&new).and_then(|mut f| {
+        // One that was stopped may have left this name behind. Only the name goes, also when it is a link.
+        let _ = fs::remove_file(&new);
+        let done = fs::File::create_new(&new).and_then(|mut f| {
             f.write_all(text.as_bytes())?;
             f.sync_all()?;
             fs::rename(&new, &path)?;
@@ -127,6 +129,10 @@ impl Stamp {
     /// Confirms that the archive is the file that was built. Metal is not involved.
     pub fn confirm(&self, dir: &Path) -> Res<()> {
         confirm_file(&self.archive_path(dir), self.checksum)
+    }
+    /// The same, without reading a file that was read before and has not changed since.
+    pub fn confirm_seen(&self, dir: &Path, seen: &Seen) -> Res<()> {
+        seen.confirm(&self.archive_path(dir), self.checksum)
     }
 }
 
@@ -224,6 +230,18 @@ mod tests {
         assert!(why_rebuild(&dir.0, &s.key).unwrap().contains("not opened"));
         fs::remove_file(dir.0.join("a.mtl4archive")).unwrap();
         assert!(why_rebuild(&dir.0, &s.key).is_some());
+    }
+
+    #[test]
+    fn a_stamp_is_never_written_through_a_link() {
+        let dir = Folder::new("link");
+        let (new, precious) = (dir.0.join("stamp.new"), dir.0.join("precious"));
+        fs::write(&precious, "the player's").unwrap();
+        std::os::unix::fs::symlink(&precious, &new).unwrap();
+        stamp().write(&dir.0).unwrap();
+        assert_eq!(fs::read(&precious).unwrap(), b"the player's");
+        assert_eq!(Stamp::read(&dir.0).unwrap(), stamp());
+        assert!(!dir.0.join(FILE).is_symlink());
     }
 
     #[test]

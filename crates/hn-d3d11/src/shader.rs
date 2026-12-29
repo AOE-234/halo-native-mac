@@ -28,6 +28,9 @@ pub struct Shader {
     pub inputs: Vec<Input>,
     /// Bytes of each constant buffer that the shader declares.
     pub constants: [u32; 14],
+    /// A bit for each constant buffer that is read at a place the shader works out. That may lie past the declared bytes:
+    /// Direct3D's cards read whatever is bound. Halo 2 keeps the bones of many objects in one buffer that way.
+    pub indexed: u16,
 }
 
 fn word(b: &[u8], at: usize) -> Res<u32> {
@@ -59,6 +62,7 @@ impl Shader {
             kind: None,
             inputs: vec![],
             constants: [0; 14],
+            indexed: 0,
         };
         for i in 0..word(b, 28)? as usize {
             let at = word(b, 32 + 4 * i)? as usize;
@@ -75,21 +79,12 @@ impl Shader {
         Ok(s)
     }
 
-    /// Whether a vertex shader takes this element of a layout, and so whether it is part of the pipeline.
-    ///
-    /// By name, with one exception that the builder makes too (hn-build's `by_register`): Halo 3's HUD turbulence shader
-    /// calls its position `SV_Position` and is drawn with a layout that says `POSITION`, left bound from an earlier draw.
+    /// Whether a vertex shader takes this element of a layout. The lists are made by the same rule.
     pub fn reads(&self, e: &InputElement) -> bool {
-        let named = |semantic: &str| {
-            let mut inputs = self.inputs.iter();
-            inputs.any(|i| {
-                !i.system && i.index == e.index && i.semantic.eq_ignore_ascii_case(semantic)
-            })
-        };
-        named(&e.semantic)
-            || (e.semantic.eq_ignore_ascii_case("POSITION")
-                && !named("POSITION")
-                && named("SV_POSITION"))
+        hn_shaders::state::takes(e, |semantic, index| {
+            let mut inputs = self.inputs.iter().filter(|i| !i.system);
+            inputs.any(|i| i.index == index && i.semantic.eq_ignore_ascii_case(semantic))
+        })
     }
 
     fn read_inputs(&mut self, b: &[u8]) -> Res<()> {
@@ -139,6 +134,7 @@ impl Shader {
                 let known = self.constants.get_mut(slot as usize);
                 *known.ok_or_else(|| format!("constant buffer {slot}"))? =
                     16 * registers.clamp(1, 4096);
+                self.indexed |= ((token >> 11 & 1) as u16) << slot;
             }
             at += len;
         }
@@ -162,6 +158,7 @@ mod tests {
             kind: Some(Kind::Vertex),
             inputs: names.iter().map(|n| input(n)).collect(),
             constants: [0; 14],
+            indexed: 0,
         };
         let element = |semantic: &str| InputElement {
             semantic: semantic.into(),

@@ -7,6 +7,7 @@ use crate::{Res, com::locked, say};
 use block2::RcBlock;
 use objc2::{rc::Retained, runtime::ProtocolObject as Obj};
 use objc2_metal::*;
+use std::io::Write as _;
 use std::{
     cell::Cell,
     collections::VecDeque,
@@ -87,7 +88,9 @@ pub(crate) fn duration(ticks: u64) -> Duration {
     Duration::from_nanos(nanos as u64)
 }
 
-/// Waits until the GPU has finished submission `serial`. Call it without the device locked and without the turn.
+/// Waits until the GPU has finished submission `serial`. Callers outside this file do it without the device locked and
+/// without the turn; `commit` below waits with the device locked, when uploads have run far ahead or before a large
+/// change of GPU memory.
 pub(crate) fn wait(event: &Obj<dyn MTLSharedEvent>, serial: u64) -> Res<()> {
     if event.signaledValue() < serial && !event.waitUntilSignaledValue_timeoutMS(serial, 20_000) {
         broken()?;
@@ -781,8 +784,9 @@ impl Gpu {
             .iter()
             .position(|s| s.ticket.load(std::sync::atomic::Ordering::Acquire) == 0)
             .unwrap_or_else(|| {
-                // Device errors are mandatory even for warm-up and tests. Record
-                // timestamps only when a picture log has subscribed to this queue.
+                // Device errors are mandatory even for warm-up and tests. Timestamps
+                // are recorded while somebody else holds `times`: `Direct3D` always
+                // does, so only tests with a bare `Gpu` go without.
                 let times = (Arc::strong_count(&self.times) > 1).then(|| self.times.clone());
                 self.feedback.push(FeedbackSlot::new(times));
                 self.feedback.len() - 1
@@ -872,7 +876,10 @@ impl Gpu {
         if large && self.done() < self.serial - 1 {
             wait(&self.event, self.serial - 1)?;
             self.settled += 1;
-            eprintln!("[d3d11] {count} changes of GPU memory waited for the GPU");
+            let _ = writeln!(
+                std::io::stderr(),
+                "[d3d11] {count} changes of GPU memory waited for the GPU"
+            );
         }
         self.residency.commit();
         if large {

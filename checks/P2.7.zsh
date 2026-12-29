@@ -13,16 +13,18 @@ source ${0:A:h}/lib/common.zsh
 zmodload zsh/datetime
 here=${0:A:h:h}
 main=$(git -C $here rev-parse --path-format=absolute --git-common-dir); main=${main:h}
-work=${1:-$main/build/p2-7}; work=${work:A}
+# HN_BUILD: another build folder with the same contents, for work beside others.
+B=${HN_BUILD:-$main/build}; B=${B:A}
+work=${1:-$B/p2-7}; work=${work:A}
 part=${2:-all}
-out=$main/build/halo3-archive logs=$work/logs new=$work/new
+out=$B/halo3-archive logs=$work/logs new=$work/new
 lock="$HOME/bin/build-lock.zsh"
 export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=$work/target CARGO_NET_OFFLINE=true
-source $here/offline/hn-build/airconv/env.zsh $main/build
+source $here/offline/hn-build/airconv/env.zsh $B
 release=$work/target/release
 stage=$release/examples/stage build=$release/hn-build list=$release/hn-pipelines
 fresh=$here/tools/step0-shaders/fresh-app.sh blocked=$here/tools/step0-shaders/no-compile.sb
-reference=$main/build/step0-reference captures=$main/build/step0-reference/captures
+reference=$B/step0-reference captures=$B/step0-reference/captures
 maps="$reference/Library/Halo The Master Chief Collection/halo3/maps"
 cd $here
 app_version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
@@ -42,7 +44,7 @@ finished() {
 }
 
 make_archive() {
-  $list build $maps $captures $new/pipelines.json $main/build/p1-6/texts $new/shaders.pack > $logs/list.log
+  $list build $maps $captures $new/pipelines.json $B/p1-6/texts $new/shaders.pack > $logs/list.log
   local total=$(sed -n 's/^TOTAL \([0-9]*\) .*/\1/p' $logs/list.log)
   ! grep -q '^MISSING' $logs/list.log || fail "a shader without bytes"
   $build convert $new/pipelines.json $new/shaders.pack $new/halo3.package $new/metallibs > $logs/convert.log 2>&1 ||
@@ -70,7 +72,7 @@ for n in range(count):
     (folder / "pipelines.json").write_text(json.dumps(part, separators=(",", ":")))
 P
   cp $new/pipelines.json $new/halo3.package $next/
-  $build texts $main/build/step0-shaders/hlsl $main/build/p1-6/texts $next/startup.texts $texts > $logs/texts.log
+  $build texts $B/step0-shaders/hlsl $B/p1-6/texts $next/startup.texts $texts > $logs/texts.log
   local dir n sum=0
   for dir in $next/shard-??; do
     n=$(jq '.pipelines|length' $dir/pipelines.json) sum=$((sum + n))
@@ -167,7 +169,7 @@ part_load() {
     cat $logs/load-times.log
     # The counter has to count: an app that does compile, with the 391 of P1.6.
     a=$($fresh make $tmp $stage)
-    $fresh run $a $logs/control - prepare $main/build/p1-6/pipelines/halo3-captured.package $tmp/control p2.7 || fail "control"
+    $fresh run $a $logs/control - prepare $B/p1-6/pipelines/halo3-captured.package $tmp/control p2.7 || fail "control"
     (( $(compiles control) >= 391 )) || fail "the counter saw only $(compiles control) compiles"
     pass "control: the same counter sees $(compiles control) compiles when an app does compile"
   } always {

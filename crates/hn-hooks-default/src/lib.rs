@@ -1,4 +1,4 @@
-//! The hooks of the app the user gets: each runs what would have run without it. The referee's own library defines the same
+//! The hooks of the app the player gets: each runs what would have run without it. The referee's own library defines the same
 //! functions and is linked instead of this one for recordings (see `hn_abi::hooks` and `crates/hn-app/build.rs`).
 //!
 //! It is linked as finished machine code: the workspace builds Rust without LTO, so nothing here can be mixed into a

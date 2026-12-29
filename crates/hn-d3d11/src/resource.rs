@@ -24,8 +24,9 @@ use std::{
 pub(crate) enum Store {
     /// Metal memory. The GPU may write to it.
     Metal(MetalBuffer),
-    /// Only game memory. The GPU gets a copy of what it reads, made when it is drawn: dynamic buffers, and all constant
-    /// buffers, because they change between draws.
+    /// Only game memory: dynamic buffers, and all constant buffers, because they change between draws. The GPU gets a
+    /// copy of what it reads, made when it is drawn. Except after a Map with DISCARD of up to 256 KB, if a page is free:
+    /// then the game writes into that shared page (`gpu::MappedSlice`), which the GPU reads directly, without a copy.
     Game,
 }
 
@@ -385,6 +386,10 @@ pub(crate) struct Texture {
     pub hazard: Hazard,
     pub ring: Vec<Texture>,
     pub active: Cell<usize>,
+    /// The number of the last picture for which something was drawn or copied into it, and of the last for which a drawing
+    /// into it was left out (`left_out`).
+    pub filled: Cell<u64>,
+    pub missed: Cell<u64>,
     promoted: Cell<bool>,
     views: RefCell<Vec<CachedView>>,
     pub shape: Shape,
@@ -571,6 +576,8 @@ impl Texture {
             hazard: Hazard::default(),
             ring: Vec::new(),
             active: Cell::new(0),
+            filled: Cell::default(),
+            missed: Cell::default(),
             promoted: Cell::new(false),
             views: RefCell::default(),
             shape: s,

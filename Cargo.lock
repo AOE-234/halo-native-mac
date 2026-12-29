@@ -199,6 +199,7 @@ dependencies = [
  "hn-image",
  "hn-mcc",
  "hn-shaders",
+ "hn-turn",
  "hn-win32",
  "libc",
  "objc2",
@@ -307,7 +308,9 @@ name = "hn-menu"
 version = "0.1.0"
 dependencies = [
  "hn-abi",
+ "hn-h3",
  "hn-input",
+ "hn-mcc",
  "libc",
  "objc2",
  "objc2-app-kit",
@@ -328,6 +331,7 @@ dependencies = [
  "hn-abi",
  "hn-shaders",
  "libc",
+ "memchr",
  "objc2",
  "objc2-foundation",
  "objc2-metal",
@@ -363,6 +367,7 @@ name = "hn-pipelines"
 version = "0.1.0"
 dependencies = [
  "hn-abi",
+ "hn-shaders",
  "serde",
  "serde_json",
 ]
