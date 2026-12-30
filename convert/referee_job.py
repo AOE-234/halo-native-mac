@@ -20,6 +20,8 @@ PARTS = 12
 class Flat:
     """The converter's view of a plain memory image."""
 
+    name = "a plain memory image"  # no DLL's name, so nothing kept by hand for one (idle.py) is looked for here
+
     def __init__(self, job: dict[str, Any]) -> None:
         self.mem = pathlib.Path(job["image"]).read_bytes()
         self.base, self.size, self.imports, self.name_off = job["base"], len(self.mem), {}, 0

@@ -5,3 +5,8 @@
 /// Offset of the function in `halo3.dll`, and the bytes it starts with.
 pub const PLACE: u32 = 0x11df8;
 pub const STARTS_WITH: [u8; 4] = [0x33, 0xd2, 0xf6, 0x81];
+
+/// Going on from a saved game together: the jump behind "is this more than one player?", over the loading of the saved
+/// game. A match of several players that begins at a saved game does not take it (`goes-on` in the same `rules.txt`).
+pub const SAVED_PLACE: u32 = 0x12_eb00;
+pub const SAVED_STARTS_WITH: [u8; 2] = [0x75, 0x31];

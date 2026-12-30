@@ -15,12 +15,16 @@ pub mod miles;
 pub use mcc_host::launch_spec;
 mod packs;
 pub mod particles;
+pub mod ready;
 mod registry;
 pub mod shaders;
 pub mod start;
 mod sync;
 mod system;
 mod texture;
+pub mod together;
+pub mod unpack;
+pub mod unpack_packs;
 mod window;
 use hn_abi::{
     HostError, HostResult,

@@ -30,6 +30,7 @@ fn recorded(mode: i32, map: i32, players: u32, variant: Option<&str>) -> (MatchO
     let table = Table {
         settings,
         teams: None,
+        names: vec![],
     };
     (options, table)
 }

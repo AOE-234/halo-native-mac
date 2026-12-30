@@ -260,6 +260,9 @@ One line each, so nobody repeats it. Newest job last.
 - **Turning off Halo 2's picture limiter until all is loaded** (`halo2+6bf940`, its own switch at 15e40b8): four times as many rounds, not a millisecond less. Its sleeps only showed that the lobby waits. After the countdown about 1.4 s remain in which nobody reads or computes, while the lobby asks whether every machine is ready (893160). Not found.
 - **Answering "yes, begin" for the one function that waits 2.0 s after loading** (Halo 3, ODST, Reach, Halo 4, Groundhog): the drawing thread asks the same time by itself and kept the picture black, so the match ran unseen for two seconds, and the steam and brightness at step 300 were off (3.96 where 3.0 is the limit). The noted time itself is set back now, for all who ask it.
 - **Leaving out Halo 2's 2.0 s after loading:** for more than a second it hides the engine's own blue "Connecting to session" page. It stays.
+- **Halo 2's own word "I am in the match" as the cause of the "Connecting to session" page**: it came 1.2 s after play began, about as long as the page stands, held back by the same 2000 ms as "my map is ready". Told in time, and without the 2.0 s, the page is there all the same at steps 1 to 60. Not found; the 2.0 s stay.
+- **The fixed 1,500 ms in Halo 2's network settings** (`halo2+18a6ef0`, read at `8ae7f3`) as the wait of its lobby: it belongs to network events and the search for matches, not to loading.
+- **Taking Halo 2's (and Halo CE's) step number for steps of play:** in our log it is only the clock on the wall (`Steps::Clock`). "381 steps run unseen" in an older log were none: the engine made no step of play in those six seconds. Its own count is at `[halo2+15fe008]+8`.
 - **Judging a start by its first picture:** that one can be black. Compare pictures at the same steps with the old program.
 - **The engine's clock running ahead while it loads:** Halo CE gets much slower and Halo 2 hangs. End a wait at its own place.
 - **Leaving Halo 3's drawing loop to `convert/waits.py`:** the same loop also draws, so it is not a wait loop. The jumps stand by hand in `convert/idle.py`.
@@ -312,3 +315,42 @@ One line each, so nobody repeats it. Newest job last.
 - **Loading it ahead into copies meanwhile (`Loaded ahead`):** the old match finishes its film in the folder that was copied, so the copy is void and the match starts anew.
 - **Ending the old one sooner:** Halo 3 finishes its film only after its results. Cut off before, it is a `.temp` that no menu lists.
 - **Telling macOS once that a match is in front:** not enough. Its window goes, and macOS makes a background app of it (8 to 20 pictures a second). It is said again until the engine has ended.
+
+## Controller lobby (29 December 2026)
+
+- Pre-scaling only the maps and sky still left the four controller cards on the painting thread. Alternating the two pages at 4K took 68.7 ms at the median. Reusing the card layers brought this down to 2.5 ms.
+- An immediate handoff only works behind an ordinary app, where button reports stay live. After play or another game the old reports can be silent. Wait for real foreground reports and consume held inputs for 240 ms.
+- The older `build/final` rejected `play --strict` before starting. For the four layout checks, an older verified app supported strict play with the same controller path.
+
+## Connecting and names (29 December 2026)
+
+- “Didn’t connect” clipped in the compact fourth card at the 22-point minimum. The shorter status fits. The guide separately names the cable fallback.
+- Leaving the guide for the lobby keeps discovery alive. The page test now checks for StopLooking at Maps before it checks the missing film.
+
+## Continue with several players (29 December 2026)
+
+- **Giving the engine another starting point (`insertion`):** not the cause. The engines read the saved game's own; all but Halo CE jump over loading it when more than one plays.
+- **Answering a question of the engine to its host:** there is none. It looks at its own options, so the jump itself had to go.
+- **Saying "one player" to the engine while it loads:** not built. The same question is asked in 4 places in Halo 3 and in 11 in Halo 4, and only one of them is about the saved game.
+- **Taking the same jump out in Halo 2 (`+0x353a4`, `7568`):** the saved game is loaded, then the game stands still and black for two and four, from a film's checkpoint and from one in play (`+0x36a0` in the saved game, its count of steps, never moves). One player is fine. Not found out why. Lead, read in the code only: in a co-op match every step comes with a number, the game's time and a random seed (`+0x865b20` compares them, `+0x88c1c0` is called when they differ), and loading sets the game's time but not the number (`+0x34` of the object at `+0x18a4338`).
+- **Going on in Dawn with four from the checkpoint of its first 3 seconds:** black. It was made before players 3 and 4 had come.
+- **Taking a match without graphics errors as a good one:** a black picture has none. Look at one.
+- **Asking for a checkpoint during an opening film (`--checkpoint-at`):** the engines refuse it without a word. A check must see that one was made, or it passes on nothing.
+- **Counting any "saved game in" line after the request as a checkpoint made in play:** Halo 3, ODST, Reach and Halo 4 hand over the last one once more at a match's end, also when it is the one from the start (Reach and Halo 4 not with two players). Only what comes before "ending the match" counts.
+- **Reading the step in the log for Halo CE and Halo 2:** they count by the clock there, from 0 in every match. Their own count is in the saved game.
+
+## Less work in every converted call (29 December 2026)
+
+The steps and tools named here (`kept`, `back`, `narrow`, `HN_STEPS`, `HN_ORDER_FILE`) are not in this repository; `kept` was left out too: 3 to 4% fewer instructions, below the bar of 5%.
+
+- **Leaving out the call of the stack probe** (S10-02, first half): 5,192 functions of Groundhog ask for r10 instead of 2,276 without it, but the recorded match goes through it in 0.2% of its calls. 0.0% fewer instructions.
+- **Not storing the rest of a frame that no called function reads** (S10-01, second half): beside `kept` and `back` nothing was left to gain, even when every store below the return address was left out.
+- **Small functions of another file copied into the caller** (S10-05): 37 functions, 4.9% of the direct calls, at most about 0.5%. Not built.
+- **Treating the rest of a scratch register as worthless after a partial write** (S10-02, second half; step `narrow`): 0.25% of the engine's own instructions, not to be seen in play. It is there, switched off.
+- **`__builtin_nondeterministic_value` for an argument nobody reads:** clang writes a 0 into the register each time. An unset variable with `-no-enable-noundef-analysis` costs nothing, but is undefined where that word is missing, and the recording no longer fits. An empty line of assembly that "writes" the register is neither.
+- **Passing fewer registers alone:** 0.5%. The called function still stored them. Only both together gain.
+- **Groundhog's film as proof of the same steps:** two runs of the same engine with the same seed write the same first 181,235 bytes, on every map. Those are the description of the match; the steps come behind and differ from the first one on. With one player, without buttons, with one picture a step, or with macOS's random numbers and the date fixed: two old runs part at the spawn (step 605), where players swap their places. Only Halo 3 has a judge for steps (the referee's `fix1`).
+- **Counting a picture's instructions while the number of pictures varies:** 1% to 2% of scatter. Without `--smooth` there is one picture a step and the work is the same.
+- **No return address, and no stored `rbp`, wherever the called function itself does not look** (both steps in their first form): 3.66 return addresses and 3.04 stores in 100 instructions could go, but `checks/P1.2.zsh` failed: `RtlVirtualUnwind` found 1 function where 7 were open (`back`), or took a left-over value for the frame pointer and stopped the program (`kept` alone; both together hid it). Now only where no walk over the stack can begin (`facts.py`: `walked`): 1.92 and 2.72. After that `back` gave 0.4% on top of `kept` (Lockdown, 4 runs each, single runs ±0.4%), not to be told from the scatter: switched off. The comparison with Intel cannot see this: run P1.2 after every change of what a call stores.
+- **The recorded match's functions side by side for the linker** (S10-06, `HN_ORDER_FILE`): waiting for code is 31% of the cycles, but 8 runs on two maps could not be told from 8 without the list. It is there, not used.
+- **Cycles counted while others build:** the same two engines gave +12% and -11% on the same day (loads of 9 to 195). Only `--exclusive` rounds in turn say something, and even there 2% is inside the scatter.

@@ -8,7 +8,9 @@ fn without_a_yes_nothing_is_touched() {
     classic.search(true);
     classic.pair(Spot::new(1));
     classic.call();
-    assert_eq!(classic.look(), Default::default());
+    for joined in [false, true] {
+        assert_eq!(classic.look(joined), Default::default());
+    }
     classic.stop();
     assert!(classic.delegate.is_none());
 }

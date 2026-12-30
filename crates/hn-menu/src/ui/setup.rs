@@ -1,6 +1,26 @@
 //! The pages that are seen once or seldom: what macOS is going to ask, changing places, and getting ready.
 use super::{Board, draw::*, native::*};
 use crate::{Desk, PadLabels, Stage, Zone};
+#[derive(Clone)]
+pub(super) struct Early {
+    prepare: crate::Prepare,
+    now: f64,
+    pad: Option<crate::Device>,
+    quit: f64,
+}
+impl Early {
+    pub(super) fn new(desk: &Desk) -> Self {
+        Self {
+            prepare: desk.front.prepare.clone(),
+            now: desk.now(),
+            pad: desk.early_pad().cloned(),
+            quit: desk.quit_fraction(),
+        }
+    }
+    pub(super) fn moving(&self) -> bool {
+        matches!(self.prepare.stage(), Stage::Checking | Stage::WarmingUp)
+    }
+}
 use hn_input::pairing::Bluetooth;
 
 impl Canvas<'_> {
@@ -8,35 +28,31 @@ impl Canvas<'_> {
     pub(super) fn setup(&mut self) {
         let room = self.room;
         self.image("logo", r(649, 60, 238, 58), true);
-        let title = "Two questions from your Mac";
+        let title = "Allow Halo on this Mac";
         label(title, r(LEFT, 138, WIDE, 70), heading(56).center(), TEXT);
-        let note =
-            "For these you need the mouse. Your Mac may ask again after a new version of Halo.";
+        let note = "Use your mouse to click Allow.";
         label(note, r(LEFT, 208, WIDE, 40), small(26).center(), SECONDARY);
         self.describe(r(LEFT, 138, WIDE, 110), format!("{title}. {note}"));
         let (state, color) = match room.connecting.bluetooth {
             Bluetooth::On => ("Allowed", GREEN),
-            Bluetooth::Asking => ("Your Mac is asking now. Click Allow.", GOLD),
-            Bluetooth::Off => ("Bluetooth is off. That is fine with a cable.", SECONDARY),
-            Bluetooth::Denied => (
-                "Not allowed. Only Switch 2 controllers need a cable now.",
-                SECONDARY,
-            ),
-            Bluetooth::NotPossible => ("Not needed with this copy of the app.", SECONDARY),
-            Bluetooth::Unknown => ("Your Mac will ask in a moment.", GOLD),
+            Bluetooth::Asking => ("Click Allow on Mac.", GOLD),
+            Bluetooth::Off => ("Bluetooth is off. Use a cable.", SECONDARY),
+            Bluetooth::Denied => ("Bluetooth blocked. Use a cable.", SECONDARY),
+            Bluetooth::NotPossible => ("Not needed here.", SECONDARY),
+            Bluetooth::Unknown => ("Mac will ask shortly.", GOLD),
         };
         let cards = [
             (
                 "folder.fill",
                 "Files",
-                "The games, your saves and your Forge maps are in a folder on this Mac. If it asks whether Halo may use that folder, click Allow.",
-                "Without it Halo cannot read the games.",
+                "Loads your games and saves.",
+                "Required to play.",
                 SECONDARY,
             ),
             (
                 "antenna.radiowaves.left.and.right",
                 "Bluetooth",
-                "Halo uses Bluetooth to find your controllers. When your Mac asks, click Allow. Halo won’t look for anything else.",
+                "Finds your wireless controllers.",
                 state,
                 color,
             ),
@@ -64,26 +80,23 @@ impl Canvas<'_> {
             if asks { 330. } else { 400. },
             72,
         );
-        self.control("Go to the lobby", main, Zone::SetUp, None);
+        self.control("Continue", main, Zone::SetUp, None);
         if asks {
             let other = r(764, 664, 354, 72);
-            self.control("Ask about Bluetooth", other, Zone::AskBluetooth, None);
+            self.control("Allow Bluetooth", other, Zone::AskBluetooth, None);
         }
-        let line = "No controller yet? Halo goes on by itself once your Mac has its answer.";
+        let line = "Continues automatically once allowed.";
         let area = r(LEFT, 756, WIDE, 40);
         label(line, area, small(24).center(), SECONDARY);
         self.describe(area, line);
-        self.hints(&[(Press::Yes, "Return", "Go on")]);
+        self.hints(&[(Press::Yes, "Return", "Continue")]);
     }
 
     /// Everybody stands up, and sits down again in the order they press.
     pub(super) fn change_places(&mut self) {
         let room = self.room;
         let seated = room.seated_anew().unwrap_or_default();
-        self.top(
-            "Change places",
-            "Everybody presses A or × on their own controller. The first is player 1.",
-        );
+        self.top("Swap seats", "First to press gets P1.");
         let count = room.party.seats.len();
         let screen = r(298, 176, 940, 529);
         for (i, &color) in SEATS.iter().enumerate().take(count) {
@@ -107,7 +120,7 @@ impl Canvas<'_> {
             let device = room.party.seats.get(i).filter(|s| here && s.online);
             let words = match device {
                 Some(seat) => seat.device.short_name(),
-                None if next => "Press A or ×".into(),
+                None if next => "Press to claim".into(),
                 None => split_place(count, i).unwrap_or_default().into(),
             };
             let area = r(cell.x + 12., cell.mid_y() + 14., cell.width - 24., 44);
@@ -115,18 +128,18 @@ impl Canvas<'_> {
             label(&words, area, bright(29).center().min(22), ink);
             self.describe(cell, format!("Player {}. {words}.", i + 1));
         }
-        let words = "Whoever presses nothing keeps their place.";
+        let words = "Unclaimed seats stay as before.";
         label(words, r(LEFT, 730, WIDE, 40), small(25).center(), SECONDARY);
         self.hints(&[(Press::Back, "Esc", "Done")]);
     }
 
     /// Getting ready can take many minutes, and whoever has only a controller has to get out of it too.
-    fn hold_to_quit(&mut self, desk: &Desk) {
-        let Some(pad) = desk.early_pad() else { return };
-        let held = desk.quit_fraction();
+    fn hold_to_quit(&mut self, desk: &Early) {
+        let Some(pad) = desk.pad.as_ref() else { return };
+        let held = desk.quit;
         let name = pad.cancel_name();
         let words = match held > 0. {
-            true => format!("{name}  Keep holding to quit"),
+            true => format!("{name}  Keep holding…"),
             false => format!("{name}  Hold to quit"),
         };
         let area = r(568, 658, 400, 36);
@@ -138,8 +151,8 @@ impl Canvas<'_> {
         }
     }
 
-    pub(super) fn preparing(mut self, desk: &Desk) -> Board {
-        let (prepare, now) = (&desk.front.prepare, desk.now());
+    pub(super) fn preparing(mut self, desk: &Early) -> Board {
+        let (prepare, now) = (&desk.prepare, desk.now);
         self.background();
         self.image("logo", r(649, 120, 238, 62), true);
         let card = r(228, 226, 1080, 480);
@@ -159,9 +172,9 @@ impl Canvas<'_> {
             SECONDARY,
         );
         let progress = prepare.progress(now).unwrap_or_default();
-        self.describe(card, format!("{}. {detail} {progress}", prepare.title()));
+        self.describe(card, format!("{}. {detail} {progress}.", prepare.title()));
         if failed {
-            let pad = desk.early_pad();
+            let pad = desk.pad.as_ref();
             let name =
                 |usual: &'static str, of: fn(&crate::Device) -> &'static str| pad.map_or(usual, of);
             let again = name("A", |d| d.confirm_name());
@@ -179,7 +192,7 @@ impl Canvas<'_> {
             }
             let other = r(if refused { 603. } else { 778. }, 540, 330, 76);
             panel(other, 9.);
-            let held = desk.quit_fraction();
+            let held = desk.quit;
             if held > 0. {
                 fill(
                     r(other.x, other.y, other.width * held, 76),
@@ -195,13 +208,13 @@ impl Canvas<'_> {
         fill(track, LINE, 0.);
         if let Some(fraction) = prepare.fraction() {
             fill(r(328, 520, 880. * fraction, 14), GOLD, 0.);
-        } else {
+        } else if !self.art.loading_bar {
             // Nobody can tell how long this takes.
             let phase = (1. + (now * 2.2).sin()) * 0.5;
             fill(r(328. + phase * 680., 520, 200, 14), GOLD, 0.);
         }
         label(&progress, r(268, 550, 1000, 46), heading(34).center(), GOLD);
-        let after = "The menu opens by itself when this is done.";
+        let after = "Opens automatically when ready.";
         label(after, r(268, 616, 1000, 36), small(24).center(), MUTED);
         self.hold_to_quit(desk);
         if matches!(prepare.stage(), Stage::Building { .. }) {

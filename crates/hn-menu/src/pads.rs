@@ -24,7 +24,13 @@ impl Control {
     pub const WEST: u16 = 0x4000;
     pub const NORTH: u16 = 0x8000;
     pub const FACE: u16 = Self::SOUTH | Self::EAST | Self::WEST | Self::NORTH;
-    pub const JOIN: u16 = Self::FACE | Self::START;
+    pub const JOIN: u16 = Self::FACE
+        | Self::START
+        | Self::DIRECTIONS
+        | Self::LB
+        | Self::RB
+        | Self::LEFT_CLICK
+        | Self::RIGHT_CLICK;
     pub const EXIT: u16 = Self::VIEW | Self::START;
     pub const DIRECTIONS: u16 = Self::UP | Self::DOWN | Self::LEFT | Self::RIGHT;
     /// What the game may see. Start is ours: it opens the match menu.
@@ -116,6 +122,8 @@ impl Charge {
 pub struct Device {
     /// Its place in hn-input, 0 to 3: the number to ask `InputHost::pad` for.
     pub place: usize,
+    /// A reader that waits for a press before assigning a place saw this press down.
+    pub admitted_by_press: bool,
     /// The name macOS gives it.
     pub name: String,
     /// Which one it is of those with the same name, in the order they connected.
@@ -143,6 +151,12 @@ pub trait PadLabels {
 }
 
 impl Device {
+    // Keep physical edges separate from navigation synthesized by the left stick.
+    fn join_buttons(&self) -> u32 {
+        u32::from(self.pad.buttons & Control::JOIN)
+            | (u32::from(self.pad.left_trigger >= 64) << 16)
+            | (u32::from(self.pad.right_trigger >= 64) << 17)
+    }
     pub fn kind(&self) -> Kind {
         self.kind.unwrap_or_else(|| Kind::from_name(&self.name))
     }
@@ -259,6 +273,7 @@ pub enum InputAction {
     Select(usize),
     West(usize),
     North(usize),
+    Stick(usize),
     Move(isize, isize),
     Shoulder(isize),
     Players,
@@ -354,6 +369,8 @@ pub struct Seat {
     closer_soon: bool,
     pub combination: Option<f64>,
     pub menu_down: Option<f64>,
+    /// A second press of the same Menu button immediately after joining is only an echo.
+    joined_with_menu: Option<f64>,
     /// Since when View is held to leave the seat.
     leaving: Option<f64>,
     pub latch: [f64; Control::GAMEPLAY.len()],
@@ -382,6 +399,7 @@ impl Seat {
             closer_soon: false,
             combination: None,
             menu_down: None,
+            joined_with_menu: None,
             leaving: None,
             held_for_game: 0,
             latch: [-10.; Control::GAMEPLAY.len()],
@@ -548,6 +566,7 @@ impl Seat {
 fn update_device(current: &mut Device, incoming: &Device) {
     (current.place, current.twin, current.kind) = (incoming.place, incoming.twin, incoming.kind);
     current.battery = incoming.battery;
+    current.admitted_by_press = incoming.admitted_by_press;
     if current.ids != incoming.ids {
         current.ids.clone_from(&incoming.ids)
     }
@@ -566,6 +585,7 @@ pub struct Party {
     last_join: f64,
     end_latched: bool,
     gate_until: f64,
+    open_on_press: bool,
     /// Whose the first `Move`, `Shoulder` or `Players` of the last [`Self::update`] was.
     mover: Option<usize>,
 }
@@ -579,6 +599,7 @@ impl Default for Party {
             last_join: -100.,
             end_latched: false,
             gate_until: -1.,
+            open_on_press: false,
             mover: None,
         }
     }
@@ -657,11 +678,16 @@ impl Party {
             self.last_join = t
         }
     }
+    /// The native pause overlay can open while Start is still down. Other hosts can
+    /// keep waiting for the release to distinguish the two-button exit chord.
+    pub fn menu_on_press(&mut self) {
+        self.open_on_press = true;
+    }
     pub fn handoff(&mut self, t: f64) {
         for s in &mut self.seats {
             s.handoff()
         }
-        self.gate_until = t + 0.24;
+        self.gate_until = t;
         self.end_latched = false;
     }
 
@@ -701,22 +727,29 @@ impl Party {
         let mut joined = false;
         if active {
             for d in devices {
-                let previous = self
-                    .latest
-                    .iter()
-                    .find(|p| p.place == d.place)
-                    .map_or(0, PadLabels::nav_buttons);
+                let previous = self.latest.iter().find(|p| p.place == d.place).map_or_else(
+                    || {
+                        if d.admitted_by_press {
+                            0
+                        } else {
+                            d.join_buttons()
+                        }
+                    },
+                    Device::join_buttons,
+                );
                 if self.seats.iter().any(|s| s.device.place == d.place)
-                    || d.pad.buttons & !previous & Control::JOIN == 0
+                    || d.join_buttons() & !previous == 0
                 {
                     continue;
                 }
+                let mut arriving = Seat::new(d.clone());
+                arriving.joined_with_menu = (d.pad.buttons & Control::START != 0).then_some(now);
                 if let Some(i) = self.missing() {
-                    self.seats[i] = Seat::new(d.clone());
+                    self.seats[i] = arriving;
                     actions.push(Recover(i));
                 } else if !in_game && self.seats.len() < 4 {
                     let index = self.seats.len();
-                    self.seats.push(Seat::new(d.clone()));
+                    self.seats.push(arriving);
                     actions.push(Join(index));
                 } else {
                     continue;
@@ -734,7 +767,7 @@ impl Party {
             let pressed = bits & !seat.last_buttons;
             seat.last_buttons = bits;
             seat.suppressed &= bits;
-            if in_game && bits & Control::EXIT == Control::EXIT {
+            if in_game && bits & !seat.suppressed & Control::EXIT == Control::EXIT {
                 any_chord = true;
                 seat.menu_down = None;
                 let start = *seat.combination.get_or_insert(now);
@@ -749,10 +782,19 @@ impl Party {
                 seat.menu_down = None;
             }
             if !active || joined {
+                if (!active && !in_game) || joined {
+                    // Inactive reports consume edges and cannot arm stick repeat.
+                    seat.await_center = bits & Control::DIRECTIONS != 0;
+                    seat.leaving = None;
+                }
                 continue;
             }
             if in_game {
                 if pressed & Control::START != 0 {
+                    if self.open_on_press {
+                        actions.push(Menu(i));
+                        continue;
+                    }
                     seat.menu_down = Some(now)
                 }
                 if bits & Control::START == 0 && seat.menu_down.take().is_some() {
@@ -774,6 +816,12 @@ impl Party {
                     continue;
                 }
                 if pressed & Control::START != 0 {
+                    if seat
+                        .joined_with_menu
+                        .is_some_and(|joined| now - joined < 0.9)
+                    {
+                        continue;
+                    }
                     actions.push(Menu(i));
                     continue;
                 }
@@ -788,6 +836,9 @@ impl Party {
             {
                 actions.push(Players);
                 self.mover.get_or_insert(i);
+            }
+            if !in_game && pressed & Control::RIGHT_CLICK != 0 {
+                actions.push(Stick(i));
             }
             if pressed & d.confirm() != 0 {
                 actions.push(Select(i))
@@ -827,7 +878,15 @@ impl Party {
                     self.mover.get_or_insert(i);
                     moved = true;
                 }
-                seat.next_repeat = now + if fresh { 0.36 } else { 0.12 };
+                // Keep the phase when 120 ms falls between two refreshes.
+                // After a long stall resume at normal speed, without a burst.
+                seat.next_repeat = if fresh {
+                    now + 0.36
+                } else if now - seat.next_repeat < 0.06 {
+                    seat.next_repeat + 0.12
+                } else {
+                    now + 0.12
+                };
             }
         }
         if !any_chord {

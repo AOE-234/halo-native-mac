@@ -26,7 +26,7 @@ PROFILE = ["-Wno-everything", "-Werror=profile-instr-out-of-date", "-mllvm", "-p
 LANGUAGE = {".c": ["-std=gnu11"], ".cc": ["-xc++", "-std=gnu++20", "-fcxx-exceptions", "-nostdinc++"]}
 BEHIND = 1 << 40  # hooks.ORIGINAL; not imported, because this file also runs with an older Python
 CRATES = pathlib.Path(__file__).resolve().parents[1] / "crates"
-APP = frozenset(["hn_eh_land", "hn_eh_catch", "hn_eh_lost", "hn_guest_function", "hn_slot_tables", "y0_dispatch", "y0_trap", "y0_fault", "y0_fastfail", "y0_cpuid", "y0_rdtsc", "y0_set_mxcsr", "y0_xsave", "solo_wanted", "solo_waiting", "solo_give_way", "solo_wait_again", "hn_coop_large_group"])
+APP = frozenset(["hn_eh_land", "hn_eh_catch", "hn_eh_lost", "hn_guest_function", "hn_slot_tables", "y0_dispatch", "y0_trap", "y0_fault", "y0_fastfail", "y0_cpuid", "y0_rdtsc", "y0_set_mxcsr", "y0_xsave", "solo_wanted", "solo_waiting", "solo_give_way", "solo_wait_again", "hn_coop_large_group", "hn_coop_goes_on"])
 SYSTEM = frozenset(["___chkstk_darwin", "___divti3", "___udivti3", "___modti3", "___umodti3", "_memcpy", "_memset", "_bzero", "_fma", "_fmaf", "_sin", "_cos", "_tan", "_atan2", "_log2", "_log1p", "_exp2", "_expm1", "_ldexp", "_frexp", "_scalbn", "_fmod", "_remainder", "_fegetround", "_fesetround", "___sincos_stret",
                     "___gxx_personality_v0", "___cxa_begin_catch", "___cxa_end_catch", "__Unwind_Resume", "___clang_call_terminate", "__ZTVN10__cxxabiv117__class_type_infoE"])
 
@@ -100,7 +100,7 @@ def main() -> int:
         hooks |= used
         strange = {x for x in missing - used if x[1:] not in APP and x[1:] not in a.rule and x not in SYSTEM}
         made = d / "manifest.json"
-        if made.exists() and bool(json.loads(made.read_text()).get("coop_rules")) != ("_hn_coop_large_group" in missing):
+        if made.exists() and bool(json.loads(made.read_text()).get("coop_rules")) != bool({"_hn_coop_large_group", "_hn_coop_goes_on"} & missing):
             ok = False
             print(f"{d.name}: the rules for large groups are in the manifest or in the objects, not in both")
         if strange or len(there) != len(set(there)):

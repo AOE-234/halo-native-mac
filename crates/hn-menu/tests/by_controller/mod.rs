@@ -3,7 +3,7 @@
 use crate::common::{SCREEN, Scratch, data, plan};
 use hn_input::{
     DeviceId, DeviceStatus, Transport,
-    finding::{Caller, Heard, Listed, Pair, Spot},
+    finding::{Caller, Heard, Pair, Spot},
     pairing::{Bluetooth, Effect, Method, Stage},
 };
 use hn_menu::{
@@ -139,7 +139,15 @@ impl Couch {
             if c.room.page == P::Lobby || c.room.in_game && resumed {
                 return Some(presses);
             }
-            c.push(Push::Back);
+            if c.room.inspecting() {
+                let seat = c.room.seat;
+                c.pads[seat].pad.buttons = c.pads[seat].cancel();
+                c.wait(0.9);
+                c.pads[seat].pad.buttons = 0;
+                c.look(0.05);
+            } else {
+                c.push(Push::Back);
+            }
             // Choosing the places anew ends a moment later.
             if c.room.page == P::ChangePlaces {
                 c.wait(4.);
@@ -158,13 +166,11 @@ fn name(page: P) -> &'static str {
         P::Chooser(_) => "chooser",
         P::Opponents => "opponents",
         P::Settings => "settings",
+        P::Keyboard => "keyboard",
         P::Controls => "controls",
-        P::Map => "map",
         P::Match => "match menu",
         P::Films => "films",
-        P::Guide => "how to play",
         P::Connect => "connect",
-        P::Known => "known controllers",
         P::ChangePlaces => "change places",
         P::Setup => "questions of the Mac",
     }
@@ -172,17 +178,27 @@ fn name(page: P) -> &'static str {
 /// Goes through all pages that can be reached from here, tries every line of each, and gives their names.
 fn walk(start: Couch, who: &str) -> BTreeSet<&'static str> {
     let mut seen = BTreeSet::new();
-    let mut been: Vec<(P, bool)> = vec![];
+    let mut been: Vec<(P, bool, bool)> = vec![];
     let mut next = vec![start];
-    while let Some(couch) = next.pop() {
+    while let Some(mut couch) = next.pop() {
         let campaign = couch.room.plan.mode().mode == 1;
         let page = couch.room.page;
-        if been.contains(&(page, campaign)) {
+        let route = (page, campaign, couch.room.inspecting());
+        if been.contains(&route) {
             continue;
         }
-        been.push((page, campaign));
+        been.push(route);
         seen.insert(name(page));
         assert!(couch.way_out().is_some(), "{who}: no way out of {page:?}");
+        if couch.room.testing() {
+            couch.who = couch.room.seat;
+            couch.pads[couch.who].pad.buttons = hn_menu::Control::START;
+            couch.wait(1.);
+            couch.pads[couch.who].pad.buttons = 0;
+            couch.look(0.1);
+            assert!(!couch.room.testing());
+            assert!(couch.way_out().is_some());
+        }
         let (all, lines) = (couch.room.actions(), couch.lines());
         // A long list goes on as it begins.
         for zone in all.iter().take(24) {
@@ -199,16 +215,14 @@ fn walk(start: Couch, who: &str) -> BTreeSet<&'static str> {
     seen
 }
 
-const LOBBY_PAGES: [&str; 14] = [
+const LOBBY_PAGES: [&str; 12] = [
     "change places",
     "chooser",
     "connect",
     "controls",
     "films",
-    "how to play",
-    "known controllers",
+    "keyboard",
     "lobby",
-    "map",
     "more",
     "opponents",
     "questions of the Mac",
@@ -256,6 +270,6 @@ fn the_menu_of_a_match_opens_and_closes_for_every_kind() {
         couch.wait(1.5);
         couch.room.commands.clear();
         let seen: Vec<_> = walk(couch, kind.name()).into_iter().collect();
-        assert_eq!(seen, ["controls", "how to play", "match menu"]);
+        assert_eq!(seen, ["controls", "match menu"]);
     }
 }

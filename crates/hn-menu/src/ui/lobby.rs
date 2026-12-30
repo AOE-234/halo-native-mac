@@ -1,170 +1,547 @@
-//! The lobby: the row of games, the chosen map as the whole page with what can be done with it, and the four players.
-use super::{Rect, draw::*, native::*};
-use crate::{Device, MatchField, MatchPlan, Options, PadLabels, Seat, Zone};
+//! The match on the left, the controllers on the right. Every hit is a Room action.
+use super::{Rect, draw::*, live::fade, native::*};
+use crate::{Control, MatchField, MatchPlan, Options, PadLabels, Zone};
+
+pub(super) fn header(art: &Artwork, p: &MatchPlan, height: f64) {
+    art.paint_image("logo", r(46, 35, 220, 56), true, 1., 0.5);
+    for (icon, title, x, w) in [
+        ("gamecontroller", "Controls", 1064, 222),
+        ("gearshape", "Settings", 1304, 184),
+    ] {
+        symbol(icon, r(x, 48, 34, 32), BLUE);
+        label(title, r(x + 46, 42, w - 40, 44), bright(27), TEXT);
+    }
+    line(48., 112., 1440.);
+    for (i, g) in p.data.games.iter().enumerate() {
+        let chosen = i == p.game_id;
+        let card = r(48. + 208. * i as f64, 136, 192, height);
+        let card = if chosen { card.inset(-3.) } else { card };
+        {
+            let _mask = clip(card, 16.);
+            fill(card, INK, 0.);
+            art.paint_image(
+                &format!("cover-{}", g.id),
+                card,
+                false,
+                if chosen {
+                    1.
+                } else if height <= 140. {
+                    0.55
+                } else {
+                    0.75
+                },
+                if height <= 140. { 0.15 } else { 0.10 },
+            );
+            gradient(
+                r(card.x, card.max_y() - 104., card.width, 104),
+                INK.alpha(0.),
+                INK.alpha(0.96),
+            );
+        }
+        stroke(
+            card,
+            if chosen { GOLD } else { LINE },
+            16.,
+            if chosen { 3. } else { 1. },
+        );
+        if chosen {
+            stroke(card.inset(-4.), GOLD.alpha(0.52), 18., 1.);
+        }
+        label(
+            &g.short,
+            r(card.x, 82. + height, card.width, 54),
+            heading(35).center(),
+            if chosen { GOLD } else { TEXT },
+        );
+    }
+}
 
 impl Canvas<'_> {
-    pub(super) fn lobby(&mut self) {
-        self.hero();
-        self.game_strip();
-        self.main_buttons();
-        for i in 0..4 {
-            let rect = r(LEFT + i as f64 * 364., 540, 348, 202);
-            self.player(i, rect);
+    pub(super) fn modes(&mut self) {
+        // The room stays visible behind the chooser. Only the chooser receives hits.
+        if !self.art.still_room(self.room, self.scale) {
+            let mut behind = Canvas::new(self.room, self.art, self.scale);
+            behind.hot = None;
+            behind.lobby();
+            fill(self.frame, INK.alpha(0.70), 0.);
         }
-        self.links();
-        let mut hints: Vec<Hint> = vec![
-            (Press::Start, "Space", "Play"),
-            (Press::Yes, "Return", "Select"),
-            (Press::Shoulders, "", "Game"),
-            (Press::West, "R", "Surprise me"),
-            (Press::North, "C", "My controls"),
-        ];
-        if !self.room.party.seats.is_empty() {
-            hints.push((Press::View, "", "Hold to leave"))
-        }
-        self.hints(&hints);
-    }
-
-    /// The map's picture over the whole page, darkest where there is writing.
-    fn hero(&self) {
-        let f = self.frame;
-        let key = self.room.plan.key();
-        let large = format!("loading-{key}");
-        self.art.paint_backdrop(&key, f, || {
-            fill(f, INK, 0.);
-            let there = self.art.names.contains_key(&large);
-            self.image(if there { &large } else { &key }, f, false);
-            fill(f, INK.alpha(0.06), 0.);
-            gradient(
-                r(f.x, f.y, f.width, f.height * 0.3),
-                INK.alpha(0.86),
-                INK.alpha(0.),
-            );
-            // The pictures of the versus maps have a plan of the map on their left half, just where the writing is.
-            let (solid, dark) = if self.room.plan.mode().mode == 3 {
-                (0.3, 0.94)
-            } else {
-                (0., 0.76)
-            };
-            let edge = f.width * solid;
-            fill(r(f.x, f.y, edge, f.height), INK.alpha(dark), 0.);
-            gradient_across(
-                r(f.x + edge, f.y, f.width * 0.72 - edge, f.height),
-                INK.alpha(dark),
-                INK.alpha(0.),
-            );
-            gradient(
-                r(f.x, f.y + f.height * 0.42, f.width, f.height * 0.58),
-                INK.alpha(0.),
-                INK.alpha(0.97),
-            );
-        });
-    }
-
-    fn game_strip(&mut self) {
         let p = &self.room.plan;
-        let on_strip = matches!(self.hot, Some(Zone::Game(_)));
-        self.image("logo", r(LEFT, 28, 160, 40), true);
-        let shoulders = self.sign_of(Press::Shoulders, "").0;
-        let (left, right) = shoulders.split_once(' ').unwrap_or(("LB", "RB"));
-        let start = 226. + button_sign(left, 226., 48., None) + 12.;
-        let end = LEFT + WIDE - sign_width(right) - 12.;
-        button_sign(right, end + 12., 48., None);
-        let games = &p.data.games;
-        let step = (end - start + 8.) / games.len() as f64;
-        for (i, game) in games.iter().enumerate() {
-            let chip = r(start + i as f64 * step, 24, step - 8., 48);
-            let zone = Zone::Game(i);
-            let chosen = i == p.game_id;
-            let style = heading(27).center().min(22);
-            if chosen && on_strip {
-                let ink = self.ground(chip, zone, 7.);
-                label(&game.short, chip.inset_by(4., 0.), style, ink);
-            } else {
-                if chosen {
-                    fill(chip, GOLD.alpha(0.2), 7.);
-                    stroke(chip, GOLD, 7., 2.);
-                } else if self.is_near(zone) {
-                    stroke(chip, AQUA, 7., 2.)
-                }
-                let color = if chosen { GOLD } else { SECONDARY };
-                label(&game.short, chip.inset_by(4., 0.), style, color);
+        let rows = p.game().modes.len().div_ceil(4);
+        let h = 160. + 128. * rows as f64;
+        let y = (900. - h) * 0.5;
+        let panel = r(100, y, 1336, h);
+        fill(panel, rgb(0x0b2035), 20.);
+        stroke(panel, BLUE.alpha(0.48), 20., 1.);
+        label("Choose a mode", r(144, y + 26., 720, 66), heading(52), TEXT);
+        for (x, press, key, action) in [
+            (1010, Press::Yes, "Return", "Select"),
+            (1250, Press::Back, "Esc", "Back"),
+        ] {
+            let (key, face) = self.sign_of(press, key);
+            let w = self.choice_key(x as f64, y + 59., &key, face);
+            self.describe(r(x, y + 26., 206, 66), format!("{key}: {action}"));
+            label(
+                action,
+                r(x as f64 + w + 12., y + 31., 112, 60),
+                bright(27),
+                TEXT,
+            );
+            if action == "Back" {
+                self.zone(r(x, y + 26., 206, 66), Zone::Close, action);
             }
-            self.zone(chip, zone, &game.name);
         }
-        line(LEFT, 90., WIDE);
+        for (i, m) in p.game().modes.iter().enumerate() {
+            let x = 144. + 316. * (i % 4) as f64;
+            let top = y + 118. + 128. * (i / 4) as f64;
+            let tile = r(x, top, 300, 112);
+            let zone = Zone::Choice(i);
+            let hot = self.is_hot(zone);
+            let ink = self.ground(tile, zone, 12.);
+            let icon = r(x + 20., top + 25., 62, 62);
+            if hot {
+                dot(icon.mid_x(), icon.mid_y(), 72., INK);
+            }
+            self.image(&format!("mode-{}", m.id), icon, true);
+            let name = m.name.trim_end_matches(" Co-op");
+            label(name, r(x + 97., top, 195, 112), heading(30).min(22), ink);
+            if i == p.mode_id && !hot {
+                stroke(tile, BLUE, 12., 2.);
+            }
+            self.zone(tile, zone, name);
+        }
     }
 
-    fn main_buttons(&mut self) {
+    /// Paint the pieces shared by every controller state, including their hit targets.
+    pub(super) fn fixed_lobby(&mut self) {
         let room = self.room;
         let p = &room.plan;
-        let mode = mode_name(p);
-        eyebrow(&format!("{}  ·  {mode}", p.game().name), LEFT, 118., 1100.);
-        label(
-            &p.level().name,
-            r(LEFT, 150, WIDE, 100),
-            heading(84).min(44),
-            TEXT,
-        );
-        let mut about = vec![];
-        for field in [MatchField::Rule, MatchField::Layout, MatchField::Difficulty] {
-            let value = p.value(field);
-            let told = match field {
-                // "Slayer, Slayer" says nothing.
-                MatchField::Rule => p.mode().mode != 1 && value != mode,
-                MatchField::Layout => p.layouts.len() > 1,
-                _ => p.mode().is_coop(),
+        let f = self.frame;
+        self.art.paint_backdrop("couch", f, || {
+            fill(f, INK, 0.);
+            self.art.paint_image("backdrop", f, false, 1., 0.5);
+            gradient(f, INK.alpha(0.24), INK.alpha(0.75));
+        });
+        header(self.art, p, 133.);
+        for (i, game) in p.data.games.iter().enumerate() {
+            self.target(
+                r(48. + 208. * i as f64, 136, 192, 133),
+                Zone::Game(i),
+                &game.name,
+            );
+        }
+        for (x, w, zone, name) in [
+            (1064, 222, Zone::Inspect, "Controls"),
+            (1304, 184, Zone::Settings, "Settings"),
+        ] {
+            self.target(r(x - 8, 33, w + 12, 62), zone, name);
+        }
+        if room.game_films().next().is_some() {
+            let area = r(288, 34, 144, 60);
+            symbol("film", r(300, 49, 32, 30), BLUE);
+            label("Films", r(342, 42, 90, 44), bright(25), TEXT);
+            self.target(area, Zone::Films, "Films");
+        }
+        self.selection();
+    }
+    pub(super) fn lobby(&mut self) {
+        let room = self.room;
+        if let Some(mut paper) = self.art.sheet(room, self.scale, false) {
+            for hit in paper.hits.drain(..) {
+                let b = hit.bounds;
+                let rect = Rect::new(
+                    (b.x - self.scale.left) / self.scale.factor,
+                    (b.y - self.scale.top) / self.scale.factor,
+                    b.width / self.scale.factor,
+                    b.height / self.scale.factor,
+                );
+                self.target(rect, hit.zone, hit.label);
+            }
+            self.board.reading = paper.reading;
+            self.board.cut = paper.cut;
+            self.board.smallest = paper.smallest;
+        } else {
+            self.fixed_lobby();
+        }
+        // The static header is cached across joins. Only Connect depends on capacity.
+        if room.party.seats.len() < 4 || room.party.missing().is_some() {
+            symbol("plus.circle", r(830, 48, 34, 32), BLUE);
+            label("Connect", r(876, 42, 176, 44), bright(27), TEXT);
+            self.target(r(822, 33, 228, 62), Zone::Connect, "Connect");
+        }
+        let focus = if let Some(Zone::Seat(i)) = self.hot {
+            Some(i)
+        } else {
+            None
+        };
+        room.cards
+            .players(self.art, room.inspection.as_ref().map(|_| room.seat), focus);
+        self.player_targets();
+        self.actions();
+        let (words, color) = self.status();
+        let alert = matches!(
+            room.connecting.bluetooth,
+            hn_input::pairing::Bluetooth::Off | hn_input::pairing::Bluetooth::Denied
+        ) || room.now < room.notice_until && !room.notice.is_empty()
+            || room.party.missing().is_some()
+            || self.is_hot(Zone::Continue)
+            || self.is_hot(Zone::Play)
+                && (room.chosen_checkpoint().is_some()
+                    || room
+                        .party
+                        .seats
+                        .iter()
+                        .any(|s| s.device.battery.is_some_and(|c| c.is_low())));
+        let on_header = |z| {
+            matches!(
+                z,
+                Some(
+                    Zone::ChangePlaces
+                        | Zone::Films
+                        | Zone::Settings
+                        | Zone::Connect
+                        | Zone::Inspect
+                        | Zone::Controls
+                )
+            ) || matches!(z,Some(Zone::Seat(i)) if i>=room.cards.count)
+        };
+        if alert && !on_header(self.hot) && !on_header(room.hover) {
+            let bar = r(48, 16, 1440, 94);
+            fill(bar, INK, 10.);
+            let text = bar.inset_by(16., 8.);
+            let style = if text_width(&words, bright(25)) > text.width {
+                bright(25).center().multi()
+            } else {
+                bright(25).center()
             };
-            if told {
-                about.push(match field {
-                    MatchField::Layout => format!("{value} layout"),
-                    _ => value,
-                })
+            label(&words, text, style, color);
+        }
+        self.describe(r(48, 34, 1440, 60), words);
+    }
+
+    fn target(&mut self, area: Rect, zone: Zone, name: impl Into<String>) {
+        if self.is_hot(zone) {
+            self.board.gold = Some(zone);
+            stroke(area.inset(-3.), INK, 12., 6.);
+            stroke(area.inset(-3.), GOLD, 12., 3.33);
+        } else if self.is_near(zone) {
+            stroke(area, AQUA, 12., 2.);
+        }
+        self.zone(area, zone, name);
+    }
+
+    fn selection(&mut self) {
+        let p = &self.room.plan;
+        let mode = r(48, 298, 616, 181);
+        let map = r(48, 495, 616, 273);
+        let title = mode_name(p);
+        let map_name = if p.mode().is_ops() {
+            &p.rule().name
+        } else {
+            &p.level().name
+        };
+        let detail = summary(p);
+        let fields = p.fields();
+        let choose = fields.contains(&MatchField::Mode);
+        let change = fields.contains(&p.map_field());
+        {
+            let _clip = clip(mode, 14.);
+            gradient(mode, rgb(0x1b5c93), rgb(0x0f3458));
+            fill(
+                r(mode.x, mode.y, mode.width, 1.25),
+                rgb(0x7cc4f5).alpha(0.60),
+                0.,
+            );
+            self.image(&format!("mode-{}", p.mode().id), r(76, 328, 118, 118), true);
+            label(title, r(214, 296, 384, 130), heading(142).min(37), TEXT);
+            label(
+                &detail,
+                r(222, 422, 409, 48),
+                bright(29).min(22),
+                TEXT.alpha(0.85),
+            );
+            if choose {
+                symbol("chevron.right", r(603, 371, 32, 34), BLUE);
             }
         }
-        if p.skulls() != 0 {
-            about.push(format!("Skulls: {}", p.value(MatchField::Skulls)))
+        stroke(mode, LINE, 14., 1.);
+        if choose {
+            self.target(
+                mode,
+                Zone::Field(MatchField::Mode),
+                format!("Change mode. {title}. {detail}"),
+            );
         }
-        about.push(match room.party.seats.len() {
-            0 => "1 to 4 players".into(),
-            1 => "1 player".into(),
-            n => format!("{n} players"),
-        });
-        let about = about.join("  ·  ");
-        label(&about, r(LEFT, 252, WIDE, 38), small(27).min(22), TEXT);
-        let goal = crate::Objective::objective(p);
-        label(goal, r(LEFT, 298, 860, 68), small(23).multi(), SECONDARY);
+        {
+            let _clip = clip(map, 14.);
+            let key = p.key();
+            let wide = format!("wide-{key}");
+            self.art.paint_image(
+                if self.art.names.contains_key(&wide) {
+                    &wide
+                } else {
+                    &key
+                },
+                map,
+                false,
+                1.,
+                0.48,
+            );
+            // Even on white snow the lettering sits over at least 65% navy.
+            gradient(r(48, 566, 616, 103), INK.alpha(0.), INK.alpha(0.65));
+            gradient(r(48, 669, 616, 99), INK.alpha(0.65), INK.alpha(0.91));
+            label(map_name, r(77, 658, 510, 96), heading(74).min(22), TEXT);
+            if change {
+                symbol("chevron.right", r(603, 689, 32, 34), TEXT);
+            }
+        }
+        stroke(map, LINE, 14., 1.);
+        if change {
+            self.target(
+                map,
+                Zone::Field(p.map_field()),
+                format!("Change {}. {map_name}", p.field_name(p.map_field())),
+            );
+        }
         self.describe(
-            r(LEFT, 118, WIDE, 248),
+            r(48, 298, 616, 470),
             format!(
-                "{}. {}. {mode}. {about}. {goal}",
-                p.level().name,
-                p.game().name
+                "{}. {title}. {detail}. {map_name}. {}",
+                p.game().name,
+                crate::Objective::objective(p)
             ),
         );
+    }
 
-        let buttons = room.rows()[1].clone();
-        let names: Vec<_> = buttons.iter().map(|&z| self.main_name(z)).collect();
-        let style = bright(28);
-        let widths: Vec<_> = names.iter().map(|n| text_width(n, style) + 56.).collect();
-        // All on one line, however long a mission's name is.
-        let gap = 14.;
-        let room_there = WIDE - gap * (names.len() - 1) as f64;
-        let part = (room_there / widths.iter().sum::<f64>()).min(1.);
-        let mut x = LEFT;
-        for ((zone, name), width) in buttons.into_iter().zip(names).zip(widths) {
-            let rect = r(x, 384, width * part, 68);
-            let ink = self.ground(rect, zone, 9.);
-            label(&name, rect.inset_by(12., 0.), style.center().min(22), ink);
-            self.zone(rect, zone, name);
-            x = rect.max_x() + gap;
+    fn player_targets(&mut self) {
+        let room = self.room;
+        let count = room.cards.count;
+        let seats = room.party.seats.len();
+        let waiting = room.waiting_pads();
+        for i in 0..4 {
+            let zone = Zone::Seat(i);
+            let x = 688. + 408. * (i % 2) as f64;
+            let y = 298. + 244. * (i / 2) as f64;
+            let card = r(x, y, 392, if count > 2 { 226 } else { 470 });
+            let number = i + 1;
+            if i >= count {
+                // When the two large cards fill the row, the remaining invitations sit by Controllers.
+                let area = if count % 2 == 1 && i == count {
+                    card
+                } else {
+                    r(808. - (4 - i) as f64 * 51., 40, 44, 48)
+                };
+                if area.width < 100. && (self.is_hot(zone) || self.is_near(zone)) {
+                    symbol("plus.circle", area.inset(8.), MUTED.alpha(0.72));
+                }
+                self.target(
+                    area,
+                    zone,
+                    format!("Player {number}. Connect a controller."),
+                );
+                continue;
+            }
+            let name = if let Some(seat) = room.party.seats.get(i) {
+                let d = &seat.device;
+                let bat = d
+                    .battery
+                    .filter(|_| seat.online)
+                    .map_or(String::new(), |b| format!(", {}% battery", b.percent));
+                let place = split_place(seats, i).unwrap_or_default();
+                let mut where_ = place.to_string();
+                if room.plan.rule().team && seats > 1 {
+                    let side = if room.plan.team_order(seats).as_bytes()[i] == b'0' {
+                        "Red"
+                    } else {
+                        "Blue"
+                    };
+                    where_.push_str(&format!(", {side} team"));
+                    if !self.art.layered {
+                        label(side, r(x + 20., y + 14., 94, 32), bright(24), TEXT);
+                    }
+                }
+                let leaving = room.party.leave_fraction(i, room.now);
+                if leaving > 0. {
+                    let track = r(x + 18., card.max_y() - 18., 356, 6);
+                    fill(track, LINE, 0.);
+                    fill(
+                        Rect {
+                            width: track.width * leaving,
+                            ..track
+                        },
+                        GOLD,
+                        0.,
+                    );
+                    self.moves(card);
+                }
+                if d.is_half() {
+                    label(
+                        "Halo needs both Joy-Cons",
+                        r(x + 10., y + 8., 370, 36),
+                        bright(23).center(),
+                        TEXT,
+                    );
+                }
+                if seat.online {
+                    format!(
+                        "Player {number}, {where_}, {}{bat}. Controls.",
+                        room.names[i].clone().unwrap_or_else(|| d.short_name())
+                    )
+                } else {
+                    format!(
+                        "Player {number}, {} disconnected, turn back on.",
+                        d.short_name()
+                    )
+                }
+            } else if let Some(pending) = room.cards.pending(i) {
+                format!("{}. {}.", pending.kind.name(), pending.label())
+            } else if let Some(d) = waiting
+                .get(i - seats)
+                .filter(|_| room.party.missing().is_none())
+            {
+                format!("{}. Press a button to join.", d.short_name())
+            } else {
+                format!("Player {number}. Connect a controller.")
+            };
+            self.zone(card, zone, name);
+            if self.is_hot(zone) {
+                self.board.gold = Some(zone);
+            }
+            if self.is_near(zone) {
+                stroke(card, AQUA, 14., 2.);
+            }
+            if i < seats {
+                let close = r(card.max_x() - 48., y + 4., 44, 44);
+                let remove = Zone::Remove(i);
+                if self.is_near(zone) || self.is_near(remove) || !room.party.seats[i].online {
+                    symbol(
+                        "xmark",
+                        close.inset(11.),
+                        if self.is_near(remove) { ALERT } else { TEXT },
+                    );
+                }
+                self.zone(close, remove, format!("Remove player {number}"));
+            }
         }
-        let (words, color) = self.status();
-        let area = r(LEFT, 468, WIDE, 44);
-        label(&words, area, bright(25).min(22), color);
-        self.describe(area, words);
-        if room.is_starting() {
-            self.moves(r(LEFT, 380, WIDE, 140))
+    }
+    fn actions(&mut self) {
+        let room = self.room;
+        let show = room.cards.seats_present()
+            || !room.party.latest.is_empty()
+            || room.keys
+            || room.hover.is_some()
+            || self.hot != Some(Zone::Play);
+        let t = if !show {
+            0.
+        } else if room.cards.seats_present() {
+            room.cards.footer_progress()
+        } else {
+            1.
+        };
+        let main = &room.rows()[1];
+        let extras = main
+            .iter()
+            .copied()
+            .filter(|z| matches!(z, Zone::Opponents | Zone::Continue));
+        let mut pos = 1018.;
+        let mut buttons = vec![(Zone::Play, r(1032, 802, 456, 64))];
+        if main.contains(&Zone::More) {
+            pos = 750.;
+            buttons.push((Zone::More, r(pos, 802, 258, 64)));
+        }
+        for zone in extras {
+            let w = if zone == Zone::Continue { 258. } else { 191. };
+            pos -= w + 14.;
+            buttons.push((zone, r(pos, 802, w, 64)));
+        }
+        fade(t, || {
+            line(48., 788., 1440.);
+            let keys = self.sign_of(Press::Shoulders, "").0;
+            let (left, right) = keys.split_once(' ').unwrap_or(("LB", "RB"));
+            for (x, key, bit) in [(48, left, Control::LB), (106, right, Control::RB)] {
+                let cap = r(x, 815, 50, 34);
+                let (tint, lit) = room.cards.bumper(bit);
+                fill(cap, tint.alpha(lit), 6.);
+                stroke(cap, SECONDARY, 6., 1.5);
+                label(
+                    key,
+                    r(x, 817, 50, 34),
+                    bright(22).center(),
+                    if lit > 0.5 { INK } else { TEXT },
+                );
+            }
+            label("Game", r(170, 809, 118, 52), bright(27), TEXT);
+            if pos > 512. {
+                let (key, face) = self.sign_of(Press::Yes, "Return");
+                let w = self.choice_key(291., 832., &key, face);
+                let action = match self.hot {
+                    Some(Zone::Seat(i)) if i < room.party.seats.len() => "Controls",
+                    Some(Zone::Seat(_)) => "Connect",
+                    _ => "Select",
+                };
+                self.describe(r(291, 809, pos - 291., 52), format!("{key}: {action}"));
+                label(
+                    action,
+                    r(305. + w, 809, pos - 318. - w, 52),
+                    bright(27).min(22),
+                    TEXT,
+                );
+            }
+        });
+        for (zone, rect) in buttons {
+            let title = self.main_name(zone);
+            let hot = self.is_hot(zone);
+            let ink = if hot { INK } else { TEXT };
+            if hot {
+                self.board.gold = Some(zone);
+            }
+            fade(t, || {
+                fill(rect, if hot { GOLD } else { TILE }, 12.);
+                stroke(rect, if self.is_near(zone) { AQUA } else { LINE }, 12., 1.);
+                let (title, style) = match zone {
+                    Zone::Continue => ("Continue", heading(33)),
+                    Zone::Opponents => ("Play vs AI", heading(31)),
+                    Zone::More => (title.as_str(), heading(35)),
+                    _ => (title.as_str(), heading(38).spaced(1.6)),
+                };
+                let icon = match zone {
+                    Zone::More => Some("ellipsis"),
+                    Zone::Play if title == "PLAY" => Some("line.3.horizontal"),
+                    _ => None,
+                };
+                let mut words = rect.inset_by(12., 0.);
+                if let Some(icon) = icon {
+                    let key = room.live_pad().map_or("Menu", PadLabels::menu_name);
+                    let x = rect.mid_x() - text_width(title, style) * 0.5 - 26.;
+                    if zone == Zone::Play {
+                        self.describe(rect, format!("{key}: Play"));
+                    }
+                    if zone == Zone::Play && key != "Menu" {
+                        let width = (text_width(key, bright(22)) + 20.).max(38.);
+                        let origin = x + 19. - width;
+                        let cap = r(origin, 815, width, 38);
+                        stroke(cap, ink, 6., 2.);
+                        label(key, cap, bright(22).center(), ink);
+                    } else {
+                        if zone == Zone::Play {
+                            dot(x, 834., 38., ink);
+                        }
+                        symbol(
+                            icon,
+                            r(x - 14., 820, 28, 28),
+                            if zone == Zone::More {
+                                ink
+                            } else if hot {
+                                GOLD
+                            } else {
+                                INK
+                            },
+                        );
+                    }
+                    words.x += 25.;
+                }
+                label(title, words, style.center().min(22), ink);
+            });
+            self.zone(rect, zone, title);
         }
     }
 
@@ -174,19 +551,13 @@ impl Canvas<'_> {
         let p = &room.plan;
         let party = &room.party;
         match zone {
-            Zone::Play if party.seats.is_empty() => {
-                let button = room
-                    .waiting_pads()
-                    .first()
-                    .map_or("A OR ×", |d| d.confirm_name())
-                    .to_owned();
-                format!("PRESS {button} TO JOIN")
+            Zone::Play if party.seats.is_empty() => "Press a button".into(),
+            Zone::Play if party.missing().is_some() => {
+                format!("Waiting for P{}", party.missing().unwrap() + 1)
             }
-            Zone::Play if party.missing().is_some() => "WAITING FOR A CONTROLLER".into(),
-            Zone::Play if room.is_starting() => "STARTING…".into(),
-            Zone::Play if room.played => "PLAY AGAIN".into(),
-            Zone::Play if p.mode().id == "forge" => "OPEN FORGE".into(),
-            Zone::Play if room.offers_opponents() => "EXPLORE ALONE".into(),
+            Zone::Play if room.is_starting() => "Starting…".into(),
+            Zone::Play if p.mode().id == "forge" => "Open Forge".into(),
+            Zone::Play if room.offers_opponents() => "Explore alone".into(),
             Zone::Play => "PLAY".into(),
             Zone::Opponents => "Play vs AI".into(),
             Zone::Continue => {
@@ -195,7 +566,7 @@ impl Canvas<'_> {
             }
             Zone::Field(MatchField::Mode) => "Change mode".into(),
             Zone::Field(field) => format!("Change {}", p.field_name(field).to_lowercase()),
-            _ => "More".into(),
+            _ => "Match setup".into(),
         }
     }
 
@@ -207,36 +578,37 @@ impl Canvas<'_> {
             return (room.notice.clone(), GOLD);
         }
         if let Some(i) = party.missing() {
-            let words = format!(
-                "Player {}’s controller is gone. Turn it on, or press A or × on another one.",
-                i + 1
-            );
+            let words = format!("P{} disconnected. Turn back on.", i + 1);
             return (words, ALERT);
+        }
+        use hn_input::pairing::Bluetooth;
+        match room.connecting.bluetooth {
+            Bluetooth::Off => return ("Turn on Bluetooth on your Mac".into(), ALERT),
+            Bluetooth::Denied => return (hn_input::words::BT_DENIED.into(), ALERT),
+            _ => {}
         }
         let low = party.seats.iter().enumerate().find_map(|(i, s)| {
             let charge = s.device.battery.filter(|c| c.is_low())?;
             let percent = charge.percent;
-            Some(format!("Player {}’s controller is low: {percent}%.", i + 1))
+            Some(format!("P{} low battery ({percent}%).", i + 1))
         });
         let words = match self.hot {
             Some(Zone::Play) if low.is_some() => return (low.unwrap_or_default(), ALERT),
             _ if party.seats.is_empty() && room.waiting_pads().is_empty() => {
-                "Plug in a controller, or turn on one that was connected before.".into()
+                "Turn on or plug in a controller.".into()
             }
-            _ if party.seats.is_empty() => {
-                "Everybody presses A or × on their own controller. The first is player 1.".into()
-            }
+            _ if party.seats.is_empty() => "Press a button to join.".into(),
             Some(Zone::Continue) => match room.resumable() {
+                Some(saved) if saved.begins_again() => {
+                    let words = "Starts mission over. Checkpoint kept.";
+                    return (words.into(), GOLD);
+                }
                 Some(saved) if saved.guessed => {
                     // Whoever played on Legendary has to know before they press it.
                     let level = Options::DIFFICULTIES.get(saved.difficulty as usize);
-                    let skulls = if saved.skulls == 0 {
-                        "without"
-                    } else {
-                        "with its"
-                    };
+
                     let words = format!(
-                        "Part of this checkpoint can’t be read. It goes on in {}, {skulls} skulls.",
+                        "Resumes on {}. Checkpoint partly read.",
                         level.unwrap_or(&"Normal")
                     );
                     return (words, GOLD);
@@ -244,31 +616,22 @@ impl Canvas<'_> {
                 Some(saved) => {
                     let level = Options::DIFFICULTIES.get(saved.difficulty as usize);
                     let s = if saved.players == 1 { "" } else { "s" };
-                    let made = saved.instead.as_ref().map(|when| {
-                        let minutes = saved.played.unwrap_or(0) / 60;
-                        let s = if minutes == 1 { "" } else { "s" };
-                        format!("  ·  {when}, after {minutes} minute{s} of play")
-                    });
+
                     format!(
-                        "From the last checkpoint  ·  {} player{s}  ·  {}{}",
+                        "Checkpoint · {} player{s} · {}",
                         saved.players,
                         level.unwrap_or(&"Normal"),
-                        made.unwrap_or_default()
                     )
                 }
                 None => String::new(),
             },
             Some(Zone::Play) if room.chosen_checkpoint().is_some() => {
-                "Starts the mission from the beginning, not from your checkpoint.".into()
+                "Starts mission from the beginning.".into()
             }
-            Some(Zone::Play) if room.offers_opponents() => {
-                "Look around this map on your own. Nobody else is there.".into()
-            }
-            Some(Zone::Opponents) => "Choose a game with computer enemies.".into(),
-            _ if party.seats.len() == 1 => {
-                "Ready. Friends can still join with their own controllers.".into()
-            }
-            _ => format!("Ready for {} players.", party.seats.len()),
+            Some(Zone::Play) if room.offers_opponents() => "Empty map. No enemies here.".into(),
+            Some(Zone::Opponents) => "Pick a mode with enemies.".into(),
+            _ if party.seats.len() == 1 => "Ready. Friends can join anytime.".into(),
+            _ => format!("{} players ready.", party.seats.len()),
         };
         (words, TEXT)
     }
@@ -299,217 +662,51 @@ impl Canvas<'_> {
         }
         stroke(rect, BLUE.alpha(0.38), 11., 1.);
     }
-
-    fn player(&mut self, i: usize, rect: Rect) {
-        let room = self.room;
-        let zone = Zone::Seat(i);
-        let hot = self.is_hot(zone);
-        let color = SEATS[i];
-        let seat = room.party.seats.get(i);
-        let here = seat.is_some_and(|s| s.online);
-        {
-            let _clip = clip(rect, 10.);
-            fill(
-                rect,
-                INK.alpha(if seat.is_some() { 0.86 } else { 0.62 }),
-                0.,
-            );
-            if here {
-                fill(rect, color.alpha(0.12), 0.)
-            }
-            let bar = if seat.is_some() {
-                color
-            } else {
-                color.alpha(0.4)
-            };
-            fill(r(rect.x, rect.y, rect.width, 6), bar, 0.);
-        }
-        if hot {
-            self.board.gold = Some(zone);
-            stroke(rect, GOLD, 10., 3.);
-            stroke(rect.inset(-6.), GOLD.alpha(0.55), 13., 1.5);
-        } else {
-            stroke(rect, if self.is_near(zone) { AQUA } else { LINE }, 10., 1.);
-        }
-        let x = rect.x + 20.;
-        let wide = rect.width - 40.;
-        label(
-            format!("P{}", i + 1),
-            r(x, rect.y + 16., 70, 46),
-            heading(40),
-            color.light(),
-        );
-        let Some(seat) = seat else {
-            return self.empty_seat(i, rect);
-        };
-        let device = &seat.device;
-        let name = device.short_name();
-        let place = split_place(room.party.seats.len(), i).unwrap_or_default();
-        let mut where_ = place.to_owned();
-        if room.plan.rule().team && room.party.seats.len() >= 2 {
-            let side = room.plan.team_order(room.party.seats.len()).as_bytes()[i];
-            let team = if side == b'0' {
-                "red team"
-            } else {
-                "blue team"
-            };
-            where_ = format!("{place}, {team}");
-        }
-        self.battery(seat, r(rect.max_x() - 176., rect.y + 20., 112, 38));
-        label(
-            &name,
-            r(x, rect.y + 72., wide, 42),
-            bright(28).min(22),
-            TEXT,
-        );
-        let waiting = room.waiting_pads();
-        let takes = waiting
-            .first()
-            .filter(|_| room.party.missing() == Some(i))
-            .map(|pad| format!("Press {} to take over", pad.confirm_name()));
-        let warning = match () {
-            _ if takes.is_some() => takes.as_deref(),
-            _ if !seat.online => Some("Turn it on again"),
-            _ if device.is_half() => Some("Needs both Joy-Cons"),
-            _ => None,
-        };
-        let leaving = room.party.leave_fraction(i, room.now);
-        let (words, ink) = match warning {
-            _ if leaving > 0. => ("Keep holding to leave", GOLD),
-            Some(words) => (words, ALERT),
-            None => (&*where_, SECONDARY),
-        };
-        label(words, r(x, rect.y + 116., wide, 36), small(24).min(22), ink);
-        if leaving > 0. {
-            let track = r(x, rect.max_y() - 30., wide, 10);
-            fill(track, LINE, 0.);
-            let width = wide * leaving;
-            fill(Rect { width, ..track }, GOLD, 0.);
-            self.moves(rect);
-        } else if hot {
-            label(
-                "Open the controls",
-                r(x, rect.y + 154., wide, 34),
-                small(22),
-                GOLD,
-            );
-        }
-        self.zone(
-            rect,
-            zone,
-            match device.battery {
-                Some(charge) => {
-                    let percent = charge.percent;
-                    format!(
-                        "Player {}, {where_}, {name}, battery {percent}%. Controls",
-                        i + 1
-                    )
-                }
-                None => format!("Player {}, {where_}, {name}. Controls", i + 1),
-            },
-        );
-        let close = r(rect.max_x() - 50., rect.y + 16., 40, 42);
-        let color = if self.is_near(Zone::Remove(i)) {
-            ALERT
-        } else {
-            MUTED
-        };
-        symbol("xmark", close.inset(11.), color);
-        self.zone(close, Zone::Remove(i), format!("Remove player {}", i + 1));
-    }
-
-    fn battery(&self, seat: &Seat, rect: Rect) {
-        let Some(charge) = seat.device.battery.filter(|_| seat.online) else {
-            return;
-        };
-        let color = match charge.percent {
-            _ if charge.is_low() => ALERT,
-            0..=40 => GOLD,
-            _ => GREEN,
-        };
-        let style = bold(24).right();
-        let words = format!("{}%", charge.percent);
-        label(&words, rect, style, color);
-        let x = rect.max_x() - text_width(&words, style) - 48.;
-        let body = r(x, rect.mid_y() - 8., 34, 17);
-        stroke(body, color, 0., 2.);
-        fill(r(body.max_x(), rect.mid_y() - 3.5, 3, 8), color, 0.);
-        let inside = body.inset(4.);
-        let width = inside.width * f64::from(charge.percent.min(100)) / 100.;
-        fill(Rect { width, ..inside }, color, 0.);
-        if charge.charging {
-            symbol("bolt.fill", r(body.mid_x() - 8., body.y - 3., 16, 22), TEXT);
-        }
-    }
-
-    fn empty_seat(&mut self, i: usize, rect: Rect) {
-        let room = self.room;
-        let waiting = room.waiting_pads();
-        // While somebody's controller is gone, the next one that is pressed takes their place, not this one.
-        let free = room.party.missing().is_none();
-        let pad = waiting
-            .get(i - room.party.seats.len())
-            .filter(|_: &&&Device| free);
-        let x = rect.x + 20.;
-        let wide = rect.width - 40.;
-        let (first, second, ink) = match pad {
-            Some(pad) => (
-                format!("Press {} to join", pad.confirm_name()),
-                pad.short_name(),
-                GOLD,
-            ),
-            None => (
-                "Free".into(),
-                if self.is_hot(Zone::Seat(i)) {
-                    "Connect a controller".into()
-                } else {
-                    "Plug in a controller".into()
-                },
-                SECONDARY,
-            ),
-        };
-        label(
-            &first,
-            r(x, rect.y + 72., wide, 42),
-            bright(28).min(22),
-            ink,
-        );
-        label(
-            &second,
-            r(x, rect.y + 116., wide, 36),
-            small(24).min(22),
-            SECONDARY,
-        );
-        self.zone(
-            rect,
-            Zone::Seat(i),
-            format!("Player {}. {first}. {second}", i + 1),
-        );
-    }
-
-    /// Everything that is not about this match.
-    fn links(&mut self) {
-        let links = self.room.rows()[3].clone();
-        let width = (WIDE - 14. * (links.len() - 1) as f64) / links.len() as f64;
-        for (i, zone) in links.into_iter().enumerate() {
-            let (name, icon) = match zone {
-                Zone::ChangePlaces => ("Change places", "arrow.left.arrow.right"),
-                Zone::Films => ("Films", "film"),
-                Zone::Guide => ("How to play", "questionmark.circle"),
-                Zone::Controls => ("Controllers", "gamecontroller"),
-                _ => ("Settings", "gearshape"),
-            };
-            let rect = r(LEFT + i as f64 * (width + 14.), 762, width, 50);
-            self.control(name, rect, zone, Some(icon));
-        }
-    }
 }
-
 /// "Campaign", also for those who play it alone.
 pub(super) fn mode_name(p: &MatchPlan) -> &str {
     if p.mode().mode == 1 {
         "Campaign"
     } else {
         &p.mode().name
+    }
+}
+
+fn summary(p: &MatchPlan) -> String {
+    if p.mode().is_coop() {
+        let difficulty = p.value(MatchField::Difficulty);
+        return if p.skulls() != 0 {
+            format!("{difficulty}  ·  {} skulls", p.skulls().count_ones())
+        } else {
+            format!("{difficulty}  ·  {}", p.kind())
+        };
+    }
+    let rule = p.rule();
+    let detail = rule
+        .detail
+        .trim_end_matches('.')
+        .rsplit(". ")
+        .next()
+        .unwrap_or_default();
+    let score = detail
+        .split(" · ")
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(" to win");
+    let first = if rule.name == p.mode().name {
+        p.kind()
+    } else {
+        &rule.name
+    };
+    if score.starts_with(|c: char| c.is_ascii_digit()) {
+        let combined = format!("{first}  ·  {score}");
+        if text_width(&combined, bright(22)) < 405. {
+            return combined;
+        }
+    }
+    if text_width(first, bright(22)) < 405. {
+        first.to_string()
+    } else {
+        p.kind().into()
     }
 }

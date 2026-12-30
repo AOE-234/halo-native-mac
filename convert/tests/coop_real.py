@@ -99,6 +99,23 @@ def halo4_state() -> list[Try]:
     return out
 
 
+def goes_on(jump: int, lf: Any, start: int, before: list[int], load: int = 0, options: bytes = b"\1", size: int = 2 * PAGE, more: dict[int, bytes] | None = None) -> list[Try]:
+    """The map is there, and the question is how many players there are: `before` is what the calls up to that one answer.
+    With a saved game the engine loads it, unless this is more than one player and nobody says that they go on."""
+    after = sorted((i for i in lf.code_of(start).by.values() if i.address > lf.img.base + jump), key=lambda i: i.address)
+    load = load or next(i.operands[0].imm for i in after if i.mnemonic == "call") - lf.img.base
+    slot = next(i.address + i.size + i.operands[1].mem.disp for i in after if i.mnemonic == "mov" and i.operands[1].type == X.X86_OP_MEM) - lf.img.base
+    thread, nothing = DATA + size - 0x2000, DATA + size - 0x1000
+    out = []
+    for several, saved in ((0, 0), (1, 0), (0, -1), (1, -1)):
+        memory = area(DATA, size, (0, options), (0x40, struct.pack("<i", -1 if start != 0x151188 else 0)), (size - 0x2000 + 0x58, words(thread + 0x100)),
+                      (size - 0x2000 + 0x100, words(thread + 0x200)), (size - 0x2000 + 0x200, words(*[nothing] * 0x100)))
+        s = State({"rcx": DATA}, memory, [*before, several], gs=thread)
+        there = {slot: struct.pack("<i", saved)} | (more or {})
+        out.append(Try(s, there, called(load), saved == 0 and not several, saved == 0, (jump,)))
+    return out
+
+
 def data(place: int, size: int, disp: int) -> int:
     """An offset as the instruction makes it: its own, its length, and what it adds."""
     return place + size + disp
@@ -158,7 +175,15 @@ def halo2_match() -> list[Try]:
     return out
 
 
-def tries(name: str, start: int, lf: Any) -> list[Try]:
+def tries(name: str, start: int, lf: Any, rules: list[coop.Rule]) -> list[Try]:
+    if rules[0].ask == coop.GOES_ON:
+        jump = rules[0].rva
+        return {
+            "halo3.dll": lambda: goes_on(jump, lf, start, [1] * 15),
+            "halo3odst.dll": lambda: goes_on(jump, lf, start, [0], options=b"\0", more={0x2D81860 + k * 0xEB0: b"\0" for k in range(4)}),
+            "haloreach.dll": lambda: goes_on(jump, lf, start, [1] * 17 + [0], load=0x16888),
+            "halo4.dll": lambda: goes_on(jump, lf, start, [], load=0x49470, options=b"\5", size=8 * PAGE),
+        }[name]()
     if name in ("halo3.dll", "halo3odst.dll"):
         flag = next(i.operands[0].mem.disp for i in lf.code_of(start).by.values() if i.mnemonic == "test")
         return refusal(flag, start)
@@ -236,7 +261,7 @@ def main() -> None:
             folder.mkdir(parents=True)
             native = running.Native(folder, running.alone(lf, start), img.base, [lf.name(start)])
             codes = [lf.code_of(start), twin.code_of(start)]
-            todo = tries(name, start, lf)
+            todo = tries(name, start, lf, here)
             states = [with_data(img, codes, t) for t in todo]
             reached: set[int] = set()
             changed = 0
@@ -266,7 +291,7 @@ def main() -> None:
                 changed += t.says(small) != t.says(big)
             if not changed or any(not any(r.rva - 3 <= x <= r.rva for x in reached) for r in here):
                 raise SystemExit(f"{name}: {start:#x}: a rule was not shown to do anything")
-            print(f"{name} {start:#x}: rules at {', '.join(hex(r.rva) for r in here)}: {len(todo)} states, both forms equal Unicorn, {changed} end differently for a large group", flush=True)
+            print(f"{name} {start:#x}: rules at {', '.join(hex(r.rva) for r in here)}: {len(todo)} states, both forms equal Unicorn, {changed} end differently for {'several who go on' if here[0].ask == coop.GOES_ON else 'a large group'}", flush=True)
         print(f"{name}: {len(rules)} rules, {refused} of {refused} wrong bytes refused", flush=True)
 
 

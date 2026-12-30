@@ -50,12 +50,12 @@ fn a_control_changed_with_left_and_right_is_kept_when_start_goes_back_to_the_gam
     press(&mut room, A::Menu(0));
     press(&mut room, A::North(0));
     assert_eq!((room.page, room.seat), (ScreenPage::Controls, 0));
-    room.act(Zone::Adjust(5, 1));
+    room.act(Zone::Adjust(6, 1));
     assert!(room.commands.contains(&Command::Save));
     // What is at its end already changes nothing, so there is nothing to write.
     room.plan.options.pads[0].dead_zone = 30;
     room.commands.clear();
-    room.act(Zone::Adjust(5, 1));
+    room.act(Zone::Adjust(6, 1));
     assert!(!room.commands.contains(&Command::Save));
 }
 

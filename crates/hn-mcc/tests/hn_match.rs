@@ -89,6 +89,7 @@ fn a_match_from_start_to_end_and_another_after_it() {
     mcc.set_table(Table {
         settings,
         teams: Some(vec![1, 0]),
+        names: vec![None, Some("Ali".into())],
     });
     lock(&PADS)[1] = PadState::default();
     for round in 0..2 {
@@ -129,7 +130,7 @@ fn a_match_from_start_to_end_and_another_after_it() {
             "graphics d0 c0 5c 0",
             "start",
             "Player 1 is 9000000000100, view 90",
-            "Player 2 is 9000000000101, view 90",
+            "Ali is 9000000000101, view 90",
             r"folder C:\Couch\made-up-3\",
             "guid [00, 00, 00, 00, 00, 00, 34, 12, 80, 00, 00, 00, 00, 00, 00, 01]",
             "send 0",

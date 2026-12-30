@@ -5,8 +5,7 @@
 //! The rules, which nothing may loosen:
 //! * Only a game controller, by its class **and** its name. Somebody's headphones or keyboard is never even listed.
 //! * One that this Mac knows already is never paired again: that could replace a key that works.
-//! * By itself only when nobody has a controller to say yes with, exactly one new one is calling, and its name was on the
-//!   screen for a while.
+//! * Classic game controllers in pairing mode opt in, one at a time. Switch 2 keeps its own consent rules.
 //! * Each once. After a failure a person has to ask for another try.
 //! * Only while the page is open and can be seen: not behind another app, and never during a match.
 use crate::{
@@ -15,11 +14,42 @@ use crate::{
 };
 use std::time::Duration;
 
-/// Whether this app pairs the controllers of PlayStation and Switch 1 itself (`mac::classic`). Nobody has seen it work with
-/// a real one yet, so it is off: nothing is searched for, and their pages show the way through the Mac's settings. The
-/// little test program of Smash tries Smash's file, not ours. So this is the one line to change once ours has had a try
-/// of its own on the player's Mac, with a real controller.
-pub const PAIRS_CLASSIC: bool = false;
+pub const PAIRS_CLASSIC: bool = true;
+
+/// The ongoing searches, independent of the reader that happens to own them.
+/// A missing reader is idle. Pair and Call are one-shot orders and never replayed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Discovery {
+    pub classic: bool,
+    pub wireless: bool,
+}
+
+impl Discovery {
+    pub fn reconcile(self, running: Option<Self>, in_front: bool) -> Vec<Effect> {
+        let mut changes = Vec::new();
+        if !in_front {
+            if running.is_some() {
+                changes.push(Effect::StopLooking);
+            }
+            return changes;
+        }
+        if running.is_none() {
+            changes.push(Effect::Listen);
+        }
+        let current = running.unwrap_or_default();
+        if self.classic != current.classic {
+            changes.push(if self.classic {
+                Effect::Search
+            } else {
+                Effect::StopSearch
+            });
+        }
+        if self.wireless != current.wireless {
+            changes.push(Effect::Wireless(self.wireless));
+        }
+        changes
+    }
+}
 
 /// One device: by its Bluetooth address, or a Switch 2 controller by macOS's own name for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -183,6 +213,9 @@ pub struct Finder {
     phase: Phase,
     searching: bool,
     tried: Vec<Spot>,
+    retryable: Vec<Caller>,
+    // A reset of the radio is not evidence that a controller left pairing mode.
+    interrupted: bool,
     chosen: Option<Spot>,
     /// Since when macOS has said how the pairing went.
     told: Option<Duration>,
@@ -201,6 +234,8 @@ pub struct Look<'a> {
     pub open: bool,
     /// Halo is in front, so what the page says can be read.
     pub seen: bool,
+    /// Finish the current pairing without starting another one or resuming discovery.
+    pub finish_only: bool,
     /// Nobody has a controller to choose with.
     pub alone: bool,
     pub bluetooth: Bluetooth,
@@ -220,6 +255,8 @@ impl Finder {
             phase: Phase::Quiet,
             searching: false,
             tried: vec![],
+            retryable: vec![],
+            interrupted: false,
             chosen: None,
             told: None,
             called: false,
@@ -228,7 +265,11 @@ impl Finder {
     /// Those that may be paired: new here, and of a kind that this app pairs.
     fn new_ones<'a>(&self, heard: &'a Heard) -> Vec<&'a Caller> {
         let classic = self.classic;
-        let ours = |c: &&Caller| !c.known && (classic || Method::of(c.kind) == Method::Switch2);
+        let ours = |c: &&Caller| {
+            !c.known
+                && !heard.listed.iter().any(|d| d.spot == c.spot)
+                && (classic || Method::of(c.kind) == Method::Switch2)
+        };
         heard.callers.iter().filter(ours).collect()
     }
     /// The other kinds are searched for in rounds. Switch 2 controllers are heard without that.
@@ -254,20 +295,99 @@ impl Finder {
         }
     }
 
+    /// Nothing here occupies a player slot. Only the normal input hub can do that.
+    pub fn pending(&self, heard: &Heard) -> Vec<(Spot, Kind, bool)> {
+        let mut cards = vec![];
+        if let Phase::Pairing(c, _) = &self.phase {
+            cards.push((c.spot, c.kind, false));
+        }
+        for c in self
+            .retryable
+            .iter()
+            .chain(heard.callers.iter().filter(|c| {
+                self.classic
+                    && !c.known
+                    && Method::of(c.kind) != Method::Switch2
+                    && !self.tried.contains(&c.spot)
+            }))
+        {
+            if heard
+                .callers
+                .iter()
+                .any(|heard| heard.spot == c.spot && !heard.known)
+                && !cards.iter().any(|a| a.0 == c.spot)
+                && !heard.listed.iter().any(|d| d.spot == c.spot)
+            {
+                cards.push((c.spot, c.kind, self.tried.contains(&c.spot)));
+            }
+        }
+        cards
+    }
+    pub fn suspend(&mut self) {
+        if let Phase::Pairing(who, _) = &self.phase
+            && !self.retryable.contains(who)
+        {
+            self.retryable.push(who.clone());
+        }
+        self.phase = Phase::Quiet;
+        self.chosen = None;
+        self.interrupted = true;
+        self.searching = false;
+    }
+    pub fn wants_search(&self) -> bool {
+        self.classic && self.searching
+    }
+    pub fn active(&self) -> Option<Spot> {
+        match &self.phase {
+            Phase::Pairing(c, _) => Some(c.spot),
+            _ => None,
+        }
+    }
     pub fn update(&mut self, look: &Look) -> Vec<Effect> {
         let mut effects = vec![];
         let ears = look.open && look.bluetooth == Bluetooth::On;
-        if !look.open {
+        if !look.open || !look.seen {
             if matches!(self.phase, Phase::Pairing(..)) {
                 effects.push(Effect::GiveUp)
             }
             effects.extend(self.turn(false));
-            (self.phase, self.chosen) = (Phase::Quiet, None);
+            self.suspend();
             return effects;
+        }
+        if ears && self.searching && !self.interrupted {
+            // Rounds keeps an address until it misses a complete inquiry. A failed
+            // device seen again after that is a new request, not a timer retry.
+            self.retryable.retain(|c| {
+                if look
+                    .heard
+                    .callers
+                    .iter()
+                    .any(|d| d.spot == c.spot && !d.known)
+                {
+                    return true;
+                }
+                // Switch 2 still needs a deliberate choice after an interruption.
+                if Method::of(c.kind) != Method::Switch2 {
+                    self.tried.retain(|spot| *spot != c.spot);
+                }
+                false
+            });
+        }
+        if let Phase::Failed(who) = &self.phase
+            && !self.tried.contains(&who.spot)
+        {
+            self.phase = Phase::Quiet;
+        }
+        if !look.heard.callers.is_empty() {
+            self.interrupted = false;
         }
         let came = |kind| look.arrived.is_some_and(|new| alike(kind, new));
         match std::mem::take(&mut self.phase) {
-            Phase::Pairing(who, _) if came(who.kind) => {}
+            Phase::Pairing(who, _) if came(who.kind) => {
+                if look.heard.pair == Pair::Busy {
+                    effects.push(Effect::GiveUp);
+                }
+            }
             Phase::Pairing(who, since) => {
                 let over = look.now.saturating_sub(since) >= PATIENCE;
                 let told = match look.heard.pair {
@@ -296,10 +416,16 @@ impl Finder {
             Phase::Failed(_) | Phase::Asleep(_) | Phase::Named(..) if look.arrived.is_some() => {}
             other => self.phase = other,
         }
-        // What was begun is brought to its end. Nothing new begins where nobody can read its name.
-        let ears = ears && look.seen;
-        effects.extend(self.turn(ears));
-        if !ears {
+        if let Phase::Failed(who) = &self.phase
+            && Method::of(who.kind) != Method::Switch2
+            && self.tried.contains(&who.spot)
+            && !self.retryable.contains(who)
+        {
+            self.retryable.push(who.clone());
+        }
+        let search = ears && !look.finish_only;
+        effects.extend(self.turn(search));
+        if !search {
             if matches!(self.phase, Phase::Named(..)) {
                 self.phase = Phase::Quiet
             }
@@ -309,6 +435,10 @@ impl Finder {
         let new = self.new_ones(look.heard);
         let chosen = self.chosen.take();
         let chosen = chosen.and_then(|spot| new.iter().find(|c| c.spot == spot));
+        let automatic = new
+            .iter()
+            .copied()
+            .find(|c| Method::of(c.kind) != Method::Switch2 && !self.tried.contains(&c.spot));
         let alone = match new[..] {
             [one] if look.alone && !self.tried.contains(&one.spot) => Some(one),
             _ => None,
@@ -327,7 +457,9 @@ impl Finder {
             }
             _ => false,
         };
-        if let Some(who) = chosen.copied().or(alone.filter(|_| ready)) {
+        if let Some(who) = chosen.copied().or(automatic).or(alone.filter(|_| ready)) {
+            self.tried.retain(|s| *s != who.spot);
+            self.retryable.retain(|c| c.spot != who.spot);
             self.tried.push(who.spot);
             self.phase = Phase::Pairing(who.clone(), look.now);
             (self.told, self.called) = (None, false);
@@ -351,7 +483,7 @@ impl Finder {
                 Phase::Failed(who) => Say::Failed(who.kind),
                 _ => Say::Nothing,
             },
-            _ if new.len() > 1 => Say::Choose(new),
+            _ if new.len() > 1 && !matches!(self.phase, Phase::Failed(_)) => Say::Choose(new),
             Phase::Failed(who) => Say::Failed(who.kind),
             Phase::Asleep(kind) => Say::JustPress(*kind),
             _ if !new.is_empty() => Say::Choose(new),

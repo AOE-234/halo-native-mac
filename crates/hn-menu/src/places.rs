@@ -2,8 +2,8 @@
 //! nowhere else. Halo Couch's folders are refused, because they hold the player's saves; the game's folder is only read.
 //! `hn-mcc`'s `Folders` has the same rules for the game itself.
 use crate::{
-    Creations, ENGINES, Ended, LaunchRequest, Layout, MatchPlan, Memory, Options, Remembered,
-    Since, lock_file, memory::Preferences,
+    Creations, ENGINES, Ended, LaunchRequest, Layout, MatchPlan, Memory, Names, Options,
+    Remembered, Since, clean, lock_file, memory::Preferences,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -38,6 +38,8 @@ const TURN: &str = "Settings.lock";
 const PATIENCE: Duration = Duration::from_millis(500);
 /// The controllers that were used without a cable.
 const CONTROLLERS: &str = "Controllers.json";
+/// What the players are called. Not in [`LOBBY`], whose form older versions know.
+const NAMES: &str = "Names.json";
 /// What a match leaves for the lobby.
 const LEFT: &str = "Seats.json";
 /// The checkpoints that matches keep, `GAME-MAP.save`, each with what is known about it beside it, `GAME-MAP.json`.
@@ -254,6 +256,17 @@ impl Places {
         replace(&self.private.join(CONTROLLERS), &kept)
     }
 
+    /// The names that players 1 to 4 have typed. Without the file, or when it is damaged, nobody has one.
+    pub fn names(&self) -> Names {
+        let bytes = fs::read(self.private.join(NAMES)).ok();
+        let all: Option<Vec<Option<String>>> = bytes.and_then(|b| serde_json::from_slice(&b).ok());
+        let mut all = all.unwrap_or_default().into_iter();
+        std::array::from_fn(|_| clean(&all.next()??))
+    }
+    pub fn remember_names(&self, names: &Names) -> Result<(), String> {
+        replace(&self.private.join(NAMES), names)
+    }
+
     /// For a match that ends: who sat where, and how it ended.
     pub fn leave(&self, ended: &Ended) -> Result<(), String> {
         replace(&self.private.join(LEFT), ended)
@@ -365,7 +378,13 @@ impl Places {
         set_up: bool,
         since: &mut Since,
     ) -> Result<(), String> {
-        let mine = Preferences::of(plan, set_up);
+        self.store_preferences(Preferences::of(plan, set_up), since)
+    }
+    pub(crate) fn store_preferences(
+        &self,
+        mine: Preferences,
+        since: &mut Since,
+    ) -> Result<(), String> {
         if since.0.as_ref() == Some(&mine) {
             return Ok(());
         }

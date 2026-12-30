@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 /// The helper says this when macOS does not let Halo read the folder with the games. macOS gives an app that right only
 /// after it was closed, so another try would not help.
-pub const NOT_ALLOWED: &str = "Your Mac isn’t letting Halo read your games. Allow it in System Settings > Privacy & Security > Files & Folders, then close Halo and open it again.";
+pub const NOT_ALLOWED: &str = "Files blocked. Allow Halo in System Settings > Privacy & Security > Files & Folders, then reopen Halo.";
 /// Reading the games' own files takes about a second. After this long without a word macOS may be asking about their
 /// folder: until somebody answers, the read stands still.
 const MAY_ASK: f64 = 5.;
@@ -184,41 +184,38 @@ impl Prepare {
             Stage::Building { .. } => "Getting Halo ready",
             Stage::WarmingUp => "Almost ready",
             Stage::Ready => "Ready",
-            Stage::Failed(_) => "Halo couldn’t get ready",
+            Stage::Failed(_) => "Couldn’t start Halo",
         }
     }
     pub fn detail(&self, now: f64) -> String {
         match &self.stage {
             Stage::Checking if !self.heard && now - self.since >= MAY_ASK => {
-                "Checking the graphics for this Mac. Your Mac may be asking a question. Answer it with the mouse or keyboard."
-                    .into()
+                "Checking graphics… Check Mac for a popup.".into()
             }
-            Stage::Checking => "Checking the graphics for this Mac.".into(),
+            Stage::Checking => "Checking graphics…".into(),
             Stage::Building { why, .. } => match why {
-                Why::FirstStart => "Preparing the graphics for this Mac. This happens only once.",
-                Why::MacOsUpdated => {
-                    "macOS was updated, so the graphics are being prepared again. This happens once after each update."
-                }
-                Why::MacChanged => "This is another Mac, so the graphics are being prepared again.",
-                Why::AppUpdated => "Halo was updated, so the graphics are being prepared again.",
-                Why::Repair => "Some prepared graphics were damaged, so they are being made again.",
+                Why::FirstStart => "Preparing graphics. First time only.",
+                Why::MacOsUpdated => "macOS updated. Rebuilding graphics once.",
+                Why::MacChanged => "New Mac. Preparing graphics once.",
+                Why::AppUpdated => "Halo updated. Rebuilding graphics once.",
+                Why::Repair => "Repairing graphics files.",
             }
             .into(),
-            Stage::WarmingUp => "Warming up the graphics.".into(),
+            Stage::WarmingUp => "Warming up…".into(),
             Stage::Ready => String::new(),
             Stage::Failed(what) if what == NOT_ALLOWED => what.clone(),
-            Stage::Failed(what) => format!("Your saves are safe. Try again. ({what})"),
+            Stage::Failed(what) => format!("Saves are safe. Try again. ({what})"),
         }
     }
     /// Something to read while it takes long. Another one every few seconds.
     pub fn tip(&self, now: f64) -> &'static str {
         const TIPS: [&str; 6] = [
-            "If your Mac asks about files or Bluetooth, click Allow with the mouse. It may ask again after a new version.",
-            "Everybody needs a controller. A cable always works.",
-            "Press Start during a match for volume, your controls and the way back.",
-            "Hold the left trigger to look through the scope.",
-            "Alone? Play a campaign, build in Forge, or explore any map.",
-            "Two players share the screen one above the other. Four have a quarter each.",
+            "Click Allow if Mac asks.",
+            "Plug in a cable anytime.",
+            "Press Menu to pause mid-match.",
+            "Hold left trigger to scope.",
+            "Play Campaign or Firefight solo.",
+            "Up to 4 players split-screen.",
         ];
         TIPS[((now - self.since).max(0.) / 9.) as usize % TIPS.len()]
     }
@@ -267,14 +264,14 @@ impl Front {
 }
 
 /// What to tell the player after a match that left out what was not prepared ahead.
-pub const LEFT_OUT: &str = "Part of the picture was missing in that match. Noted for a fix.";
+pub const LEFT_OUT: &str = "Some graphics were missing. Logged.";
 
 /// What to tell the player when a match ended with this exit code. `None`: it ended as it should.
 pub fn stop_words(code: i32) -> Option<&'static str> {
     Some(match code {
         0 => return None,
-        EXIT_UNKNOWN => "The match stopped at a part of the game that isn’t finished yet.",
-        EXIT_MISSING_PIPELINE => "The match stopped because a picture wasn’t prepared ahead.",
-        _ => "The match stopped unexpectedly. Your seats are still here.",
+        EXIT_UNKNOWN => "Match stopped. Unfinished game area.",
+        EXIT_MISSING_PIPELINE => "Match stopped. Missing graphics file.",
+        _ => "Match stopped unexpectedly.",
     })
 }

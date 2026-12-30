@@ -1,7 +1,7 @@
 //! Calls into an engine: its three exported functions and the objects they make, by place in their tables.
 use hn_abi::{
     GuestCtx, HostError, HostResult, ImageLoader, TurnScheduler, call_guest, host_fn, loud_stop,
-    services::ThreadStart,
+    services::{ThreadStart, Title},
 };
 
 /// The version of the interface that every engine of this release answers with.
@@ -171,6 +171,14 @@ impl Object<'_> {
     }
     pub(crate) fn send(&self, verb: Verb) {
         self.method(3, &[verb as u64, 0]);
+    }
+    /// The engine's own word for its mission scripts: a checkpoint at once, also in the middle of a fight.
+    pub(crate) fn make_checkpoint(&self, title: Title) {
+        let words = match title {
+            Title::Halo1 => c"HS: game_save_totally_unsafe",
+            _ => c"HS: game_save_immediate",
+        };
+        self.method(9, &[words.as_ptr() as u64]);
     }
 }
 

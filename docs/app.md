@@ -36,6 +36,8 @@ What a player or a check can see, and where it is in the code. "Private folder" 
 
 - A campaign mission has one place, `Saved games/GAME-MAP.save`, with a note beside it (`GAME-MAP.json`).
 - Only a match that went on from that checkpoint writes over it. Any other match first moves it to `Saved games/older`. **Nothing in `older` is ever deleted** (`hn-menu/src/checkpoints.rs`).
+- **Several players go on from it as one does**, each in their place with their weapons. Halo 3, ODST, Reach and Halo 4 skip loading a saved game when more than one plays; the `goes-on` rules (`hn-coop/rules.txt`) take that jump out while such a match loads. It needs as many players as the checkpoint has. In Halo 4's Dawn with four nobody arrives later then; a checkpoint of its first 5 seconds begins anew (`arrival.rs`).
+- **Halo 2 begins the mission again for several players** (`Progress::begins_again`). The lobby says so on Continue, and their checkpoint goes to `older`.
 - Continue offers each unfinished mission once. A run of under a minute gives way to the checkpoint it replaced (`hn-menu/src/places.rs`, `progress`).
 - Settings are `Lobby.json`. The lobby and the pause menu write only what was changed in them, so one does not undo the other. A damaged file is set aside under another name, never lost.
 - Nothing is written through a symbolic link.
@@ -51,7 +53,7 @@ What a player or a check can see, and where it is in the code. "Private folder" 
 
 - Everything in the app is reached by controller alone. macOS's own questions (files, Bluetooth) and opening the app need the mouse.
 - With no controller for 4 s, the page for connecting one opens by itself and listens.
-- **Switch 2 controllers are paired by the app.** PlayStation and Switch 1 pairing is written and **switched off** (`PAIRS_CLASSIC` in `hn-input/src/finding.rs`): it has not been tried with a real controller. Their pages show the way through the Mac's settings, as do newer Xbox controllers'.
+- **The app finds and pairs controllers itself:** Switch 2, PlayStation, Switch Pro, Joy-Con and Xbox (`PAIRS_CLASSIC = true` in `hn-input/src/finding.rs`; Xbox through macOS's own controller search, `wireless` in `hn-input/src/native.rs`). No page sends anybody to the Mac's settings to pair one. Pairing has not been tried with every real controller; a cable is the other way.
 - A controller that the Mac already knows is never paired again, and the app never forgets, removes or disconnects one (`hn-input/src/finding.rs`, top).
 - Behind another app the lobby hears one thing: the menu button held for 2 s. Over what may be a game it hears nothing (`hn-app/src/behind.rs`, `others.rs`).
 
@@ -71,4 +73,4 @@ What a player or a check can see, and where it is in the code. "Private folder" 
 
 The graphics files are opened while the engine already loads (`hn-app/src/pipelines.rs`, `open`). The log has two lines: `pipelines listed` when the engine may start, `pipelines ready, 0 missing` when everything is there. No picture is shown before that. Who asks for a piece that is not open yet waits for it.
 
-A graphics piece that is missing ends the match (71). Adding it: `docs/helpers.md`.
+A graphics piece that is missing is left out of a match and written into `Missing pieces.txt` in the private folder. With `--strict`, as in every check, it ends the match (71), and a missing compute step always does. Adding it: `docs/helpers.md`.

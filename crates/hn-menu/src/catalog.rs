@@ -140,7 +140,7 @@ impl fmt::Display for LaunchProblem {
             Self::InvalidCollection => {
                 f.write_str("The game list is incomplete. Keep the app and its library together.")
             }
-            Self::WrongCount => f.write_str("Press A or × on a controller to join first."),
+            Self::WrongCount => f.write_str("Press a button to join."),
         }
     }
 }
@@ -223,14 +223,7 @@ impl Default for Options {
     }
 }
 impl Options {
-    pub const RESOLUTIONS: [&'static str; 6] = [
-        "Automatic",
-        "1280 × 720",
-        "1600 × 900",
-        "1920 × 1080",
-        "2560 × 1440",
-        "3840 × 2160",
-    ];
+    pub const RESOLUTIONS: [&'static str; 6] = ["Auto", "720p", "900p", "1080p", "1440p", "4K"];
     pub const QUALITY_NAMES: [&'static str; 3] = ["Performance", "Balanced", "Enhanced"];
     pub const DIFFICULTIES: [&'static str; 4] = ["Easy", "Normal", "Heroic", "Legendary"];
     pub const WIDTHS: [usize; 6] = [0, 1280, 1600, 1920, 2560, 3840];
@@ -294,9 +287,9 @@ impl MatchField {
     pub const fn raw_value(self) -> &'static str {
         match self {
             Self::Mode => "Mode",
-            Self::Rule => "Variant",
+            Self::Rule => "Rules",
             Self::Map => "Map",
-            Self::Layout => "Layout",
+            Self::Layout => "Map version",
             Self::Difficulty => "Difficulty",
             Self::Skulls => "Skulls",
             Self::Teams => "Teams",

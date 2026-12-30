@@ -158,6 +158,15 @@ class LargeGroups(Running):
         self.assertIn(body.replace("_0(", f"_{lf.name(coop.STOCK)}("), after)
         self.assertNotIn(coop.ASK, before)
 
+    def test_a_rule_for_going_on_asks_its_own_question(self) -> None:
+        lf = self.lifter({"always": RULES["always"][0]})
+        lf.twins = coop.twins(self.rules(lf, "goes-on 3 77 eb test"), lf)
+        after = running.alone(lf, 0)
+        self.assertIn(f"if({coop.GOES_ON}())", after)
+        self.assertNotIn(coop.ASK, after)
+        with self.subTest("two questions in one function"), self.assertRaises(coop.BadRule):
+            coop.twins(self.rules(lf, "goes-on 3 77 eb x", "3 77 eb x"), lf)
+
     def test_anything_wrong_ends_the_build(self) -> None:
         code = {"always": RULES["always"][0], "caller": "call always\nret", "loose": "mov eax, ebx\nret"}
         lf = self.lifter(code)

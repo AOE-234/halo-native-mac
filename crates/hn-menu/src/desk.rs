@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 mod input;
 mod matches;
+pub(crate) mod speech;
 
 /// What the app has to do now. The menu has done its own part.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,8 +33,19 @@ pub enum Outcome {
     Quit,
 }
 
+#[derive(Debug, Default)]
+enum Reception {
+    #[default]
+    Ready,
+    Waiting,
+    Settling(f64),
+}
+
 #[derive(Debug)]
 pub struct Desk {
+    listener: speech::Listener,
+    permission_panel: bool,
+    reception: Reception,
     pub front: Front,
     pub places: Places,
     /// The screen a request is made for.
@@ -41,11 +53,17 @@ pub struct Desk {
     now: f64,
     /// Something on the screen changed since [`Self::take_changed`].
     changed: bool,
+    pub(crate) moved_focus: bool,
     outcomes: Vec<Outcome>,
     /// The page about macOS's questions was read, on this start or an earlier one.
     set_up: bool,
     /// What was changed after this is saved.
     since: Since,
+    writer: Option<crate::Writer>,
+    scan: Option<std::thread::JoinHandle<matches::Lists>>,
+    scan_again: bool,
+    focus_checkpoint: bool,
+    names: crate::Names,
     /// The controllers as they were painted last.
     painted: Vec<Device>,
     /// Somebody used a controller since [`Self::take_pressed`].
@@ -77,14 +95,23 @@ impl Desk {
         let plan = MatchPlan::from_memory(data, memory, places.creations());
         let since = Since::now(&plan, set_up);
         let mut desk = Self {
+            listener: Default::default(),
+            permission_panel: false,
+            reception: Reception::Ready,
             front: Front::new(plan, now),
             places,
             screen,
             now,
             changed: true,
+            moved_focus: false,
             outcomes: Vec::new(),
             set_up,
             since,
+            writer: None,
+            scan: None,
+            scan_again: false,
+            focus_checkpoint: false,
+            names: Default::default(),
             painted: Vec::new(),
             pressed: false,
             touched: now,
@@ -99,6 +126,8 @@ impl Desk {
         let room = desk.front.room_mut();
         (room.films, room.progress) = (films, progress);
         room.connecting.kept = desk.places.remembered();
+        room.names = desk.places.names();
+        desk.names.clone_from(&room.names);
         room.now = now;
         if !set_up {
             room.open(ScreenPage::Setup);
@@ -110,6 +139,20 @@ impl Desk {
         desk
     }
 
+    /// The window polls completions. Non-window callers can continue to use synchronous saves.
+    pub fn background_work(&mut self) {
+        self.writer = Some(crate::Writer::default());
+    }
+    fn flush(&mut self) {
+        if let Some(w) = &mut self.writer
+            && let Err(e) = w.flush(&mut self.since)
+        {
+            self.front
+                .room_mut()
+                .flash(format!("Couldn’t save settings. {e}"), 6.);
+            self.changed = true;
+        }
+    }
     pub fn now(&self) -> f64 {
         self.now
     }
@@ -119,8 +162,19 @@ impl Desk {
     pub fn take_changed(&mut self) -> bool {
         std::mem::take(&mut self.changed)
     }
+    /// Analog echoes and the pairing hints do not invalidate the rest of the page.
+    pub fn take_card_changes(&mut self) -> bool {
+        let room = self.front.room_mut();
+        std::mem::take(&mut room.cards.dirty)
+            && !room.in_game
+            && (room.page == ScreenPage::Lobby || room.inspecting() || room.listening())
+    }
     pub fn take_outcomes(&mut self) -> Vec<Outcome> {
         std::mem::take(&mut self.outcomes)
+    }
+    /// A brief pulse per seat. Translate into current device positions after reseating.
+    pub fn motors(&self) -> [bool; 4] {
+        self.front.room().motor_pulses()
     }
     /// Whether a controller was used: then nobody needs to see the mouse's pointer.
     pub fn take_pressed(&mut self) -> bool {
@@ -130,7 +184,7 @@ impl Desk {
     /// for how long nobody has touched anything, or 0 while they are elsewhere than on the lobby's own page: somebody may
     /// be choosing.
     pub fn next_match(&mut self) -> Option<(LaunchRequest, f64)> {
-        if !self.ready() || self.waiting {
+        if !self.ready() || self.waiting || self.scan.is_some() {
             return None;
         }
         let room = self.front.room();
@@ -173,6 +227,8 @@ impl Desk {
     }
     /// Not every choice is saved when it is made, so what is left is saved now.
     pub fn quit(&mut self) {
+        self.listener.cancel();
+        self.flush();
         keep_last(
             self.front.room_mut(),
             &self.places,
@@ -183,6 +239,20 @@ impl Desk {
     }
 
     fn carry_out(&mut self) {
+        let handing_over = self.front.room().commands.iter().any(|c| {
+            matches!(
+                c,
+                Command::Launch
+                    | Command::Continue
+                    | Command::Watch(_)
+                    | Command::Quit
+                    | Command::SetUp
+                    | Command::Erase(_)
+            )
+        });
+        if handing_over {
+            self.flush();
+        }
         let room = self.front.room_mut();
         for command in std::mem::take(&mut room.commands) {
             self.changed = true;
@@ -191,7 +261,7 @@ impl Desk {
                 Command::Launch | Command::Continue | Command::Watch(_)
                     if room.connecting.bluetooth == Bluetooth::Asking =>
                 {
-                    let words = "Your Mac is asking about Bluetooth. Click Allow or Don’t Allow, then press Play again.";
+                    let words = "Click Allow for Bluetooth on Mac.";
                     room.flash(words, 8.);
                 }
                 Command::Launch | Command::Continue | Command::Watch(_) => {
@@ -206,6 +276,10 @@ impl Desk {
                             if request.film.is_none() {
                                 room.plan.note_played()
                             }
+                            room.connecting.launching = true;
+                            if let Some(stop) = room.connecting.stop() {
+                                self.outcomes.push(Outcome::Controllers(stop));
+                            }
                             room.film = request.film.is_some();
                             room.notice_until = 0.;
                             room.party.handoff(room.now);
@@ -219,7 +293,17 @@ impl Desk {
                     room.remove(i);
                     keep(room, &self.places, self.set_up, &mut self.since)
                 }
-                Command::Save => keep(room, &self.places, self.set_up, &mut self.since),
+                Command::Save => {
+                    if !handing_over && let Some(w) = &mut self.writer {
+                        if let Err(e) =
+                            w.request(&self.places, &room.plan, self.set_up, &mut self.since)
+                        {
+                            room.flash(format!("Couldn’t save settings. {e}"), 6.)
+                        }
+                    } else {
+                        keep(room, &self.places, self.set_up, &mut self.since)
+                    }
+                }
                 Command::SetUp => {
                     self.set_up = true;
                     keep(room, &self.places, true, &mut self.since)
@@ -244,8 +328,15 @@ impl Desk {
                 | Command::Refresh => {}
             }
         }
+        if self.names != room.names {
+            self.names.clone_from(&room.names);
+            if let Err(e) = self.places.remember_names(&room.names) {
+                room.flash(format!("Couldn’t save names. {e}"), 6.);
+            }
+        }
         // Carrying a command out can ask for another redraw.
         room.commands.clear();
+        self.changed |= self.listener.update(room, self.permission_panel);
     }
 }
 

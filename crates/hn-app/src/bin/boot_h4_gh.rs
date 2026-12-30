@@ -238,6 +238,7 @@ impl Options {
             table: Table {
                 settings,
                 teams: None,
+                names: vec![],
             },
             mute: false,
             window: false,

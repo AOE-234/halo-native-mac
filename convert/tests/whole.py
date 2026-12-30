@@ -5,6 +5,7 @@ only that is not compared here: status flags, rcx rdx r8 to r11, xmm1 to xmm5, t
 the converter's --inner), and the stack
 below the function's own arguments. Everything else has to be equal: rax, xmm0, every kept register, all other memory.
 """
+import os
 import re
 import sys
 from typing import Any
@@ -30,5 +31,7 @@ def promised(*a: Any) -> list[str]:
 
 
 trial.differences = promised
+if "HN_JOBS" in os.environ:  # fewer processes than the referee takes by itself, where the Mac is shared. It judges the same
+    l2_check.JOBS = int(os.environ["HN_JOBS"])
 if __name__ == "__main__":
     sys.exit(l2_check.main())

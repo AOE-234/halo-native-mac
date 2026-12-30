@@ -13,6 +13,10 @@ use std::sync::atomic::{AtomicU64, Ordering::*};
 
 const DAWN: i32 = 104;
 const JOIN_DELAY_MS: u64 = 3_000;
+/// Where Halo 4's saved game has the engine's own count of steps, 60 a second (read in ten of them).
+const STEPS: usize = 0x2e424;
+/// Everybody has come by then.
+const EVERYBODY_THERE: u32 = 300;
 /// Everybody may join.
 const ALL: u64 = 0;
 /// The map does not run yet. Any other number is the time in milliseconds when the last two may join.
@@ -31,6 +35,21 @@ impl Arrival {
         let staged = (options.title, options.mode, options.map, options.players)
             == (Title::Halo4, 1, DAWN, 4);
         self.0.store(if staged { LOADING } else { ALL }, Release);
+    }
+
+    /// The match goes on from this saved game, which has a place for each of them. Whoever came later would have left it for
+    /// the engine, and begin elsewhere with other weapons. `false`: it was made before the last two had come, so it has no
+    /// place for them, and the picture would stay black. That is the first seconds, so the match begins there anew.
+    fn goes_on(&self, saved: &[u8]) -> bool {
+        if self.0.load(Acquire) == ALL {
+            return true;
+        }
+        let steps = saved.get(STEPS..STEPS + 4).and_then(|b| b.try_into().ok());
+        let whole = steps.is_some_and(|b| u32::from_le_bytes(b) >= EVERYBODY_THERE);
+        if whole {
+            self.0.store(ALL, Release);
+        }
+        whole
     }
 
     /// The map runs. The engine says so more than once; only the first time counts.
@@ -62,6 +81,10 @@ static NOW: Arrival = Arrival::everybody();
 
 pub(crate) fn before_start(options: &MatchOptions) {
     NOW.prepare(options);
+}
+
+pub(crate) fn goes_on(saved: &[u8]) -> bool {
+    NOW.goes_on(saved)
 }
 
 /// The engine's own number for what it is doing: 1 and 9 are play.
@@ -128,6 +151,19 @@ mod tests {
             a.running(5);
             assert!((0..4).all(|player| a.may_join(player, || unreachable!())));
         }
+    }
+
+    #[test]
+    fn nobody_waits_who_goes_on_from_a_saved_game() {
+        let saved = |steps: u32| [vec![0; STEPS], steps.to_le_bytes().into()].concat();
+        let a = dawn();
+        // Made before they came, or nobody knows.
+        assert!(!a.goes_on(&saved(4)) && !a.goes_on(&[]));
+        assert!(!a.may_join(2, || unreachable!()));
+        assert!(a.goes_on(&saved(900)));
+        assert!((0..4).all(|player| a.may_join(player, || unreachable!())));
+        a.running(5);
+        assert!((0..4).all(|player| a.may_join(player, || unreachable!())));
     }
 
     #[test]

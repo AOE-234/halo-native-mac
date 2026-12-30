@@ -413,7 +413,7 @@ fn the_menu_opens_only_when_everything_is_prepared() {
             let p = &front.prepare;
             assert_eq!(p.fraction(), Some(0.25));
             assert_eq!(p.progress(now).unwrap(), "25% · about 5 minutes left");
-            assert!(p.detail(60.).starts_with("macOS was updated"));
+            assert!(p.detail(60.).starts_with("macOS updated"));
         }
     }
     assert!(front.menu().is_none());

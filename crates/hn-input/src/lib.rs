@@ -27,6 +27,7 @@ pub mod pairing;
 mod proto;
 mod script;
 pub mod seating;
+pub mod words;
 pub mod xinput;
 
 pub use glyphs::{Control, Family, Glyph, Kind};

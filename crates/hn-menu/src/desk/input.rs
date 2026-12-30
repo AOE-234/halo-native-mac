@@ -68,6 +68,7 @@ impl Desk {
     /// What the games refuse has been read, and goes from the lists. False while a match starts or runs, which is not
     /// touched: then ask again later.
     pub fn know(&mut self, fits: &Arc<Fits>) -> bool {
+        self.flush();
         let room = self.front.room_mut();
         if room.in_game || room.stopping || room.is_starting() || !self.outcomes.is_empty() {
             return false;
@@ -79,8 +80,26 @@ impl Desk {
         true
     }
 
+    /// Neither the match nor another game gives us reliable pressed edges.
+    /// Start the grace period on a real foreground report, never on a placeholder.
+    pub fn reacquire(&mut self) {
+        self.reception = Reception::Waiting;
+    }
+
     /// The controllers as they are now. Call it every tick, with all of them.
     pub fn pads(&mut self, devices: &[Device], now: f64) {
+        self.moved_focus = false;
+        if self.writer.is_some() {
+            if let Some(w) = &mut self.writer
+                && let Err(e) = w.poll(&mut self.since)
+            {
+                self.front
+                    .room_mut()
+                    .flash(format!("Couldn’t save settings. {e}"), 6.);
+                self.changed = true;
+            }
+            self.finish_scan(false);
+        }
         let was_showing = {
             let room = self.front.room_mut();
             now < room.notice_until
@@ -103,29 +122,84 @@ impl Desk {
         }
         let room = self.front.room_mut();
         room.now = now;
-        let fine = matches!(room.page, ScreenPage::Controls | ScreenPage::Guide);
-        let same = |(a, b): (&Device, &Device)| a.looks_like(b, fine);
+        let fine = matches!(room.page, ScreenPage::Controls);
+        let same = |(a, b): (&Device, &Device)| {
+            if (room.page == ScreenPage::Lobby
+                || room.inspecting()
+                || matches!(room.page,ScreenPage::Chooser(f) if f==MatchField::Mode || room.is_grid(f)))
+                && !room.in_game
+            {
+                a.name == b.name
+                    && a.place == b.place
+                    && a.twin == b.twin
+                    && a.kind == b.kind
+                    && a.battery == b.battery
+            } else {
+                a.looks_like(b, fine)
+            }
+        };
         let moved =
             self.painted.len() != devices.len() || !self.painted.iter().zip(devices).all(same);
         if moved {
             self.painted.clear();
             self.painted.extend_from_slice(devices);
         }
+        self.reception = match self.reception {
+            Reception::Ready => Reception::Ready,
+            _ if !room.connecting.in_front || devices.is_empty() => Reception::Waiting,
+            Reception::Waiting => Reception::Settling(now + 0.24),
+            Reception::Settling(until) if now < until => Reception::Settling(until),
+            Reception::Settling(_) => Reception::Ready,
+        };
+        let listen = matches!(self.reception, Reception::Ready);
         let joining = room.party.ready() && !room.party.settled(now - 0.25);
-        let mut actions =
-            room.party
-                .update(devices, now, room.in_game, room.show_menu, !room.stopping);
+        let mut actions = room.party.update(
+            devices,
+            now,
+            room.in_game,
+            room.show_menu,
+            listen && !room.stopping,
+        );
         if self.waiting {
             // The menu of a match is not here, and there is no match yet.
             use crate::InputAction::{End, Lost, Menu};
             actions.retain(|a| !matches!(a, Menu(_) | Lost(_) | End));
         }
         self.pressed |= !actions.is_empty();
-        if !actions.is_empty() {
+        if actions.iter().any(|event| {
+            room.page != ScreenPage::Lobby
+                || !matches!(
+                    event,
+                    crate::InputAction::North(_) | crate::InputAction::West(_)
+                )
+        }) {
             self.touched = now;
+        }
+        // A single direction on a stable grid only changes the two tiles, the
+        // page count, and button hints. Structural changes use the full paint.
+        let moving_focus = matches!(actions.as_slice(), [crate::InputAction::Move(_, _)])
+            && !self.changed
+            && !joining
+            && !moved
+            && !room.is_moving()
+            && !was_showing
+            && !room.away
+            && !room.in_game
+            && room.hover.is_none()
+            && (matches!(
+                room.page,
+                ScreenPage::Lobby | ScreenPage::Chooser(MatchField::Mode)
+            ) || matches!(room.page,ScreenPage::Chooser(f) if room.is_grid(f)));
+        let previous = (room.page, room.plan.game_id, room.cursor / 12);
+        if !actions.is_empty() {
+            self.focus_checkpoint = false;
         }
         room.accept(actions);
         room.tick();
+        self.moved_focus = moving_focus
+            && previous == (room.page, room.plan.game_id, room.cursor / 12)
+            && !room.is_moving()
+            && room.notice_until <= now;
         self.changed |= moved || joining || was_showing && now >= room.notice_until;
         self.carry_out();
     }
@@ -182,9 +256,21 @@ impl Desk {
     }
     /// The controllers belonged to something else until now. What is held down on them is no press here. Before
     /// [`Self::pads`].
-    pub fn hands_on(&mut self) {
-        let now = self.now;
-        self.front.room_mut().party.handoff(now)
+    pub fn hands_on(&mut self, previous: &[Device]) {
+        let party = &mut self.front.room_mut().party;
+        // While in the background we saw neutral input. Restore the previous
+        // report as the baseline, without turning its buttons into presses.
+        for d in &mut party.latest {
+            if let Some(old) = previous.iter().find(|old| old.place == d.place) {
+                d.pad = old.pad;
+            }
+        }
+        for seat in &mut party.seats {
+            if let Some(old) = previous.iter().find(|old| old.place == seat.device.place) {
+                seat.device.pad = old.pad;
+            }
+        }
+        party.handoff(self.now)
     }
     /// What Bluetooth hears while the page for connecting is open: [`hn_input::Native::air`]. Before
     /// [`Self::controllers`].
@@ -209,6 +295,7 @@ impl Desk {
 
     /// A click, or a screen reader's press.
     pub fn press(&mut self, zone: Zone) {
+        self.focus_checkpoint = false;
         self.touched = self.now;
         if zone == Zone::TryAgain {
             if self.front.prepare.try_again(self.now) {
@@ -225,6 +312,11 @@ impl Desk {
         let now = self.now;
         if let Some(room) = self.front.menu() {
             room.now = now;
+            if room.listening()
+                && !matches!(zone, Zone::Method(_) | Zone::Caller(_) | Zone::RetryXbox)
+            {
+                room.open(ScreenPage::Lobby);
+            }
             room.act(zone);
         }
         self.carry_out();
@@ -271,6 +363,9 @@ impl Desk {
             return;
         }
         room.now = now;
+        if room.listening() {
+            room.open(ScreenPage::Lobby);
+        }
         self.changed |= !std::mem::replace(&mut room.keys, true);
         use ScreenPage as Page;
         match key {
@@ -278,6 +373,21 @@ impl Desk {
             124 => room.move_by(1, 0),
             125 => room.move_by(0, 1),
             126 => room.move_by(0, -1),
+            // A name is typed as anywhere else on the Mac.
+            _ if room.page == Page::Keyboard => match key {
+                36 | 76 => room.act(Zone::Key(crate::Key::Done)),
+                48 => room.act(Zone::Key(crate::Key::Signs)),
+                51 => room.act(Zone::Key(crate::Key::Delete)),
+                53 => room.act(Zone::Key(crate::Key::Cancel)),
+                _ => {
+                    let letters = text.chars().flat_map(|c| {
+                        let small = [c; 1].into_iter();
+                        let large = c.to_uppercase();
+                        (small.filter(|_| !shift)).chain(large.filter(|_| shift))
+                    });
+                    letters.for_each(|c| room.type_letter(c))
+                }
+            },
             36 | 76 => room.activate_current(),
             53 => room.back(),
             49 => room.menu(0),
@@ -285,10 +395,7 @@ impl Desk {
             48 if room.page == Page::Lobby => room.move_by(0, if shift { -1 } else { 1 }),
             _ => match text {
                 "c" if matches!(room.page, Page::Lobby | Page::Match) => room.act(Zone::Controls),
-                "h" | "?" if matches!(room.page, Page::Lobby | Page::Match) => {
-                    room.act(Zone::Guide)
-                }
-                "p" if matches!(room.page, Page::Lobby | Page::Guide) => room.act(Zone::Connect),
+                "p" if matches!(room.page, Page::Lobby) => room.act(Zone::Connect),
                 "s" if room.page == Page::Lobby => room.act(Zone::Settings),
                 "r" if room.page == Page::Lobby => room.act(Zone::Random),
                 "x" if matches!(
@@ -299,9 +406,6 @@ impl Desk {
                     room.act(Zone::ToggleExtras)
                 }
                 "f" if matches!(room.page, Page::Chooser(_)) => room.act(Zone::Favourite),
-                "m" if matches!(room.page, Page::Lobby | Page::More | Page::Map) => {
-                    room.act(Zone::Diagram)
-                }
                 _ => return,
             },
         }

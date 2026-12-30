@@ -92,7 +92,7 @@ host_fn! {
             crate::ahead::pass();
         }
         of(this).change(next);
-        hn_coop::arrival::stage(next, clock_ms());
+        hn_coop::stage(next, clock_ms());
     }
 }
 host_fn! {
@@ -229,7 +229,7 @@ host_fn! {
                 id.write_unaligned(FIRST_PLAYER + i as u64);
             }
             if !out.is_null() && bytes >= 2 {
-                write_text(&format!("Player {}", i + 1), out, bytes as u64 / 2);
+                write_text(&s.table.name(i), out, bytes as u64 / 2);
             }
         }
         1

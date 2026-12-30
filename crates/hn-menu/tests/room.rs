@@ -358,7 +358,7 @@ fn navigation_setup_reconnect_and_saved_settings() {
     let mut room = room();
     // Nobody has joined: Play says how, where Halo Couch turned to its guide.
     room.act(Z::Play);
-    assert!(room.page == P::Lobby && room.notice.contains("to join first"));
+    assert!(room.page == P::Lobby && room.notice.contains("to join."));
     room.party = joined(4).0;
     // Somebody joined this moment. The press is not lost: the match starts as soon as they all have.
     room.now = 0.3;
@@ -369,8 +369,16 @@ fn navigation_setup_reconnect_and_saved_settings() {
     room.tick();
     assert!(!room.is_starting() && room.commands.contains(&Command::Launch));
     room.accept([A::Move(1, 0), A::Select(0)]);
+    assert_eq!((room.current(), room.page), (Some(Z::More), P::Lobby));
+    room.accept([A::Move(-1, 0)]);
+    assert_eq!(room.current(), Some(Z::Play));
+    room.accept([A::Move(0, -1)]);
     assert_eq!(room.current(), Some(Z::Field(MatchField::Map)));
-    room.accept([A::Move(1, 0)]);
+    room.accept([A::Move(0, -1)]);
+    assert_eq!(room.current(), Some(Z::Field(MatchField::Mode)));
+    room.accept([A::Move(0, -1)]);
+    assert_eq!(room.current(), Some(Z::Game(room.plan.game_id)));
+    room.accept([A::Move(0, 1)]);
     assert_eq!(room.current(), Some(Z::Field(MatchField::Mode)));
     room.activate_current();
     assert_eq!(room.page, P::Chooser(MatchField::Mode));
@@ -401,9 +409,9 @@ fn navigation_setup_reconnect_and_saved_settings() {
         (room.seat, room.page, room.current()),
         (2, P::Match, Some(Z::Resume))
     );
-    go(&mut room, Z::Guide);
+    go(&mut room, Z::Controls);
     room.activate_current();
-    assert_eq!(room.page, P::Guide);
+    assert_eq!(room.page, P::Controls);
     // The menu has been open for a while.
     room.now += 2.;
     room.accept([A::Shoulder(1)]);
@@ -510,18 +518,12 @@ fn the_players_column_and_all_computer_enemies_are_reachable_without_a_mouse() {
     assert_eq!(r.current(), Some(Z::Seat(0)));
     r.accept([A::Select(0)]);
     assert_eq!(r.page, P::Controls);
-    assert_eq!(
-        r.scope_tip(),
-        "Hold LT to scope. With a sniper rifle, D-pad up zooms in more. Right stick click for grenades or the left gun."
-    );
-    r.act(Z::Row(6));
+    assert_eq!(r.scope_tip(), "Scope: LT · Grenade: RS");
+    r.act(Z::Row(2));
     assert!(r.plan.options.pads[0].classic_scope);
     assert!(r.plan.options.pads.iter().skip(1).all(|s| !s.classic_scope));
-    assert_eq!(
-        r.scope_tip(),
-        "Right stick click to scope. LT for grenades or the left gun."
-    );
-    r.act(Z::Row(6));
+    assert_eq!(r.scope_tip(), "Scope: RS · Grenade: LT");
+    r.act(Z::Row(2));
     r.accept([A::Back(0)]);
     assert_eq!(r.current(), Some(Z::Seat(0)));
     r.accept([A::Back(0)]);
@@ -999,6 +1001,8 @@ fn the_player_who_holds_a_controller_keeps_it_in_the_match() {
     let scratch = Scratch::new("held");
     let mut r = room();
     let mut pads: Vec<_> = (0..3).map(device).collect();
+    // A neutral report distinguishes the first press from a button held on arrival.
+    assert!(r.party.update(&pads, 0., false, false, true).is_empty());
     // The third controller joins first.
     for (i, place) in [2, 0].into_iter().enumerate() {
         pads[place].pad.buttons = C::SOUTH;
@@ -1099,21 +1103,11 @@ fn the_guide_is_a_page_that_starts_and_ends_its_search() {
     assert_eq!(room.page, P::Connect);
     // It listens from the first moment, whatever kind is chosen later.
     assert_eq!(asked(&mut room), [Effect::Listen]);
-    assert!(!room.actions().contains(&Z::BluetoothSettings));
     room.act(Z::Method(at(Method::Xbox)));
-    assert!(room.actions().contains(&Z::BluetoothSettings));
-    room.act(Z::BluetoothSettings);
-    assert_eq!(asked(&mut room), [Effect::OpenBluetoothSettings]);
+    assert!(!room.actions().contains(&Z::RetryXbox));
+    assert_eq!(asked(&mut room), []);
     room.act(Z::Method(at(Method::Switch2)));
-    // Back to the choice of a kind, and to the list behind it. There it still listens, because the list needs it.
     room.back();
-    room.act(Z::KnownPads);
-    assert_eq!((room.page, asked(&mut room)), (P::Known, vec![]));
-    room.back();
-    assert_eq!(
-        (room.page, room.current()),
-        (P::Connect, Some(Z::KnownPads))
-    );
     // However the page is left, it ends.
     room.open(P::Settings);
     assert_eq!(asked(&mut room), [Effect::StopLooking]);
@@ -1136,7 +1130,7 @@ fn restart_and_leaving_a_match_need_the_button_held() {
         pads[0].pad.buttons = 0;
         look(&mut r, &pads, 5.2);
         assert!(take(&mut r).is_empty() && r.hold_fraction().is_none());
-        assert!(r.notice.contains("Keep the button down"));
+        assert!(r.notice.contains("Hold button to confirm."));
         // The ring fills up, and then it is done, once.
         pads[0].pad.buttons = C::SOUTH;
         look(&mut r, &pads, 6.);
@@ -1182,8 +1176,7 @@ fn the_menu_of_a_match_changes_the_volume_and_the_controls() {
     r.accept([A::Back(1)]);
     assert_eq!(r.current(), Some(Z::Controls));
     assert!(take(&mut r).contains(&Command::Save));
-    // The gold button of the guide goes back to the game.
-    r.act(Z::Guide);
+    go(&mut r, Z::Resume);
     assert_eq!(r.current(), Some(Z::Resume));
     r.accept([A::Select(0)]);
     assert_eq!(take(&mut r), [Command::Resume]);
@@ -1196,7 +1189,7 @@ fn a_match_goes_on_without_a_missing_player_by_name() {
     assert_eq!(first(&r), "Resume");
     pads.remove(1);
     look(&mut r, &pads, 5.);
-    assert_eq!(first(&r), "Continue without Player 2");
+    assert_eq!(first(&r), "Play without P2");
 }
 
 /// Somebody's controller goes off in a fight, and the others are still jumping, shooting and hitting.
@@ -1267,7 +1260,8 @@ fn quit_and_restore_are_held_too() {
 fn a_player_is_removed_only_by_holding() {
     let (mut r, mut pads) = room_of(2);
     r.act(Z::Controls);
-    (r.seat, r.cursor) = (1, 7);
+    r.seat = 1;
+    go(&mut r, Z::Row(7));
     pads[0].pad.buttons = C::SOUTH;
     look(&mut r, &pads, 3.);
     pads[0].pad.buttons = 0;
@@ -1562,7 +1556,7 @@ fn a_press_for_the_game_does_not_answer_the_menu_that_has_just_opened() {
     assert_eq!(take(&mut r), [Command::Resume]);
 }
 
-/// "Continue without Player 3" is a yes to that and to nothing else.
+/// "Play without P3" is a yes to that and to nothing else.
 #[test]
 fn going_on_without_somebody_starts_anew_when_somebody_else_is_missing() {
     let holding = |gone: usize| {
@@ -1581,10 +1575,10 @@ fn going_on_without_somebody_starts_anew_when_somebody_else_is_missing() {
     let (mut r, mut all, _) = holding(2);
     all[0].pad.buttons = C::SOUTH;
     look(&mut r, &all, 6.3);
-    assert_eq!(r.notice, "Player 3 reconnected.");
+    assert_eq!(r.notice, "P3 connected.");
     all[0].pad.buttons = 0;
     look(&mut r, &all, 6.4);
-    assert_eq!(r.notice, "Player 3 reconnected.");
+    assert_eq!(r.notice, "P3 connected.");
     assert!(r.show_menu && !take(&mut r).contains(&Command::Resume));
     // Another player's controller goes too, before or after the first one's seat.
     for (gone, too) in [(2, 1), (1, 1)] {
@@ -1651,7 +1645,7 @@ fn an_empty_battery_is_named_once() {
     assert!(r.notice.is_empty());
     pads[1].battery = charge(15, false);
     look(&mut r, &pads, 4.);
-    assert_eq!(r.notice, "Player 2’s controller is low: 15%.");
+    assert_eq!(r.notice, "P2 low battery (15%).");
     r.notice.clear();
     pads[1].battery = charge(14, false);
     look(&mut r, &pads, 5.);
@@ -1679,7 +1673,7 @@ fn a_battery_that_ran_low_during_play_is_named_in_the_match_menu() {
         look(&mut r, &pads, now);
     }
     assert!(r.show_menu);
-    assert_eq!(r.notice, "Player 2’s controller is low: 9%.");
+    assert_eq!(r.notice, "P2 low battery (9%).");
     assert!(r.notice_until > r.now);
 }
 
@@ -1757,5 +1751,213 @@ fn every_missions_checkpoint_can_be_gone_on_with_by_choosing_that_mission() {
             Some(&*name),
             "mission {chosen} is chosen"
         );
+    }
+}
+
+#[test]
+fn double_menu_joins_without_starting_and_the_other_controller_can_still_play() {
+    let mut r = room();
+    let mut pads = [device(0), device(1)];
+    pads[1].name = pads[0].name.clone();
+    pads[1].twin = 1;
+    pads[1].pad.buttons = C::START;
+    look(&mut r, &pads, 1.);
+    pads[1].pad.buttons = 0;
+    look(&mut r, &pads, 1.1);
+    pads[1].pad.buttons = C::START;
+    look(&mut r, &pads, 1.3);
+    assert!(!r.is_starting());
+    pads[1].pad.buttons = 0;
+    look(&mut r, &pads, 2.);
+    assert!(!take(&mut r).contains(&Command::Launch));
+    pads[0].pad.buttons = C::NORTH;
+    look(&mut r, &pads, 2.2);
+    assert_eq!(r.party.seats[0].device.place, 1);
+    assert_eq!(r.party.seats[1].device.place, 0);
+    look(&mut r, &pads[..1], 2.3);
+    assert_eq!(r.party.missing(), Some(0));
+    look(&mut r, &pads, 2.5);
+    assert!(r.party.ready());
+    pads[0].pad.buttons = C::START;
+    look(&mut r, &pads, 3.6);
+    assert!(take(&mut r).contains(&Command::Launch));
+}
+
+#[test]
+fn surprise_me_is_the_first_map_and_previews_a_different_choice() {
+    let (mut r, _) = room_of(2);
+    r.act(Z::Field(MatchField::Map));
+    assert_eq!(r.actions().first(), Some(&Z::Random));
+    let before = r.plan.map_id;
+    r.cursor = 0;
+    r.activate_current();
+    assert!(matches!(r.current(),Some(Z::Choice(i)) if i!=before));
+    assert_eq!(r.plan.map_id, before);
+    r.activate_current();
+    assert_ne!(r.plan.map_id, before);
+}
+
+#[test]
+fn press_opens_the_native_menu_and_fresh_input_is_not_lost() {
+    let (mut r, mut pads) = room_of(2);
+    r.in_game = true;
+    r.party.menu_on_press();
+    pads[0].pad.buttons = C::START;
+    look(&mut r, &pads, 3.);
+    assert!(r.show_menu);
+    pads[0].pad.buttons |= C::DOWN;
+    look(&mut r, &pads, 3.05);
+    assert_eq!(r.current(), Some(Z::Volume));
+    pads[0].pad.buttons = 0;
+    look(&mut r, &pads, 3.1);
+    assert!(!r.commands.contains(&Command::Resume));
+}
+
+#[test]
+fn a_short_press_only_lights_the_controller_test_and_a_hold_leaves() {
+    let (mut r, mut pads) = room_of(2);
+    r.act(Z::Seat(0));
+    let before = r.plan.saved();
+    for i in 0..5 {
+        pads[0].pad.buttons = [C::START, C::EAST, C::NORTH, C::WEST, C::SOUTH][i];
+        look(&mut r, &pads, 3. + i as f64 * 0.3);
+        pads[0].pad.buttons = 0;
+        look(&mut r, &pads, 3.1 + i as f64 * 0.3);
+        assert!(r.testing());
+    }
+    assert_eq!(r.plan.saved(), before);
+    pads[0].pad.buttons = C::EAST;
+    look(&mut r, &pads, 5.);
+    look(&mut r, &pads, 5.79);
+    assert!(r.testing());
+    look(&mut r, &pads, 5.81);
+    assert_eq!(r.page, P::Lobby);
+    assert!(take(&mut r).iter().all(|c| *c == Command::Save));
+}
+
+#[test]
+fn the_press_that_discovered_a_pad_joins_exactly_once() {
+    for kind in [hn_input::Kind::Generic, hn_input::Kind::GameCube] {
+        for button in [C::SOUTH, C::START, C::VIEW] {
+            let mut r = room();
+            let mut pad = device(0);
+            pad.kind = Some(kind);
+            pad.admitted_by_press = true;
+            pad.pad.buttons = button;
+            for t in [1., 1.05, 1.2] {
+                look(&mut r, std::slice::from_ref(&pad), t);
+            }
+            pad.pad.buttons = 0;
+            look(&mut r, &[pad], 1.3);
+            assert_eq!(r.party.seats.len(), usize::from(button != C::VIEW));
+            assert!(!r.is_starting() && !r.in_game);
+        }
+    }
+}
+#[test]
+fn a_join_consumes_the_entire_press_including_direction_repeat() {
+    for (button, left_trigger, right_trigger) in [
+        C::UP,
+        C::DOWN,
+        C::LEFT,
+        C::RIGHT,
+        C::LEFT_CLICK,
+        C::RIGHT_CLICK,
+        C::LB,
+        C::RB,
+        C::SOUTH,
+        C::EAST,
+        C::WEST,
+        C::NORTH,
+        C::START,
+        C::START | C::RIGHT | C::SOUTH,
+    ]
+    .into_iter()
+    .map(|b| (b, 0, 0))
+    .chain([(0, 200, 0), (0, 0, 200)])
+    {
+        let mut r = room();
+        let mut pads = [device(0)];
+        let before = r.plan.saved();
+        look(&mut r, &pads, 1.);
+        pads[0].pad = PadState {
+            buttons: button,
+            left_trigger,
+            right_trigger,
+            ..Default::default()
+        };
+        for t in [1.1, 1.3, 2.6] {
+            look(&mut r, &pads, t);
+        }
+        assert_eq!(r.party.seats.len(), 1, "{button:x}");
+        assert_eq!(
+            (r.page, r.current(), r.is_starting()),
+            (P::Lobby, Some(Z::Play), false)
+        );
+        assert_eq!(r.plan.saved(), before);
+        assert!(!r.commands.iter().any(|c| matches!(c, Command::Launch)));
+    }
+    let mut party = Party::new();
+    let mut pads = [device(0)];
+    pads[0].pad.buttons = C::RB;
+    assert!(party.update(&pads, 0., false, false, true).is_empty());
+    pads[0].pad.buttons = C::VIEW | 0x0400 | 0x0800;
+    pads[0].pad.left_x = 32000;
+    assert!(party.update(&pads, 1., false, false, true).is_empty());
+    pads[0].pad.buttons = C::START;
+    pads[0].pad.right_trigger = 192;
+    assert!(party.update(&pads, 2., false, false, false).is_empty());
+    assert!(party.update(&pads, 3., false, false, true).is_empty());
+    assert!(party.seats.is_empty());
+    pads[0].pad.buttons |= C::RIGHT;
+    assert_eq!(party.update(&pads, 4., false, false, true), [A::Join(0)]);
+}
+
+#[test]
+fn hold_menu_opens_the_list_and_back_returns_to_the_lobby() {
+    let (mut r, mut pads) = room_of(2);
+    r.act(Z::Seat(1));
+    pads[1].pad.buttons = C::START;
+    look(&mut r, &pads, 3.);
+    look(&mut r, &pads, 3. + HOLD + 0.01);
+    assert!(!r.inspecting());
+    assert_eq!((r.seat, r.current()), (1, Some(Z::Row(0))));
+    assert_eq!(
+        &r.actions()[..5],
+        &[Z::Row(0), Z::Row(1), Z::Row(2), Z::Name, Z::Row(3)]
+    );
+    pads[1].pad.buttons = 0;
+    look(&mut r, &pads, 4.);
+    pads[1].pad.buttons = C::EAST;
+    look(&mut r, &pads, 4.1);
+    assert_eq!(r.page, P::Lobby);
+}
+
+#[test]
+fn old_drift_values_stay_exact_until_edited_and_vibration_pulses_once() {
+    for (mut r, _) in [room_of(2), menu_of(2)] {
+        r.act(Z::Controls);
+        r.seat = 1;
+        for old in 0..=30 {
+            r.plan.options.pads[1].dead_zone = old;
+            let (label, step) = match old {
+                0 => ("Off", 0),
+                1..=10 => ("Low", 10),
+                11..=20 => ("Medium", 20),
+                _ => ("High", 30),
+            };
+            assert_eq!(r.pad_values()[6], label);
+            assert_eq!(r.plan.options.pads[1].dead_zone, old);
+            go(&mut r, Z::Row(6));
+            r.move_by(1, 0);
+            assert_eq!(r.plan.options.pads[1].dead_zone, (step + 10).min(30));
+        }
+        r.plan.options.pads[1].vibration = true;
+        r.act(Z::Row(3));
+        assert_eq!(r.motor_pulses(), [false; 4]);
+        r.act(Z::Row(3));
+        assert_eq!(r.motor_pulses(), [false, true, false, false]);
+        r.now += 0.13;
+        assert_eq!(r.motor_pulses(), [false; 4]);
     }
 }

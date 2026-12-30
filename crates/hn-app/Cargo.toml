@@ -31,6 +31,7 @@ path = "src/bin/boot_h1_h2.rs"
 required-features = ["boot-classic"]
 
 [dependencies]
+hn-voice = { path = "../hn-voice" }
 ab_glyph = { version = "0.2", optional = true }
 hn-abi.workspace = true
 hn-audio = { path = "../hn-audio" }

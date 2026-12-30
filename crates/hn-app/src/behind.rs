@@ -82,6 +82,9 @@ impl Covered {
 pub struct Hands {
     /// The presses are for the page.
     on: bool,
+    /// The previous report while another app owned the controllers. It is used
+    /// only to distinguish held controls from a new edge on the return tick.
+    previous: Vec<Device>,
 }
 impl Hands {
     /// Tells the page what is in front of it, and gives the controllers as it may have them. For every turn, before
@@ -95,16 +98,25 @@ impl Hands {
         there: &[Device],
     ) -> Vec<Device> {
         // On a dark screen nobody can read the name of a controller that is about to be paired.
+        desk.permission_panel(who == Who::Question && !dark);
         desk.set_in_front(who == Who::Us && !dark);
         // The press that calls the lobby is no press on the page.
         desk.set_away(matches!(place, Place::Behind | Place::Called));
+        if place == Place::Elsewhere {
+            desk.reacquire();
+        }
         let on = matches!(place, Place::Front | Place::Asked);
         if !std::mem::replace(&mut self.on, on) && on {
-            desk.hands_on();
+            desk.hands_on(&self.previous);
+            self.previous.clear();
         }
         match on {
             true => there.to_vec(),
-            false => hands_off(there),
+            false => {
+                self.previous.clear();
+                self.previous.extend_from_slice(there);
+                hands_off(there)
+            }
         }
     }
 }
@@ -203,6 +215,10 @@ mod tests {
     }
     impl Lobby {
         fn new(name: &str) -> Self {
+            Self::of(name, false)
+        }
+        /// `looks`: it looks for controllers, as for a player. A run for a check never does.
+        fn of(name: &str, looks: bool) -> Self {
             use hn_menu::{CollectionData, Places, Report, Screen};
             let halo = std::env::var_os("HN_HALO_FOLDER").map_or_else(
                 || {
@@ -226,7 +242,9 @@ mod tests {
             let mut desk = Desk::new(data, places, screen, 0.);
             desk.line(&Report::WarmUp.to_line(), 0.).unwrap();
             desk.line(&Report::Ready.to_line(), 0.).unwrap();
-            desk.never_ask();
+            if !looks {
+                desk.never_ask();
+            }
             let room = desk.front.menu().unwrap();
             room.open(hn_menu::ScreenPage::Lobby);
             let mut this = Self {
@@ -306,10 +324,25 @@ mod tests {
     fn the_page_is_told_when_it_cannot_be_seen() {
         use hn_input::pairing::Effect;
         use hn_menu::{Outcome, Zone};
-        let mut l = Lobby::new("unseen");
+        // The lobby itself looks for them while it is in front, so the guide asks for nothing again.
+        let mut l = Lobby::of("unseen", true);
+        assert!(l.desk.front.room().discovery().is_some());
         l.desk.press(Zone::Connect);
+        l.wait(Who::Us, 0, 2.);
+        // Whether it looks at all. What it looks for is said beside it.
+        let told = |l: &mut Lobby| {
+            let mut all = l.desk.take_outcomes();
+            all.retain(|o| {
+                matches!(
+                    o,
+                    Outcome::Controllers(Effect::Listen | Effect::StopLooking)
+                )
+            });
+            all
+        };
+        assert!(told(&mut l).is_empty());
+        assert!(l.desk.front.room().discovery().is_some());
         for (who, dark, expected) in [
-            (Who::Us, false, Effect::Listen),
             (Who::App, false, Effect::StopLooking),
             (Who::Us, false, Effect::Listen),
             (Who::PerhapsGame, false, Effect::StopLooking),
@@ -318,9 +351,11 @@ mod tests {
         ] {
             l.dark = dark;
             l.wait(who, 0, 2.);
-            let all = l.desk.take_outcomes();
+            let all = told(&mut l);
             let asked = |o: &Outcome| matches!(o, Outcome::Controllers(e) if *e == expected);
             assert!(all.len() == 1 && asked(&all[0]), "{who:?} {dark}");
+            let looks = l.desk.front.room().discovery().is_some();
+            assert_eq!(looks, expected == Effect::Listen, "{who:?} {dark}");
         }
     }
 
@@ -332,6 +367,42 @@ mod tests {
         l.wait(Who::Us, Control::START, 5.);
         l.wait(Who::Us, 0, 1.);
         assert!(!l.started());
+    }
+
+    #[test]
+    fn a_new_direction_on_the_first_report_after_behind_is_heard() {
+        let mut l = Lobby::new("instant");
+        l.wait(Who::App, 0, 3.);
+        let from = l.desk.front.room().current();
+        assert_eq!(l.step(Who::Us, Control::DOWN), Place::Front);
+        assert_ne!(l.desk.front.room().current(), from);
+        assert!(!l.started());
+    }
+
+    #[test]
+    fn a_silent_reader_does_not_turn_a_held_button_into_play() {
+        for after_match in [false, true] {
+            for button in [Control::SOUTH, Control::START] {
+                let mut l = Lobby::new(&format!("silent-{after_match}-{button}"));
+                if after_match {
+                    l.desk.returned(0, l.now);
+                    l.desk.set_in_front(false);
+                    // A slow handoff can outlast the entire button guard.
+                    for _ in 0..12 {
+                        l.now += 0.05;
+                        l.desk.pads(&pads(0), l.now);
+                    }
+                } else {
+                    l.wait(Who::PerhapsGame, 0, 3.);
+                }
+                l.wait(Who::Us, 0, 0.1);
+                l.wait(Who::Us, button, 1.);
+                assert!(!l.started(), "{button} was held across the return");
+                l.wait(Who::Us, 0, 0.1);
+                l.wait(Who::Us, button, 0.15);
+                assert!(l.started(), "{button} pressed again must launch");
+            }
+        }
     }
 
     #[test]

@@ -18,10 +18,14 @@ use objc2_foundation::{
     NSArray, NSDate, NSDefaultRunLoopMode, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
     NSString,
 };
+use objc2_quartz_core::CALayer;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
+
+mod stage;
+pub use stage::{Stage as Presentation, Surface};
 
 enum Event {
     Press(Zone),
@@ -35,6 +39,8 @@ type Queue = Rc<RefCell<Vec<Event>>>;
 pub struct Scene {
     desk: Rc<RefCell<Desk>>,
     art: RefCell<Artwork>,
+    stage: RefCell<Option<Presentation>>,
+    managed: Cell<bool>,
     board: RefCell<Board>,
     events: Queue,
     scroll: Cell<f64>,
@@ -95,6 +101,7 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw(&self, _dirty: NSRect) {
             let scene = self.ivars();
+            if scene.managed.get(){return;}
             let size = self.bounds().size;
             // A callback must not panic, so a busy value is skipped. The next redraw paints it.
             let (Ok(desk), Ok(mut art)) = (scene.desk.try_borrow(), scene.art.try_borrow_mut())
@@ -103,7 +110,7 @@ define_class!(
             };
             let board = desk.draw(&mut art, size.width, size.height);
             if let Ok(mut glide) = scene.glide.try_borrow_mut() {
-                glide.paint(&board, desk.now());
+                if self.layer().is_some() { glide.track(&board,desk.now()); } else { glide.paint(&board, desk.now()); }
             }
             scene.board.replace(board);
         }
@@ -190,7 +197,7 @@ impl Glide {
             mix(from.height, to.height),
         ))
     }
-    fn paint(&mut self, board: &Board, now: f64) {
+    fn track(&mut self, board: &Board, now: f64) {
         let gold = board.gold;
         let place = |zone| board.hits.iter().find(|h| h.zone == zone).map(|h| h.bounds);
         let next = gold.and_then(|zone| Some((zone, place(zone)?)));
@@ -199,6 +206,9 @@ impl Glide {
             self.since = now;
         }
         self.to = next;
+    }
+    fn paint(&mut self, board: &Board, now: f64) {
+        self.track(board, now);
         let rect = self.at(now);
         self.painted = rect.is_some();
         if let Some(rect) = rect {
@@ -206,6 +216,7 @@ impl Glide {
         }
     }
     /// What has to be painted again while it moves, and once more when it has arrived.
+    #[cfg(test)]
     fn area(&self, now: f64) -> Option<Rect> {
         if self.part(now).is_none() && !self.painted {
             return None;
@@ -217,12 +228,56 @@ impl Glide {
     }
 }
 
+/// These two solids move independently of the lettering and images behind them.
+#[derive(Default)]
+struct Accents {
+    focus: Option<Retained<CALayer>>,
+    bar: Option<Retained<CALayer>>,
+}
+impl Accents {
+    fn place(
+        slot: &mut Option<Retained<CALayer>>,
+        parent: &CALayer,
+        rect: Option<Rect>,
+        border: bool,
+    ) {
+        let Some(r) = rect else {
+            if let Some(layer) = slot.take() {
+                layer.removeFromSuperlayer()
+            }
+            return;
+        };
+        let layer = slot.get_or_insert_with(|| {
+            let layer = CALayer::layer();
+            let gold = super::native::GOLD.native().CGColor();
+            if border {
+                layer.setBorderColor(Some(&gold));
+                layer.setBorderWidth(3.);
+                layer.setCornerRadius(10.);
+            } else {
+                layer.setBackgroundColor(Some(&gold));
+            }
+            layer.setZPosition(2.);
+            parent.addSublayer(&layer);
+            layer
+        });
+        layer.setFrame(ns(r));
+    }
+    fn clear(&mut self) {
+        for layer in [self.focus.take(), self.bar.take()].into_iter().flatten() {
+            layer.removeFromSuperlayer();
+        }
+    }
+}
+
 impl View {
     /// A view that paints `desk`. It needs no window: a test can have it paint into a bitmap.
     pub fn new(desk: Rc<RefCell<Desk>>, art: Artwork, mtm: MainThreadMarker) -> Retained<Self> {
         let alloc = Self::alloc(mtm).set_ivars(Scene {
             desk,
             art: RefCell::new(art),
+            stage: Default::default(),
+            managed: Cell::new(false),
             board: RefCell::default(),
             events: Queue::default(),
             scroll: Cell::new(0.),
@@ -264,7 +319,17 @@ impl View {
     pub fn deliver(&self) {
         let events = std::mem::take(&mut *self.ivars().events.borrow_mut());
         let mut desk = self.ivars().desk.borrow_mut();
+        let mut stale = self
+            .ivars()
+            .stage
+            .borrow()
+            .as_ref()
+            .is_some_and(Presentation::pending);
         for event in events {
+            if stale && matches!(event, Event::Press(_) | Event::Hover(_)) {
+                continue;
+            }
+            stale |= matches!(event, Event::Press(_) | Event::Key(..) | Event::Scroll(_));
             match event {
                 Event::Press(zone) => desk.press(zone),
                 Event::Hover(zone) => desk.hover(zone),
@@ -272,20 +337,6 @@ impl View {
                 Event::Key(key, shift, text) => desk.key(key, shift, &text),
                 Event::Close => desk.quit(),
             }
-        }
-    }
-
-    /// Asks for another picture of what moves by itself, and of nothing else.
-    fn animate(&self, desk: &Desk) {
-        let scene = self.ivars();
-        if desk.is_moving() {
-            match scene.board.borrow().moving {
-                Some(area) => self.setNeedsDisplayInRect(ns(area)),
-                None => self.setNeedsDisplay(true),
-            }
-        }
-        if let Some(area) = scene.glide.borrow().area(desk.now()) {
-            self.setNeedsDisplayInRect(ns(area));
         }
     }
 
@@ -360,6 +411,7 @@ pub struct Window {
     fit: Fit,
     arrival: RefCell<Arrival>,
     _delegate: Retained<HaloDelegate>,
+    submitted: Cell<bool>,
 }
 
 define_class!(
@@ -409,8 +461,12 @@ impl Window {
                 window.setAppearance(Some(&dark));
             }
         }
+        let mut desk = desk;
+        desk.background_work();
         let desk = Rc::new(RefCell::new(desk));
         let view = View::new(desk.clone(), art, mtm);
+        view.ivars().managed.set(true);
+        view.setWantsLayer(true);
         window.setContentView(Some(&view));
         window.setFrame_display(frame, false);
         let alloc = HaloDelegate::alloc(mtm).set_ivars(view.ivars().events.clone());
@@ -424,6 +480,7 @@ impl Window {
             fit,
             arrival: RefCell::default(),
             _delegate: delegate,
+            submitted: Cell::new(false),
         }
     }
 
@@ -479,10 +536,34 @@ impl Window {
 
     /// Out of the way while a match runs.
     pub fn hide(&self) {
+        if let Some(mut stage) = self.view.ivars().stage.take() {
+            stage.clear();
+        }
+        self.view.ivars().board.replace(Board::default());
+        let mut art = self.view.ivars().art.borrow_mut();
+        art.layered = false;
+        art.release();
+        drop(art);
         self.settle();
         self.window.orderOut(None);
         let app = NSApplication::sharedApplication(self.window.mtm());
         app.setPresentationOptions(NSApplicationPresentationOptions::Default);
+    }
+
+    /// CPU drawing or a layer update requested this turn. Not proof of scanout.
+    pub fn flush_submission(&self) -> bool {
+        // The recorder samples the clock after this call, including the
+        // main-thread handover that an implicit transaction defers.
+        objc2::rc::autoreleasepool(|_| objc2_quartz_core::CATransaction::flush());
+        self.submitted.take()
+    }
+
+    /// Let the actual window choose the display, including after a move.
+    pub fn refresh_screen(&self) -> Option<Retained<NSScreen>> {
+        self.window
+            .isVisible()
+            .then(|| self.window.screen())
+            .flatten()
     }
 
     /// The screen it is on, or comes back to after a match.
@@ -535,6 +616,13 @@ impl Window {
                 }
             }
         }
+        let external = self
+            .view
+            .ivars()
+            .events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, Event::Key(..) | Event::Press(_) | Event::Scroll(_)));
         self.view.deliver();
         if self.window.isVisible()
             && let on = self.window.screen().map(|s| s.CGDirectDisplayID())
@@ -546,14 +634,30 @@ impl Window {
             self.view.setNeedsDisplay(true);
         }
         let mut desk = self.desk.borrow_mut();
-        if desk.take_pressed() {
+        let pressed = desk.take_pressed();
+        if pressed {
             // It comes back when the mouse is moved.
             NSCursor::setHiddenUntilMouseMoves(true);
         }
-        if desk.take_changed() {
-            self.view.setNeedsDisplay(true);
-        } else if self.window.isVisible() {
-            self.view.animate(&desk);
+        if self.window.isVisible()
+            && let Some(parent) = self.view.layer()
+        {
+            let scene = self.view.ivars();
+            let size = self.view.bounds().size;
+            let mut slot = scene.stage.borrow_mut();
+            let stage = slot.get_or_insert_with(|| Presentation::new(&scene.art.borrow()));
+            let surface = Surface {
+                width: size.width,
+                height: size.height,
+                ratio: self.window.backingScaleFactor(),
+            };
+            let updated = stage.tick(&parent, &mut desk, surface, false, pressed || external);
+            self.submitted.set(updated);
+            if stage.swapped()
+                && let Some(board) = stage.board()
+            {
+                scene.board.replace(board.clone());
+            }
         }
         desk.take_outcomes()
     }

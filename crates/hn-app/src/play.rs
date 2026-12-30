@@ -1177,7 +1177,7 @@ impl Match<'_> {
         let mut playing: Option<Instant> = None;
         let mut leaving: Option<(Instant, &str)> = None;
         let mut told = began;
-        let mut forge = o.save_forge_at;
+        let (mut forge, mut checkpoint) = (o.save_forge_at, o.checkpoint_at);
         let mut played = Played::default();
         loop {
             match self.window {
@@ -1277,6 +1277,11 @@ impl Match<'_> {
                 if mcc.save_layout().is_none() {
                     return Err(HostError("this match has no Forge map to save".into()));
                 }
+            }
+            if checkpoint > 0 && playing.is_some() && steps::finished() >= checkpoint {
+                note(&format!("a checkpoint at step {}", steps::finished()));
+                checkpoint = 0;
+                mcc.make_checkpoint();
             }
             let long = playing.is_some_and(|p| {
                 o.seconds > 0 && p.elapsed() > Duration::from_secs(u64::from(o.seconds))
@@ -1496,9 +1501,6 @@ impl Match<'_> {
         }
         if pause.is_closed() {
             return Some("the match's window was closed");
-        }
-        if pause.is_open() {
-            live::silence(self.input);
         }
         if let Some(script) = &mut self.pause_script {
             script.tick(self.input);
@@ -1725,7 +1727,7 @@ mod tests {
             move || read_games(&root, games(), |_| hn_mcc::sha256_file(&file).map(drop)).is_ok()
         });
         let mut page = Prepare::new(0.);
-        let asks = |page: &Prepare| page.detail(5.).contains("may be asking a question");
+        let asks = |page: &Prepare| page.detail(5.).contains("Check Mac for a popup");
         std::thread::sleep(std::time::Duration::from_millis(200));
         assert!(!reader.is_finished() && asks(&page));
         fs::write(&file, "an engine").unwrap();

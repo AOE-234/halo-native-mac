@@ -109,6 +109,9 @@ pub fn split_screen(players: usize) -> Vec<View> {
 pub struct SeatRequest {
     /// The controller's place in hn-input, 0 to 3.
     pub controller: u8,
+    /// What the player is called in the match. `None`: "Player 1" to "Player 4".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub called: Option<String>,
     /// The controller's name, and which one of those with that name: the match is another program, and finds it by these.
     #[serde(default)]
     pub name: String,
@@ -305,6 +308,7 @@ impl LaunchRequest {
             players: players
                 .map(|((&controller, view), style)| SeatRequest {
                     controller: controller as u8,
+                    called: None,
                     name: String::new(),
                     twin: 0,
                     kind: None,

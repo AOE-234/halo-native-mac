@@ -17,8 +17,8 @@ use hn_abi::{HostError, HostResult};
 use hn_input::{Input, Native, pairing::Bluetooth};
 use hn_menu::{
     CollectionData, Desk, Device, ENGINES, Fits, Holder, LaunchRequest, Outcome, Output, Places,
-    Report, ScreenPage, new_file, refusal,
-    ui::{Artwork, Window},
+    Report, new_file, refusal,
+    ui::{Artwork, Window, refresh::Pacer},
 };
 use hn_present::Mode;
 use objc2::{
@@ -42,6 +42,8 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
+
+mod turns;
 
 /// The match prints this line when its own window is up.
 pub const SHOWN: &str = "[app] the match has the screen";
@@ -597,6 +599,7 @@ struct Lobby<'a> {
     app: Retained<NSApplication>,
     window: Window,
     input: Arc<Input>,
+    motor: [bool; 4],
     /// Only one program can hold a controller on USB or a Switch 2 controller, so the lobby lets go for each match.
     native: Option<Native>,
     /// Test-only scripted controller input when `--lobby-script` is supplied.
@@ -723,26 +726,37 @@ pub fn run(options: &Options, seconds: Option<u64>) -> HostResult<()> {
         return Ok(());
     };
     // It needs nothing of the window, and what it says waits until somebody listens.
+    let mut log = options
+        .log_turns
+        .as_deref()
+        .map(turns::Log::open)
+        .transpose()
+        .map_err(failed)?;
     let preparing = prepare(folders);
     let data = game_list(folders)?;
     let refusals = Refusals::begin(&data, folders.game.clone(), places.private().to_owned());
-    let art = Artwork::new(&folders.menu).map_err(failed)?;
+    // The outer pool lives until exit. Drain temporary AppKit objects
+    // created by the window, menus and initial display before the loop.
+    let (app, quit, screen, window) = autoreleasepool(|_| -> HostResult<_> {
+        let art = Artwork::new(&folders.menu).map_err(failed)?;
 
-    let app = NSApplication::sharedApplication(main);
-    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-    menu_bar(&app, main);
-    // At once is only when the Mac is shut down. Otherwise `leaves` saves first.
-    let quit = Quit::listen(end_all)?;
-    app.finishLaunching();
-    // Only now. Later the window stays where it is put.
-    let (screen, _) = hn_present::screens::first(main);
-    let desk = Desk::new(data, places, live::display(screen), 0.);
-    let window = Window::new(desk, art, screen, main);
-    if !options.silent {
-        let speakers = onscreen::wants_speakers(&window);
-        hn_audio::device::begin(screen.and_then(onscreen::monitor), speakers);
-    }
-    window.show();
+        let app = NSApplication::sharedApplication(main);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        menu_bar(&app, main);
+        // At once is only when the Mac is shut down. Otherwise `leaves` saves first.
+        let quit = Quit::listen(end_all)?;
+        app.finishLaunching();
+        // Only now. Later the window stays where it is put.
+        let (screen, _) = hn_present::screens::first(main);
+        let desk = Desk::new(data, places, live::display(screen), 0.);
+        let window = Window::new(desk, art, screen, main);
+        if !options.silent {
+            let speakers = onscreen::wants_speakers(&window);
+            hn_audio::device::begin(screen.and_then(onscreen::monitor), speakers);
+        }
+        window.show();
+        Ok((app, quit, screen, window))
+    })?;
     let input = Arc::new(Input::new());
     let began = Instant::now();
     let mut lobby = Lobby {
@@ -752,6 +766,7 @@ pub fn run(options: &Options, seconds: Option<u64>) -> HostResult<()> {
         native: script.is_none().then(|| listen(&input)),
         script,
         script_ready: false,
+        motor: [false; 4],
         even: Even::default(),
         comes: Cell::new(false),
         epoch: 0,
@@ -783,13 +798,21 @@ pub fn run(options: &Options, seconds: Option<u64>) -> HostResult<()> {
         awake: Awake::default(),
         only,
     };
-    if seconds.is_some() {
+    if seconds.is_some() || lobby.script.is_some() {
         lobby.window.desk.borrow_mut().never_ask();
+    } else {
+        lobby
+            .window
+            .desk
+            .borrow_mut()
+            .listen_with(hn_voice::Voice::new());
     }
     lobby.prepares(preparing);
     let mut place = onscreen::Place::new(screen);
+    let mut pacer = Pacer::interactive(main);
+    let mut tick = None;
     loop {
-        let turn = Instant::now();
+        let turn = Pacer::now();
         // AppKit leaves something behind in every turn. This is not its own loop, so nobody else clears it away.
         let done = autoreleasepool(|_| lobby.turn())?;
         autoreleasepool(|_| place.look(&lobby.window, lobby.playing.is_some()));
@@ -797,8 +820,14 @@ pub fn run(options: &Options, seconds: Option<u64>) -> HostResult<()> {
         if quit.takes_next_screen() && lobby.playing.is_none() {
             lobby.window.go_on();
         }
+        if let Some(log) = &mut log {
+            let submitted = lobby.window.flush_submission();
+            let page = turns::page(&lobby.window.desk.borrow());
+            log.record(page, turn, Pacer::now(), tick, submitted);
+        }
         if leaves(done, &quit, &lobby.window.desk) {
             if lobby.finish_unseen(&quit)? {
+                tick = None;
                 continue;
             }
             return Ok(());
@@ -810,7 +839,15 @@ pub fn run(options: &Options, seconds: Option<u64>) -> HostResult<()> {
             lobby.finish_unseen(&quit)?;
             return Ok(());
         }
-        std::thread::sleep(lobby.pace().saturating_sub(turn.elapsed()));
+        autoreleasepool(|_| {
+            let interval = lobby.pace();
+            let screen = if lobby.dark || interval == Duration::from_millis(30) {
+                None
+            } else {
+                lobby.window.refresh_screen()
+            };
+            tick = pacer.wait(screen.as_deref(), main, turn, interval.as_secs_f64());
+        });
     }
 }
 
@@ -831,11 +868,6 @@ fn leaves(done: bool, quit: &Quit, desk: &RefCell<Desk>) -> bool {
         desk.take_outcomes();
     }
     done || quit.is_asked()
-}
-
-fn is_connecting(desk: &Desk) -> bool {
-    let page = desk.front.room().page;
-    desk.ready() && matches!(page, ScreenPage::Connect | ScreenPage::Known)
 }
 
 /// The lobby after a match.
@@ -923,6 +955,10 @@ impl Lobby<'_> {
             let mut desk = self.window.desk.borrow_mut();
             self.hands.look(&mut desk, who, place, self.dark, &there)
         });
+        if there.is_none() {
+            // These neutral copies keep seats intact while the readers restart.
+            self.window.desk.borrow_mut().set_in_front(false);
+        }
         let devices = there.as_ref().unwrap_or(&self.held);
         if self.native.is_some() {
             self.awake.look(devices, self.preparing.is_some());
@@ -938,23 +974,45 @@ impl Lobby<'_> {
                 self.dark = CGDisplayIsAsleep(self.window.display().unwrap_or(CGMainDisplayID()));
             }
             let all = native.hub().devices();
-            let more = all.len() > self.known;
             self.known = all.len();
             let mut desk = self.window.desk.borrow_mut();
-            desk.air(native.air());
+            // Workspace can name us before the reader receives its focus notification.
+            // The display and the match may also have changed since Hands::look.
+            if !native.is_in_front() || self.dark || self.playing.is_some() {
+                desk.set_in_front(false);
+            }
+            let joined = !desk.front.room().party.seats.is_empty();
+            if let Some(wanted) = desk.front.room().discovery() {
+                desk.air(native.air(joined, wanted));
+            } else {
+                desk.air(Default::default());
+            }
             for (a, b) in desk.controllers(all, self.bluetooth.1) {
                 native.hub().swap_players(a, b);
             }
             outcomes.extend(desk.take_outcomes());
-            // Whoever connects a controller in the Mac's own settings has those in front. It counts there too, and brings
-            // the lobby back. From behind any other app it does not: it may have been turned on for that.
-            let connecting = who == Who::Settings && is_connecting(&desk);
             drop(desk);
-            let called = matches!(place, Place::Behind | Place::Called | Place::Asked);
-            native.set_background(connecting || called);
-            if connecting && more {
-                self.window.show();
-                self.forward.asked(self.began.elapsed().as_secs_f64());
+            native.set_background(matches!(
+                place,
+                Place::Behind | Place::Called | Place::Asked
+            ));
+        }
+        let motor = if self.native.is_some()
+            && self.front == Who::Us
+            && !self.options.silent
+            && self.playing.is_none()
+            && !self.dark
+        {
+            self.window.desk.borrow().motors()
+        } else {
+            [false; 4]
+        };
+        for (i, on) in motor.into_iter().enumerate() {
+            if self.motor[i] != on {
+                use hn_abi::InputHost;
+                let (left, right) = if on { (19500, 13500) } else { (0, 0) };
+                self.input.rumble(i, left, right);
+                self.motor[i] = on;
             }
         }
         for outcome in outcomes {
@@ -1029,11 +1087,7 @@ impl Lobby<'_> {
         };
         let asking = self.bluetooth.1 == Bluetooth::Asking;
         let back = self.question.look(who, asking, now);
-        let connecting = is_connecting(&self.window.desk.borrow());
-        let place = match who {
-            Who::Settings if connecting => self.covered.look(Who::Us, there, now),
-            who => self.covered.look(who, there, now),
-        };
+        let place = self.covered.look(who, there, now);
         if back || place == Place::Called {
             self.window.show();
             self.forward.asked(now);

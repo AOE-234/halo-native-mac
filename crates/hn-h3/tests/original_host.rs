@@ -487,6 +487,7 @@ fn the_same_choices_are_refused() {
     let table = |teams: Option<Vec<u8>>| Table {
         settings: Settings::default(),
         teams,
+        names: vec![],
     };
     let mut both = [0; 2];
     // The original does not know that Halo 3 has no Spartan Ops (2) and no Firefight (5). We refuse them.

@@ -41,7 +41,8 @@ the number of processes. Converted code and DLLs never go into git.
 - **`--rule`** puts a function of ours in the place of one of the engine's, in every build, called as a hook is. The crate that owns it has the
   place and first bytes. For Halo 3 that is `hn_h3_group_rule` (`PLACE` and `STARTS_WITH` in `crates/hn-h3/src/group.rs`); `checks/P1.2.zsh` shows how.
 - **`--coop`** converts a function that such a rule changes twice, from the file's bytes and from the changed ones. `f_X` asks `hn_coop_large_group()`
-  (hn-coop) once per call and goes to one of them. Nothing changes for one or two players. For Halo 3 it replaces `--rule` with `hn_h3_group_rule`;
+  (hn-coop) once per call and goes to one of them. Nothing changes for one or two players. A rule behind `goes-on` asks `hn_coop_goes_on()` instead:
+  several players begin at a saved game. For Halo 3 it replaces `--rule` with `hn_h3_group_rule`;
   both at one function end the build.
 - **The table lists every function**, also those only ever called directly. Called through the table, one of those may leave xmm6 to xmm15
   of the block changed. `f_X` keeps rbx, rbp, rsi, rdi and r12 to r15 as Windows' rules say.

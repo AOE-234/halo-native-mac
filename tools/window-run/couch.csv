@@ -1,0 +1,32 @@
+# 12 s visible test, only during a booked display slot with a prepared window-run copy.
+# Use as --lobby-script with that runner's private fixture, --strict --mute --seconds 18.
+# The lobby uses this script in place of all native readers. No match requested.
+# Expect two seats, X and Y together, then the first pad grows into its diagram.
+0,0,0,0
+0,0,1,0
+0,1000,0,0x0010
+0,1000,1,0x1000
+0,1150,0,0
+0,1150,1,0
+0,2100,0,0x4000
+0,2100,1,0x8000
+0,2400,0,0
+0,3000,1,0
+0,3300,0,0x0002
+0,3420,0,0
+0,3900,0,0x1000
+0,4040,0,0
+# Press A and the left shoulder. Hold Menu to show settings. Hold B to go back.
+0,4900,0,0x1100
+0,5500,0,0
+0,6000,0,0x0010
+0,7040,0,0
+0,7800,0,0x2000
+0,8850,0,0
+# The first short X and Y after returning must light up, without any action.
+0,9000,0,0x4000
+0,9000,1,0x8000
+0,9290,0,0
+0,9400,1,0
+0,10500,1,0x4000
+0,11200,1,0

@@ -7,7 +7,7 @@ mod hid;
 mod runner;
 mod usb;
 
+pub(crate) use ble::is_allowed;
 pub(crate) use ble::{callers as switch_2_callers, state as bluetooth_state};
-pub(crate) use cf::open_bluetooth_settings;
 pub(crate) use classic::Classic;
 pub(crate) use runner::{Msg, Runner, Told, Which, at_exit, fast_queue};

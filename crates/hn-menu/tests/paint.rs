@@ -23,33 +23,42 @@ const H: isize = 900;
 fn art() -> Artwork {
     Artwork::new(&halo().join("work/build")).unwrap()
 }
-fn blank() -> Retained<NSBitmapImageRep> {
+fn blank(wide: isize, high: isize) -> Retained<NSBitmapImageRep> {
     // SAFETY: null asks AppKit for a packed 8-bit bitmap of its own.
     unsafe {
         NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
-            NSBitmapImageRep::alloc(), std::ptr::null_mut(), W, H, 8, 4, true, false,
+            NSBitmapImageRep::alloc(), std::ptr::null_mut(), wide, high, 8, 4, true, false,
             NSDeviceRGBColorSpace, NSBitmapFormat::empty(), 0, 0)
     }
     .expect("a bitmap")
 }
 fn paint(desk: &Desk, art: &mut Artwork) -> (Board, Retained<NSBitmapImageRep>) {
-    let bitmap = blank();
+    paint_at(desk, art, W, H)
+}
+/// On a screen of that size.
+fn paint_at(
+    desk: &Desk,
+    art: &mut Artwork,
+    wide: isize,
+    high: isize,
+) -> (Board, Retained<NSBitmapImageRep>) {
+    let bitmap = blank(wide, high);
     let cg = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap)
         .unwrap()
         .CGContext();
     let previous = NSGraphicsContext::currentContext();
     let flipped = NSGraphicsContext::graphicsContextWithCGContext_flipped(&cg, true);
     NSGraphicsContext::setCurrentContext(Some(&flipped));
-    CGContext::translate_ctm(Some(&cg), 0., H as f64);
+    CGContext::translate_ctm(Some(&cg), 0., high as f64);
     CGContext::scale_ctm(Some(&cg), 1., -1.);
-    let board = desk.draw(art, W as f64, H as f64);
+    let board = desk.draw(art, wide as f64, high as f64);
     CGContext::flush(Some(&cg));
     NSGraphicsContext::setCurrentContext(previous.as_deref());
     for hit in &board.hits {
         let b = hit.bounds;
         assert!(!hit.label.is_empty(), "unlabelled {:?}", hit.zone);
         assert!(
-            b.x >= 0. && b.y >= 0. && b.max_x() <= W as f64 && b.max_y() <= H as f64,
+            b.x >= 0. && b.y >= 0. && b.max_x() <= wide as f64 && b.max_y() <= high as f64,
             "off the screen: {hit:?}"
         );
         assert!(b.width > 0. && b.height > 0.);
@@ -58,6 +67,21 @@ fn paint(desk: &Desk, art: &mut Artwork) -> (Board, Retained<NSBitmapImageRep>) 
     let room = desk.front.room();
     let page = room.page;
     let mut wrong = vec![];
+    let back: Vec<_> = board
+        .hits
+        .iter()
+        .filter(|h| h.zone == Zone::Close)
+        .collect();
+    if back.len() > 1 {
+        wrong.push(format!("{page:?} has more than one way back on screen"));
+    }
+    if matches!(page, ScreenPage::More | ScreenPage::Settings)
+        && (back.len() != 1 || back[0].bounds.y < 820. * high as f64 / H as f64)
+    {
+        wrong.push(format!(
+            "{page:?} must keep one clickable Back in the footer"
+        ));
+    }
     if board.smallest < 22. {
         wrong.push(format!("{page:?}: writing of {} points", board.smallest))
     }
@@ -173,12 +197,12 @@ fn preparing_view_follows_the_report_lines() {
     let scratch = Scratch::new("paint-prepare");
     let (mut desk, mut art) = (desk(&scratch), art());
     let (board, bitmap) = paint(&desk, &mut art);
-    assert!(says(&board, "Checking the graphics") && board.hits.is_empty());
+    assert!(says(&board, "Checking graphics") && board.hits.is_empty());
     assert!(colours(&bitmap) > 50);
     // An ordinary start passes here too: it must not talk of a first launch or an update.
     assert!(!says(&board, "macOS") && !says(&board, "first launch"));
     // Nothing comes from the helper: macOS may be asking about the games' folder. Its first word ends that.
-    let asks = "Your Mac may be asking a question. Answer it with the mouse or keyboard.";
+    let asks = "Check Mac for a popup.";
     for (read, now, seen) in [(false, 4.9, false), (false, 5., true), (true, 60., false)] {
         let scratch = Scratch::new("paint-asking");
         let mut desk = self::desk(&scratch);
@@ -188,16 +212,13 @@ fn preparing_view_follows_the_report_lines() {
         }
         let board = shoot(&desk, &mut art, &format!("preparing-asking-{seen}"));
         assert_eq!(says(&board, asks), seen, "{now}");
-        assert!(says(&board, "Checking the graphics"));
+        assert!(says(&board, "Checking graphics"));
         desk.line(&Report::Failed(NOT_ALLOWED.into()).to_line(), now)
             .unwrap();
         let board = shoot(&desk, &mut art, "preparing-refused");
-        assert!(says(
-            &board,
-            "Files & Folders, then close Halo and open it again."
-        ));
+        assert!(says(&board, "Files & Folders, then reopen Halo."));
         assert!(has(&board, Zone::Quit) && !has(&board, Zone::TryAgain));
-        for wrong in ["missing", "Your saves are safe", "ry again"] {
+        for wrong in ["missing", "Saves are safe", "ry again"] {
             assert!(!says(&board, wrong), "{wrong}");
         }
     }
@@ -215,7 +236,7 @@ fn preparing_view_follows_the_report_lines() {
     desk.line(&rebuild.to_line(), 1.).unwrap();
     desk.line(&Report::Built(100).to_line(), 11.).unwrap();
     let (board, half) = paint(&desk, &mut art);
-    assert!(says(&board, "macOS was updated") && says(&board, "50%"));
+    assert!(says(&board, "macOS updated") && says(&board, "50%"));
     desk.line(&Report::Built(200).to_line(), 20.).unwrap();
     let (_, full) = paint(&desk, &mut art);
     assert!(
@@ -357,9 +378,6 @@ fn every_page_paints_and_keys_move_between_them() {
     // It opened for player 3, who used a controller last.
     assert_eq!(desk.front.menu().unwrap().seat, 3);
     desk.key(53, false, "");
-    desk.key(4, false, "h");
-    check(&mut desk, &mut art, "guide", Page::Guide, Zone::Close);
-    desk.key(53, false, "");
     // Every kind of controller has its steps.
     let methods = hn_input::pairing::Method::ALL.len();
     desk.key(35, false, "p");
@@ -383,6 +401,11 @@ fn every_page_paints_and_keys_move_between_them() {
     ));
     let map = Page::Chooser(MatchField::Map);
     desk.press(Zone::Field(MatchField::Map));
+    // Leaving Add for the lobby now keeps listening. Opening Maps must end it.
+    assert_eq!(
+        desk.take_outcomes(),
+        [Outcome::Controllers(hn_input::pairing::Effect::StopLooking)]
+    );
     check(&mut desk, &mut art, "maps", map, Zone::Choice(0));
     for shelf in desk.front.menu().unwrap().shelves() {
         desk.press(Zone::Shelf(shelf));
@@ -402,11 +425,6 @@ fn every_page_paints_and_keys_move_between_them() {
         );
         desk.key(53, false, "");
     }
-    desk.press(Zone::Diagram);
-    check(&mut desk, &mut art, "map", Page::Map, Zone::Diagram);
-    desk.press(Zone::Diagram);
-    check(&mut desk, &mut art, "map-diagram", Page::Map, Zone::Diagram);
-    desk.key(53, false, "");
     // Campaign, its skulls, and a film.
     choose_mode(&mut desk, "campaign");
     desk.press(Zone::More);
@@ -518,18 +536,16 @@ fn the_pages_of_a_match_paint() {
     // Another app came to the front.
     desk.front.menu().unwrap().away = true;
     let board = shoot(&desk, &mut art, "pause-away");
-    assert!(says(&board, "ANOTHER APP IS IN FRONT"));
+    assert!(says(&board, "Halo is in the background"));
     desk.front.menu().unwrap().away = false;
-    for (page, name) in [
-        (ScreenPage::Controls, "pause-controls"),
-        (ScreenPage::Guide, "pause-guide"),
-    ] {
+    {
+        let (page, name) = (ScreenPage::Controls, "pause-controls");
         desk.front.menu().unwrap().open(page);
         shoot(&desk, &mut art, name);
         desk.front.menu().unwrap().away = true;
         let away_board = paint(&desk, &mut art).0;
         assert!(
-            says(&away_board, "ANOTHER APP IS IN FRONT"),
+            says(&away_board, "Halo is in the background"),
             "{name} missing away banner"
         );
         desk.front.menu().unwrap().away = false;
@@ -560,13 +576,13 @@ fn the_pages_of_a_match_paint() {
             .flat_map(|n| at(y + n).to_vec())
             .collect::<Vec<u8>>()
     };
-    for held in ["Restart match", "Return to lobby"] {
-        assert!(beside(held) == beside("How to play"), "{held} sticks out");
+    for held in ["Restart match", "Back to lobby"] {
+        assert!(beside(held) == beside("Controls"), "{held} sticks out");
     }
     // Somebody's controller is off.
     desk.pads(&pads(2, 0), 9.);
     let board = shoot(&desk, &mut art, "pause-missing");
-    assert!(says(&board, "PLAYER 3"));
+    assert!(says(&board, "P3"));
     // Loading, and holding "back" to stop it.
     let room = desk.front.menu().unwrap();
     (room.show_menu, room.busy_text) = (false, "Loading…".into());
@@ -603,11 +619,9 @@ fn a_message_covers_no_line() {
     for page in [
         ScreenPage::Settings,
         ScreenPage::Controls,
-        ScreenPage::Guide,
         ScreenPage::Connect,
         ScreenPage::More,
         ScreenPage::Opponents,
-        ScreenPage::Map,
         ScreenPage::ChangePlaces,
         ScreenPage::Films,
         ScreenPage::Chooser(MatchField::Mode),
@@ -648,16 +662,16 @@ fn the_long_messages_fit() {
     for (i, words) in [
         "The settings were not saved. Another part of Halo was saving just then. Your next change will save this too.",
         "The last match wouldn’t close, so Halo stopped it. What was saved before is still there.",
-        "Your Mac is asking about Bluetooth. Click Allow or Don’t Allow, then press Play again.",
+        "Click Allow for Bluetooth on Mac.",
         "Unavailable right now (files missing or changed): Halo: Combat Evolved, Halo 2, Halo 3, Halo 3: ODST.",
-        "It is connected. Press the bottom button on it to join.",
-        "Press A or × on your controller to join first.",
-        "Player 1’s controller is gone. Turn it on, or press A or × on another one.",
+        "Press a button to join.",
+        "Press a button to join.",
+        "P1 disconnected. Turn back on.",
     ]
     .into_iter()
     .enumerate()
     {
-        for page in [ScreenPage::Lobby, ScreenPage::Known] {
+        for page in [ScreenPage::Lobby, ScreenPage::Connect] {
             let room = desk.front.menu().unwrap();
             room.open(page);
             room.flash(words, 9.);
@@ -669,7 +683,7 @@ fn the_long_messages_fit() {
     room.open(ScreenPage::Lobby);
     (room.in_game, room.show_menu, room.busy_text) = (true, false, "Loading…".into());
     desk.question_over_loading(true);
-    assert!(desk.front.room().busy_text.contains("mouse or keyboard"));
+    assert!(desk.front.room().busy_text.contains("popup on Mac"));
     shoot(&desk, &mut art, "words-question");
 }
 
@@ -689,6 +703,7 @@ fn only_the_lost_players_place_asks_for_a_press() {
     there.remove(0);
     desk.pads(&there, 4.);
     let board = shoot(&desk, &mut art, "lobby-lost");
+    assert!(has(&board, Zone::Remove(0)) && place(&board, 0).contains("disconnected"));
     assert!(
         !place(&board, 2).contains("to join"),
         "{}",
@@ -708,7 +723,7 @@ fn the_lobby_paints_in_every_state() {
     first.press(Zone::SetUp);
     assert!(places.recall().0.set_up);
     let board = shoot(&first, &mut art, "lobby-empty");
-    assert!(has(&board, Zone::Play) && says(&board, "Plug in a controller"));
+    assert!(has(&board, Zone::Play) && says(&board, "Turn on or plug in a controller."));
 
     // One to four players, with a battery that is low and one controller gone, and a mission to go on with.
     let mut p = MatchPlan::from_memory(data(), places.recall().0, places.creations());
@@ -738,9 +753,9 @@ fn the_lobby_paints_in_every_state() {
         let board = shoot(&desk, &mut art, &format!("lobby-{n}"));
         assert!(has(&board, Zone::Continue));
         let card = board.hits.iter().find(|h| h.zone == Zone::Seat(0));
-        assert!(card.unwrap().label.contains("battery 82%"));
+        assert!(card.unwrap().label.contains("82% battery"));
         assert_eq!(has(&board, Zone::Opponents), n == 1);
-        assert_eq!(says(&board, "Player 3’s controller is low"), n >= 3, "{n}");
+        assert_eq!(says(&board, "P3 low battery"), n >= 3, "{n}");
         // Every place the cursor can go is gold there.
         for zone in desk.front.menu().unwrap().main_nav() {
             desk.front.menu().unwrap().focus = zone;
@@ -780,17 +795,54 @@ fn the_lobby_paints_in_every_state() {
             (saved.difficulty, saved.played) = (3, Some(200 * 60));
             saved.instead = Some("Dec 28, 20:15".into());
             let board = shoot(&desk, &mut art, "lobby-instead");
-            assert!(says(&board, "Dec 28, 20:15, after 200 minutes of play"));
+            assert!(says(&board, "Checkpoint · 4 players · Legendary"));
             // Its note is damaged: nobody goes on in Normal without knowing it.
             let saved = &mut desk.front.menu().unwrap().progress[0];
             (saved.difficulty, saved.skulls, saved.guessed) = (1, 0, true);
             let board = shoot(&desk, &mut art, "lobby-guessed");
-            assert!(says(&board, "It goes on in Normal, without skulls."));
+            assert!(says(&board, "Resumes on Normal. Checkpoint partly read."));
+        }
+        if n == 2 {
+            halo_2_says_that_it_begins_again(&mut desk, &mut art);
         }
         let gone = there.split_off(1);
         desk.pads(&gone, 21.);
         shoot(&desk, &mut art, &format!("lobby-{n}-gone"));
     }
+}
+
+/// On Continue, before the press, on a television and on a small screen, and not to one player.
+fn halo_2_says_that_it_begins_again(desk: &mut Desk, art: &mut Artwork) {
+    let words = "Starts mission over. Checkpoint kept.";
+    let room = desk.front.menu().unwrap();
+    let before = (room.plan.clone(), room.progress.clone(), room.focus);
+    title(&mut room.plan, "halo2");
+    mode(&mut room.plan, "campaign");
+    room.plan.change_map(1);
+    let map = room.plan.level().id;
+    room.progress.truncate(1);
+    let saved = &mut room.progress[0];
+    (saved.game, saved.map, saved.players) = ("halo2".into(), map, 2);
+    // What else there is to say about it stands behind this.
+    saved.guessed = true;
+    room.focus = Zone::Continue;
+    for (wide, high) in [(3840, 2160), (1280, 720)] {
+        let (board, bitmap) = paint_at(desk, art, wide, high);
+        assert!(has(&board, Zone::Continue) && says(&board, words));
+        assert!(!says(&board, "Checkpoint partly read"));
+        if let Some(folder) = std::env::var_os("HN_MENU_PAGES") {
+            let name = format!("lobby-halo2-again-{high}.png");
+            save(&bitmap, &std::path::Path::new(&folder).join(name));
+        }
+    }
+    let room = desk.front.menu().unwrap();
+    room.focus = Zone::Play;
+    assert!(!says(&paint(desk, art).0, words));
+    let room = desk.front.menu().unwrap();
+    (room.focus, room.progress[0].players) = (Zone::Continue, 1);
+    assert!(!says(&paint(desk, art).0, words));
+    let room = desk.front.menu().unwrap();
+    (room.plan, room.progress, room.focus) = before;
 }
 
 /// No page names a button that the controller in hand does not have, and all name the one that is in use.
@@ -843,7 +895,7 @@ fn the_signs_are_those_of_the_controller_in_hand() {
             .filter_map(|c| kind.glyph(*c))
             .map(|g| g.label)
             .collect();
-        for page in [ScreenPage::Lobby, ScreenPage::Guide, ScreenPage::Controls] {
+        for page in [ScreenPage::Lobby, ScreenPage::Controls] {
             for classic in [false, true] {
                 let room = desk.front.menu().unwrap();
                 room.open(page);
@@ -866,9 +918,6 @@ fn the_signs_are_those_of_the_controller_in_hand() {
                         .iter()
                         .find(|(_, t)| t.contains("ight stick click"));
                     assert!(right.is_none(), "{page:?}: {right:?}");
-                }
-                if kind == Kind::GameCube && page == ScreenPage::Guide {
-                    assert!(says(&board, "Grenade.") && says(&board, "Scope."));
                 }
             }
         }
@@ -997,8 +1046,8 @@ fn the_view_paints_without_a_window() {
 /// of the known ones.
 fn connecting_paints_in_every_state() {
     use hn_input::{
-        DeviceId, DeviceStatus, Kind,
-        finding::{Caller, Heard, Listed, Pair, Spot},
+        Kind,
+        finding::{Caller, Heard, Pair, Spot},
         pairing::{Bluetooth, Method},
     };
     let scratch = Scratch::new("paint-connecting");
@@ -1047,7 +1096,7 @@ fn connecting_paints_in_every_state() {
             open(&mut desk);
             wait(&mut desk, &quiet, state, 0.5);
             let board = shot(&mut desk, &format!("kinds-{i}"));
-            assert!(has(&board, Zone::KnownPads));
+            assert!(has(&board, Zone::Method(0)));
             for (m, method) in Method::ALL.into_iter().enumerate() {
                 desk.press(Zone::Method(m));
                 wait(&mut desk, &quiet, state, 0.5);
@@ -1078,11 +1127,16 @@ fn connecting_paints_in_every_state() {
             shot(&mut desk, &format!("known-{kind:?}"));
         }
         let heard = Heard {
-            callers: [Kind::Switch2Pro, Kind::JoyCon2Left, Kind::GameCube, long]
-                .into_iter()
-                .enumerate()
-                .map(|(n, kind)| call(n as u64 + 1, kind, false))
-                .collect(),
+            callers: [
+                Kind::Switch2Pro,
+                Kind::JoyCon2Left,
+                Kind::GameCube,
+                Kind::JoyCon2Right,
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(n, kind)| call(n as u64 + 1, kind, false))
+            .collect(),
             ..Heard::default()
         };
         open(&mut desk);
@@ -1091,48 +1145,6 @@ fn connecting_paints_in_every_state() {
         assert!(
             has(&board, Zone::Caller(Spot::new(3))) && !has(&board, Zone::Caller(Spot::new(4)))
         );
-    }
-    // The list, with all there can be to say, and empty.
-    let mut there = vec![];
-    for (n, kind) in Kind::ALL.into_iter().enumerate() {
-        there.push(DeviceStatus {
-            id: DeviceId::made_up(n as u64),
-            name: kind.name().into(),
-            kind,
-            player: (n < 3).then_some(n),
-            battery: (n % 2 == 0).then_some(hn_input::Battery {
-                level: 0.08 * n as f32,
-                charging: n % 4 == 0,
-            }),
-            ..DeviceStatus::made_up()
-        });
-    }
-    let listed = Kind::ALL.into_iter().enumerate().map(|(n, kind)| Listed {
-        spot: Spot::new(n as u64 + 100),
-        name: "Some gamepad with a long name of its own".into(),
-        kind,
-        connected: n % 5 == 0,
-    });
-    let heard = Heard {
-        listed: listed.collect(),
-        ..Heard::default()
-    };
-    desk.press(Zone::Connect);
-    desk.press(Zone::KnownPads);
-    for (name, there, heard) in [
-        ("empty", vec![], Heard::default()),
-        ("away", vec![], heard.clone()),
-        ("all", there, heard),
-    ] {
-        now += 1.;
-        desk.pads(&pads(2, 0), now);
-        desk.air(heard);
-        desk.controllers(there, Bluetooth::On);
-        let count = desk.front.room().actions().len();
-        for i in (0..count).step_by(5) {
-            desk.front.menu().unwrap().cursor = i;
-            shoot(&desk, &mut art, &format!("known-{name}-{i}"));
-        }
     }
     // The page about macOS's questions, and the lobby behind another app.
     for (i, state) in [
@@ -1154,7 +1166,7 @@ fn connecting_paints_in_every_state() {
     desk.front.menu().unwrap().open(ScreenPage::Lobby);
     desk.set_away(true);
     let board = shoot(&desk, &mut art, "lobby-behind");
-    assert!(says(&board, "ANOTHER APP IS IN FRONT"));
+    assert!(says(&board, "to bring Halo back to the front."));
 }
 
 /// Quitting while the graphics are being prepared.
@@ -1181,8 +1193,361 @@ fn getting_ready_can_be_left_by_controller() {
     shoot(&desk, &mut art, "preparing-quitting");
 }
 
+fn the_xbox_page_waits_for_the_controller() {
+    use hn_input::pairing::{Bluetooth, Method};
+    let scratch = Scratch::new("paint-xbox");
+    let (mut desk, mut art) = (desk(&scratch), art());
+    ready(&mut desk);
+    desk.pads(&[], 1.);
+    desk.controllers(vec![], Bluetooth::On);
+    desk.press(Zone::Connect);
+    let xbox = Method::ALL.iter().position(|m| *m == Method::Xbox);
+    desk.press(Zone::Method(xbox.unwrap()));
+    let board = shoot(&desk, &mut art, "xbox");
+    assert_eq!(board.gold, Some(Zone::Method(xbox.unwrap())));
+    for (now, late) in [(2., false), (30., false), (31., true)] {
+        desk.pads(&[], now);
+        desk.controllers(vec![], Bluetooth::On);
+        let board = shoot(&desk, &mut art, &format!("xbox-waiting-{late}"));
+        assert_eq!(has(&board, Zone::RetryXbox), late);
+        assert_eq!(says(&board, hn_input::words::FAILED), late);
+        assert!(!says(&board, "Bluetooth settings"));
+    }
+    // Another kind waits for nothing.
+    desk.press(Zone::Method(0));
+    let board = paint(&desk, &mut art).0;
+    assert!(!says(&board, "Waiting"));
+}
+
+fn every_game_names_the_controls_and_keeps_the_settings_reachable() {
+    let scratch = Scratch::new("controller-diagrams");
+    let (mut desk, mut art) = (desk(&scratch), art());
+    ready(&mut desk);
+    join(&mut desk, 4);
+    let mut there = pads(4, 0);
+    for (device, kind) in there.iter_mut().zip([
+        hn_input::Kind::Xbox,
+        hn_input::Kind::DualSense,
+        hn_input::Kind::SwitchPro,
+        hn_input::Kind::JoyCons,
+    ]) {
+        device.kind = Some(kind);
+    }
+    for (game, _) in data().games.iter().enumerate() {
+        let now = 4. + game as f64 * 2.;
+        let i = game % 4;
+        let room = desk.front.menu().unwrap();
+        room.open(ScreenPage::Lobby);
+        room.plan.change_title(game);
+        let style = &mut room.plan.options.pads[i];
+        style.swap_shoulders = game % 2 == 0;
+        style.swap_sticks = game % 3 == 0;
+        desk.pads(&there, now);
+        desk.press(Zone::Seat(i));
+        desk.pads(&there, now + 0.4);
+        let first = paint(&desk, &mut art).0;
+        assert!(has(&first, Zone::InspectSettings) && has(&first, Zone::Close));
+        desk.press(Zone::InspectSettings);
+        desk.pads(&there, now + 0.8);
+        let settings = paint(&desk, &mut art).0;
+        for z in [Zone::Row(6), Zone::Name] {
+            assert!(has(&settings, z), "{game} missing {z:?}");
+        }
+        let name = settings
+            .hits
+            .iter()
+            .find(|hit| hit.zone == Zone::Name)
+            .unwrap();
+        assert!(name.bounds.max_y() < 830., "Name overlaps the footer");
+        let room = desk.front.menu().unwrap();
+        room.in_game = true;
+        room.show_menu = true;
+        let heading = format!("{} buttons", room.plan.game().short);
+        let anniversary = room.plan.game().id == "groundhog";
+        let d = &room.party.seats[i].device;
+        let swapped = room.plan.options.pads[i].swap_shoulders;
+        let fire = d
+            .printed(if swapped {
+                hn_input::Control::RightShoulder
+            } else {
+                hn_input::Control::RightTrigger
+            })
+            .unwrap();
+        let scope = d
+            .printed(if swapped {
+                hn_input::Control::LeftShoulder
+            } else {
+                hn_input::Control::LeftTrigger
+            })
+            .unwrap();
+        let board = paint(&desk, &mut art).0;
+        for label in [
+            &*heading,
+            "Fire",
+            "Scope",
+            "Throw grenade",
+            "Reload / Pick up",
+            "Melee",
+            "Scores",
+            "Jump",
+            "Swap weapon",
+            "Crouch",
+        ] {
+            assert!(says(&board, label), "{game} missing {label}");
+        }
+        // Halo 2 Anniversary gives RB to melee in play. Its live diagram
+        // makes no claim for Switch grenade (docs/controller-buttons.md).
+        assert_eq!(says(&board, "Switch grenade"), !anniversary);
+        assert!(says(&board, &format!("{fire}. Fire.")));
+        assert!(says(&board, &format!("{scope}. Scope.")));
+        assert!(!has(&board, Zone::Name) && !has(&board, Zone::Row(7)));
+        let room = desk.front.menu().unwrap();
+        room.in_game = false;
+        room.show_menu = false;
+    }
+}
+
+fn keyboard_paints_every_voice_state() {
+    let scratch = Scratch::new("paint-speech");
+    let (mut desk, mut art) = (desk(&scratch), art());
+    ready(&mut desk);
+    join(&mut desk, 2);
+    desk.press(Zone::Seat(0));
+    desk.press(Zone::InspectSettings);
+    for (name, state) in hn_voice::Played::every_state() {
+        desk.press(Zone::Name);
+        desk.listen_with(hn_voice::Played::still(state));
+        desk.press(Zone::Key(Key::Microphone));
+        let board = paint(&desk, &mut art).0;
+        assert!(has(&board, Zone::Key(Key::Microphone)), "{name}");
+        desk.press(Zone::Key(Key::Cancel));
+    }
+}
+fn xbox_asks_on_the_mac_and_only_the_hub_can_enable_join() {
+    use hn_input::{DeviceId, DeviceStatus, Kind, pairing::Bluetooth};
+    let scratch = Scratch::new("click-mac");
+    let (mut desk, mut art) = (desk(&scratch), art());
+    ready(&mut desk);
+    let mut now = join(&mut desk, 2);
+    let mut there: Vec<_> = (0..2)
+        .map(|i| DeviceStatus {
+            id: DeviceId::made_up(i as u64 + 1),
+            kind: Kind::Xbox,
+            player: Some(i),
+            ..DeviceStatus::made_up()
+        })
+        .collect();
+    desk.controllers(there.clone(), Bluetooth::On);
+    let card = |board: Board, line: &str| {
+        board
+            .hits
+            .iter()
+            .any(|h| h.zone == Zone::Seat(2) && h.label.contains(line))
+    };
+    let mut step = |desk: &mut Desk, event: Option<XboxStep>, by: f64| {
+        if let Some(event) = event {
+            desk.front.menu().unwrap().xbox_event(event);
+        }
+        now += by;
+        for delay in [0., 0.45] {
+            desk.pads(&pads(2, 0), now + delay);
+            desk.controllers(there.clone(), Bluetooth::On);
+        }
+        now += 0.45;
+    };
+    for cancel in [true, false] {
+        step(&mut desk, Some(XboxStep::Connecting), 0.1);
+        step(&mut desk, Some(XboxStep::Asking), 1.);
+        assert!(card(paint(&desk, &mut art).0, hn_input::words::MAC_CONNECT));
+        assert!(desk.front.room().waiting_pads().is_empty());
+        step(
+            &mut desk,
+            cancel.then_some(XboxStep::Failed),
+            if cancel { 0.1 } else { 31. },
+        );
+        assert!(card(paint(&desk, &mut art).0, hn_input::words::FAILED));
+        desk.press(Zone::Seat(2));
+        desk.key(53, false, "");
+        desk.key(53, false, "");
+        assert_eq!(desk.front.room().connecting.xbox_step(), None);
+    }
+    step(&mut desk, Some(XboxStep::Asking), 1.);
+    let arrived = DeviceStatus {
+        id: DeviceId::made_up(9),
+        kind: Kind::Xbox,
+        player: Some(2),
+        ..DeviceStatus::made_up()
+    };
+    desk.pads(&pads(3, 0), now + 1.);
+    there.push(arrived);
+    desk.controllers(there, Bluetooth::On);
+    assert_eq!(desk.front.room().connecting.xbox_step(), None);
+    assert_eq!(desk.front.room().waiting_pads().len(), 1);
+    assert_eq!(desk.front.room().party.seats.len(), 2);
+}
+/// Hard-coded physical positions, independent of the glyph lookup being tested.
+/// Live testing and typing own the buttons and have their own walks below.
+fn printed_buttons_and_physical_presses_agree_on_every_page() {
+    use hn_input::Kind;
+    use hn_menu::{Control as C, InputAction as A, MatchField as F, ScreenPage as P};
+    let mut art = art();
+    for (kind, yes, no, accept, back, menu) in [
+        (Kind::Xbox, C::SOUTH, C::EAST, "A", "B", "Menu"),
+        (Kind::DualSense, C::SOUTH, C::EAST, "✕", "○", "Options"),
+        (Kind::SwitchPro, C::EAST, C::SOUTH, "A", "B", "+"),
+    ] {
+        let scratch = Scratch::new("printed-buttons");
+        let mut desk = desk(&scratch);
+        ready(&mut desk);
+        let mut players = pads(2, 0);
+        for pad in &mut players {
+            pad.kind = Some(kind);
+            pad.name = kind.name().into();
+        }
+        for (now, button) in [(0.1, 0), (0.2, yes), (0.3, 0), (2., 0)] {
+            for pad in &mut players {
+                pad.pad.buttons = button;
+            }
+            desk.pads(&players, now);
+        }
+        let mut base = desk.front.room().clone();
+        assert_eq!(base.party.seats.len(), 2);
+        base.films = vec![Film {
+            game: base.plan.game().id.clone(),
+            name: "Film".into(),
+            file: "test.film".into(),
+        }];
+        for (page, in_game) in [
+            (P::Lobby, false),
+            (P::Setup, false),
+            (P::More, false),
+            (P::Opponents, false),
+            (P::Settings, false),
+            (P::Controls, false),
+            (P::Films, false),
+            (P::ChangePlaces, false),
+            (P::Connect, false),
+            (P::Chooser(F::Mode), false),
+            (P::Chooser(F::Map), false),
+            (P::Chooser(F::Rule), false),
+            (P::Chooser(F::Layout), false),
+            (P::Chooser(F::Teams), false),
+            (P::Chooser(F::Difficulty), false),
+            (P::Chooser(F::Skulls), false),
+            (P::Match, true),
+            (P::Controls, true),
+        ] {
+            let r = desk.front.menu().unwrap();
+            *r = base.clone();
+            if matches!(page, P::Chooser(F::Difficulty | F::Skulls)) {
+                let i = r
+                    .plan
+                    .game()
+                    .modes
+                    .iter()
+                    .position(|m| m.id == "campaign")
+                    .unwrap();
+                r.plan.change_mode(i);
+            }
+            r.in_game = in_game;
+            r.show_menu = in_game;
+            if page == P::Connect {
+                r.act(Zone::Connect)
+            } else if page == P::ChangePlaces {
+                r.act(Zone::ChangePlaces)
+            } else {
+                r.open(page)
+            }
+            assert_eq!(desk.front.room().page, page);
+            let board = paint(&desk, &mut art).0;
+            let label = |key: &str| {
+                board
+                    .reading
+                    .iter()
+                    .any(|(_, text)| text.starts_with(&format!("{key}: ")))
+            };
+            if page != P::ChangePlaces {
+                assert!(label(accept), "{kind:?} {page:?} select");
+            }
+            if !matches!(page, P::Setup | P::Lobby) {
+                assert!(label(back), "{kind:?} {page:?} back");
+            }
+            if page == P::More {
+                assert!(label(menu), "{kind:?} play");
+            }
+            for (bits, action) in [
+                (yes, A::Select(0)),
+                (no, A::Back(0)),
+                (C::START, A::Menu(0)),
+            ] {
+                let mut r = desk.front.room().clone();
+                let mut actions = vec![];
+                for (now, buttons) in [(3., bits), (3.05, 0)] {
+                    players[0].pad.buttons = buttons;
+                    actions.extend(r.party.update(&players, now, in_game, in_game, true));
+                }
+                assert_eq!(actions, [action], "{kind:?} {page:?} {bits}");
+                r.commands.clear();
+                r.accept(actions);
+                if page == P::Lobby && bits == C::START {
+                    assert!(r.commands.contains(&Command::Launch));
+                }
+                if bits == no
+                    && matches!(
+                        page,
+                        P::More
+                            | P::Settings
+                            | P::Films
+                            | P::Opponents
+                            | P::Connect
+                            | P::Controls
+                            | P::Chooser(_)
+                    )
+                {
+                    assert_eq!(
+                        r.page,
+                        if in_game { P::Match } else { P::Lobby },
+                        "{kind:?} {page:?}"
+                    );
+                }
+            }
+        }
+        *desk.front.menu().unwrap() = base;
+        desk.set_away(true);
+        assert!(says(
+            &paint(&desk, &mut art).0,
+            &format!("Hold {menu} to bring Halo back to the front.")
+        ));
+        desk.set_away(false);
+        desk.front.menu().unwrap().in_game = true;
+        assert!(says(
+            &paint(&desk, &mut art).0,
+            &format!("{back}: Hold to cancel")
+        ));
+    }
+}
 fn main() {
-    let tests: [(&str, fn()); 15] = [
+    let tests: [(&str, fn()); 20] = [
+        (
+            "printed_buttons_and_physical_presses_agree_on_every_page",
+            printed_buttons_and_physical_presses_agree_on_every_page,
+        ),
+        (
+            "xbox_asks_on_the_mac_and_only_the_hub_can_enable_join",
+            xbox_asks_on_the_mac_and_only_the_hub_can_enable_join,
+        ),
+        (
+            "keyboard_paints_every_voice_state",
+            keyboard_paints_every_voice_state,
+        ),
+        (
+            "every_game_names_the_controls_and_keeps_the_settings_reachable",
+            every_game_names_the_controls_and_keeps_the_settings_reachable,
+        ),
+        (
+            "the_xbox_page_waits_for_the_controller",
+            the_xbox_page_waits_for_the_controller,
+        ),
         ("the_long_messages_fit", the_long_messages_fit),
         (
             "connecting_paints_in_every_state",

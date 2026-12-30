@@ -239,6 +239,7 @@ pub fn devices(native: Option<&Native>, input: &Input) -> Vec<Device> {
             place,
             name: d.name.clone(),
             twin: twin(&all, n),
+            admitted_by_press: d.admitted_by_press,
             kind: Some(d.kind),
             pad: input.pad(place)?,
             ids: d.ids.clone(),
@@ -749,6 +750,7 @@ mod tests {
             .into_iter()
             .enumerate()
             .map(|(i, view)| SeatRequest {
+                called: None,
                 controller: i as u8,
                 name: String::new(),
                 twin: 0,
@@ -775,6 +777,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn couch_rehearsal_uses_only_scripted_pads_and_ends_at_rest() {
+        let mut script =
+            PadScript::parse(include_str!("../../../tools/window-run/couch.csv"), false).unwrap();
+        let input = Input::new();
+        script.begin(0, &input);
+        script.tick_at(2100, &input);
+        assert_eq!(input.pad(0).unwrap().buttons, 0x4000);
+        assert_eq!(input.pad(1).unwrap().buttons, 0x8000);
+        script.tick_at(12000, &input);
+        assert_eq!(
+            input.pad(0).unwrap().buttons | input.pad(1).unwrap().buttons,
+            0
+        );
+    }
     #[test]
     fn pad_script_parses_switches_epochs_and_fires_in_order() {
         let text = "\

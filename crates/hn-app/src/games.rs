@@ -476,7 +476,11 @@ const HALO2: Game = Game {
     images: halo2,
     slots: &[10, 1, 14, 15, 16],
     // Bink asks after a film, as in ODST and Reach.
-    provide: || old_sound::provide(&hn_win32::all_functions()),
+    provide: || {
+        old_sound::provide(&hn_win32::all_functions());
+        // The others get this with their drawing thread (`apart::start`), which Halo 2 does not have.
+        hn_mcc::off_turn::install(hn_turn::outside);
+    },
     limiter: None,
     sound: |_| {},
     sound_settings: None,

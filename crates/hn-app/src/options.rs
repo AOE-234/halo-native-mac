@@ -23,7 +23,8 @@ usage: hn-app [--version | --self-test | --test-loud-stop]
 Folders: --game DIR (the collection), --private DIR (all that is written), --archive DIR (pipelines), --fonts DIR, --menu DIR
 Game:    --engine halo1|halo2|groundhog|halo3|halo3odst|haloreach|halo4, before the match options; without it halo3
 Match:   --request FILE (what the menu chose, as JSON), or --mode N --map N --players N --variant FILE --layout FILE --difficulty N --mission N --insertion N --seed N --skulls N
-         --resume FILE (a saved game of this map), --film FILE (inside the private folder), --save-forge-at STEP
+         --resume FILE (a saved game of this map), --film FILE (inside the private folder), --save-forge-at STEP,
+         --checkpoint-at STEP (for the checks: the game makes a checkpoint there)
 Picture: --width N --height N --quality N --fov N --smooth
          --graphics-thread auto|on|off (Direct3D without the game's turn; auto: Halo 3, Reach, Halo 4 and Groundhog. Never Halo CE and 2)
 Unseen:  --mute (always needed), --input SCRIPT, --end-tick N, --seconds N, --shots N,N,... --frames DIR
@@ -82,6 +83,7 @@ pub struct Options {
     pub resume: Option<PathBuf>,
     pub film: Option<PathBuf>,
     pub save_forge_at: u32,
+    pub checkpoint_at: u32,
     pub menu_at: u32,
     /// True when the player explicitly passed `--mute` on the command line.
     pub silent: bool,
@@ -100,6 +102,7 @@ pub struct Options {
     pub exact_size: bool,
     pub screen_mode: Mode,
     pub log: Option<PathBuf>,
+    pub log_turns: Option<PathBuf>,
     /// `None`: as the game needs it.
     pub graphics_thread: Option<bool>,
     pub give_way: bool,
@@ -150,6 +153,7 @@ impl Options {
         settings.quality = request.picture.quality;
         settings.field_of_view = request.picture.field_of_view;
         settings.smooth = request.picture.hz > 60;
+        self.table.names = request.players.iter().map(|p| p.called.clone()).collect();
         self.table.teams = request.players.iter().map(|p| p.team).collect();
         self.volume = request.volume.unwrap_or(0);
         self.request = Some(request.clone());
@@ -187,6 +191,7 @@ impl Options {
             resume: None,
             film: None,
             save_forge_at: 0,
+            checkpoint_at: 0,
             menu_at: 0,
             silent: false,
             mute: false,
@@ -202,6 +207,7 @@ impl Options {
             exact_size: false,
             screen_mode: Mode::default(),
             log: None,
+            log_turns: None,
             graphics_thread: None,
             give_way: false,
             report: false,
@@ -271,7 +277,9 @@ impl Options {
                 "--resume" => o.resume = Some(value.into()),
                 "--film" => o.film = Some(value.into()),
                 "--save-forge-at" => o.save_forge_at = number!(),
+                "--checkpoint-at" => o.checkpoint_at = number!(),
                 "--menu-at" => o.menu_at = number!(),
+                "--log-turns" => o.log_turns = Some(value.into()),
                 "--log" => o.log = Some(value.into()),
                 "--mode" => o.start.mode = number!(),
                 "--map" => o.start.map = number!(),
@@ -350,6 +358,7 @@ impl Options {
         for (name, place) in [
             ("--private", Some(&o.folders.private)),
             ("--log", o.log.as_ref()),
+            ("--log-turns", o.log_turns.as_ref()),
             (
                 "--frames",
                 Some(&o.frames).filter(|f| !f.as_os_str().is_empty()),
@@ -461,7 +470,7 @@ mod tests {
             let all = ["--game", "/g", "--mute", name].map(String::from);
             Options::read(&[&all[..], &[place.to_string_lossy().into_owned()]].concat())
         };
-        for name in ["--log", "--frames", "--private"] {
+        for name in ["--log", "--log-turns", "--frames", "--private"] {
             for place in [
                 couch.join("a.csv"),
                 couch.join("not there/a.csv"),
@@ -567,6 +576,7 @@ mod tests {
             variant: Some("01_slayer.bin".into()),
             layout: None,
             players: vec![hn_menu::SeatRequest {
+                called: None,
                 controller: 0,
                 name: "Pad".into(),
                 twin: 0,

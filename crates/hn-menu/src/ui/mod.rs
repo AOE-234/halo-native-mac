@@ -5,22 +5,30 @@
 //! in git). Without them the menu still draws, in system fonts and without pictures.
 
 mod arrival;
+mod bitmap;
 mod board;
 mod connect;
 mod draw;
 mod fit;
-mod help;
-mod known;
+mod keyboard;
+pub mod live;
 mod lobby;
 mod match_pages;
 mod native;
 mod panels;
+mod prepare;
+pub mod refresh;
 mod setup;
+mod sheets;
+mod sources;
+#[cfg(feature = "lobby-pictures")]
+pub mod study;
 mod window;
 
 pub use board::{Board, BoardScale, Hit, Rect};
+pub use live::layers::Layers;
 pub use native::Artwork;
-pub use window::{View, Window};
+pub use window::{Presentation, Surface, View, Window};
 
 use crate::Desk;
 

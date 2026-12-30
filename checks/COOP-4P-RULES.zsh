@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Check for 3 and 4 players in campaigns and Spartan Ops (crates/hn-coop, convert/coop.py), and for the converter's status
+# Check for 3 and 4 players in campaigns, for going on together from a saved game (the `goes-on` rules) and Spartan Ops (crates/hn-coop, convert/coop.py), and for the converter's status
 # flags, waiting loops and PAUSE. Exit 0 means everything below passed. Nothing here runs a game or is expected to crash.
 # usage: checks/COOP-4P-RULES.zsh          under a minute
 #        checks/COOP-4P-RULES.zsh full     also converts and compiles all seven engines whole (15 minutes), into a private folder
@@ -50,7 +50,7 @@ part_crate() {
   cargo fmt -p hn-coop -- --check
   cargo clippy -q -p hn-coop --all-targets -- -D warnings
   cargo test -q -p hn-coop 2>&1 | grep 'test result' | head -1 | tee $work/tests
-  grep -qE 'ok\. 9 passed; 0 failed' $work/tests || fail "tests are missing or failed"
+  grep -qE 'ok\. 11 passed; 0 failed' $work/tests || fail "tests are missing or failed"
   cargo build -q -p hn-coop
   local names=$(nm $CARGO_TARGET_DIR/debug/libhn_coop.rlib 2>/dev/null)
   grep -q ' T _hn_coop_large_group$' <<< $names || fail "hn-coop does not have hn_coop_large_group"
@@ -62,7 +62,7 @@ part_crate() {
   ! grep -rnwE 'L?GPL|GNU (Lesser )?General Public' crates/hn-coop convert --include='*.rs' --include='*.py' --include='*.txt' --include='*.h' || fail "GPL or LGPL"
 }
 part_same() {
-  step "the list has every rule of Halo Couch's coop.rs, and no other"
+  step "the list has every rule of Halo Couch's coop.rs, and beside them only the four for going on together"
   $python - $rules "$halo/work/rust/host/src/coop.rs" <<'END'
 import pathlib, re, sys
 sys.path.insert(0, "convert")
@@ -78,9 +78,10 @@ theirs = {}
 for title, body in re.findall(r'"(halo\w+)" => &\[(.*?)\],\n\s*(?="halo|_ =>)', text, re.S):
     for rva, stock, large in re.findall(r"\(\s*(0x[0-9a-f]+),\s*&(\[[^\]]*\]),\s*(?:&(?=\[))?(\[[^\]]*\]|LOCAL),?\s*\)", body):
         theirs[title + ".dll", int(rva, 16)] = (value(stock), value(large))
-ours = {(name, r.rva): (r.stock, r.large) for name, (_, rules) in coop.read(pathlib.Path(sys.argv[1])).items() for r in rules}
-print(f"{len(theirs)} there, {len(ours)} here")
-sys.exit(ours != theirs or len(ours) != 12)
+ours = {(name, r.rva): (r.stock, r.large) for name, (_, rules) in coop.read(pathlib.Path(sys.argv[1])).items() for r in rules if r.ask == coop.ASK}
+on = [name for name, (_, rules) in coop.read(pathlib.Path(sys.argv[1])).items() for r in rules if r.ask != coop.ASK]
+print(f"{len(theirs)} there, {len(ours)} here, and going on together: {on}")
+sys.exit(ours != theirs or len(ours) != 12 or on != ["halo3.dll", "halo3odst.dll", "haloreach.dll", "halo4.dll"])
 END
 }
 part_real() {  # one DLL
@@ -124,7 +125,7 @@ for k in {1..$#parts}; do
   cat $work/$k.log
 done
 (( ended == 0 )) || fail "see above"
-[[ $(archives) == $stood ]] || print "note: another chat wrote to build/*-objs meanwhile; this check does not"
+[[ $(archives) == $stood ]] || print "note: another job wrote to build/*-objs meanwhile; this check does not"
 sleep 5  # macOS writes crash reports a moment later
 new=$(comm -13 <(print -r -- $before) <(reports))
 print -r -- "new crash reports from any program: ${new:-none}"

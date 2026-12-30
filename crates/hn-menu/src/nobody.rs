@@ -66,6 +66,9 @@ impl Default for Nobody {
 }
 
 impl Nobody {
+    pub(crate) fn automatic(&self) -> bool {
+        self.opened
+    }
     /// Call it some times a second, and do what it says.
     pub fn look(&mut self, scene: &Scene) -> Option<Step> {
         let now = scene.now;

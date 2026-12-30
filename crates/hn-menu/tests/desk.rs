@@ -245,9 +245,10 @@ fn a_match_that_the_game_refuses_names_what_helps() {
     let room = desk.front.room();
     assert!(!room.in_game && !room.played);
     assert_eq!(room.plan.layout().name, deepscream, "the choice stays");
-    for word in ["Freeze Tag", &*deepscream, "Choose Original"] {
-        assert!(room.notice.contains(word), "{}", room.notice);
-    }
+    assert_eq!(
+        room.notice,
+        format!("Freeze Tag can’t run on Anchor 9 · {deepscream}.")
+    );
     // The map itself: another one helps, not the layout "Original".
     choose(&mut desk, "Freeze Tag", "Anchor 9", "Original");
     desk.pads(&pads(2, 0), 8.);
@@ -256,7 +257,7 @@ fn a_match_that_the_game_refuses_names_what_helps() {
     desk.refused(20.);
     let notice = &desk.front.room().notice;
     assert!(!notice.contains("Choose Original"), "{notice}");
-    assert!(notice.contains("another"), "{notice}");
+    assert_eq!(notice, "Freeze Tag can’t run on Anchor 9.");
     // A film has its own map and rules.
     let film = s.places().private().join("haloreach-1/films/last.film");
     std::fs::create_dir_all(film.parent().unwrap()).unwrap();
@@ -334,7 +335,7 @@ fn the_page_is_painted_anew_when_its_words_change_by_the_time_alone() {
         desk.front
             .prepare
             .detail(desk.now())
-            .contains("may be asking")
+            .contains("Check Mac for a popup.")
     );
     desk.line(&Report::Read.to_line(), 20.).unwrap();
     assert_eq!(whole(&mut desk, 2000, 4000), [2000]);
@@ -343,7 +344,7 @@ fn the_page_is_painted_anew_when_its_words_change_by_the_time_alone() {
             .front
             .prepare
             .detail(desk.now())
-            .contains("may be asking")
+            .contains("Check Mac for a popup.")
     );
 }
 
@@ -476,4 +477,196 @@ fn what_play_would_start_is_known_before_it_is_pressed() {
     assert!(desk.next_match().is_some());
     desk.pads(&pads(1, 0), 60.);
     assert!(desk.next_match().is_none());
+}
+
+#[test]
+fn lobby_motion_changes_the_cards_without_restarting_the_preview() {
+    let s = Scratch::new("living-cards");
+    let mut d = desk(&s.places());
+    let (before, idle) = d.next_match().unwrap();
+    d.take_card_changes();
+    let mut two = pads(2, 0);
+    two[0].pad.buttons = Control::WEST;
+    two[1].pad.buttons = Control::NORTH;
+    two[1].pad.right_x = 15800;
+    d.pads(&two, 2.5);
+    assert!(d.take_card_changes());
+    let (after, now) = d.next_match().unwrap();
+    assert_eq!(before, after);
+    assert!(now > idle);
+    assert_eq!(d.front.room().page, ScreenPage::Lobby);
+    assert!(d.take_outcomes().is_empty());
+    d.pads(&pads(2, 0), 3.);
+    d.pads(&pads(2, 0), 5.);
+    d.take_card_changes();
+    d.pads(&pads(2, 0), 6.);
+    assert!(!d.take_card_changes());
+}
+
+#[test]
+fn only_the_typing_player_writes_a_name_and_it_goes_to_the_match() {
+    let s = Scratch::new("typed-name");
+    let places = s.places();
+    let mut d = desk(&places);
+    d.press(Zone::Seat(1));
+    d.press(Zone::InspectSettings);
+    d.pads(&pads(2, 0), 3.);
+    d.press(Zone::Name);
+    d.press(Zone::Key(Key::Letter('A')));
+    d.press(Zone::Key(Key::Letter('l')));
+    d.press(Zone::Key(Key::Letter('i')));
+    d.press(Zone::Key(Key::Done));
+    assert_eq!(places.names(), [None, Some("Ali".into()), None, None]);
+    let request = d.front.room().request(&places, SCREEN).unwrap();
+    assert_eq!(request.players[1].called.as_deref(), Some("Ali"));
+    assert_eq!(request.players[1].name, "Pad 1");
+    assert_eq!(request.players[0].called, None);
+}
+
+#[test]
+fn simultaneous_joins_request_independent_short_pulses() {
+    let s = Scratch::new("join-pulses");
+    let mut d = desk(&s.places());
+    d.pads(&pads(4, 0), 3.);
+    let mut devices = pads(4, 0);
+    devices[2].pad.buttons = Control::START;
+    devices[3].pad.buttons = Control::SOUTH;
+    d.pads(&devices, 3.12);
+    assert_eq!(d.motors(), [false, false, true, true]);
+    d.pads(&pads(4, 0), 3.3);
+    assert_eq!(d.motors(), [false; 4]);
+}
+#[test]
+fn background_settings_finish_with_the_last_selection_even_when_quitting_at_once() {
+    let s = Scratch::new("async-settings");
+    let places = s.places();
+    let mut d = desk(&places);
+    d.background_work();
+    d.press(Zone::Settings);
+    for _ in 0..9 {
+        d.press(Zone::Row(0));
+    }
+    let expected = d.front.room().plan.options.clone();
+    d.quit();
+    assert_eq!(places.recall().0.options, expected);
+}
+
+#[test]
+fn voice_previews_replace_only_the_inserted_letters_and_need_done_to_save() {
+    use hn_voice::Played;
+    let s = Scratch::new("voice-choices");
+    let places = s.places();
+    let mut d = desk(&places);
+    d.listen_with(Played::says(&["Ali", "Allie", "Aly"]));
+    let mut owner = pads(2, 0);
+    owner[0].pad.buttons = Control::WEST;
+    d.pads(&owner, 2.1);
+    d.press(Zone::Seat(0));
+    d.press(Zone::InspectSettings);
+    d.pads(&pads(2, 0), 3.);
+    d.press(Zone::Name);
+    for letter in "a-xy".chars() {
+        d.press(Zone::Key(Key::Letter(letter)));
+    }
+    for _ in 0..2 {
+        d.press(Zone::Key(Key::Left));
+    }
+    let mut held = pads(2, 0);
+    held[0].pad.buttons = Control::RIGHT_CLICK;
+    d.pads(&held, 3.1);
+    let typing = |d: &Desk| d.front.room().typing.as_ref().unwrap().clone();
+    assert!(matches!(typing(&d).speech, hn_voice::State::Opening));
+    d.pads(&held, 3.6);
+    d.pads(&held, 5.3);
+    d.pads(&held, 5.8);
+    assert_eq!(typing(&d).text(), "a-Alixy");
+    assert_eq!(typing(&d).choices, ["Ali", "Alli", "Aly"]);
+    assert_eq!(d.front.room().current(), Some(Zone::Key(Key::Choice(0))));
+    assert!(places.names()[0].is_none());
+    d.pads(&pads(2, 0), 5.9);
+    let mut right = pads(2, 0);
+    right[0].pad.buttons = Control::RIGHT;
+    d.pads(&right, 6.);
+    assert_eq!(typing(&d).text(), "a-Allixy");
+    d.press(Zone::Key(Key::Choice(2)));
+    assert_eq!(typing(&d).text(), "a-Alyxy");
+    assert_eq!(typing(&d).at, 5);
+    d.press(Zone::Key(Key::Done));
+    assert_eq!(places.names()[0].as_deref(), Some("a-Alyxy"));
+}
+#[test]
+fn voice_stops_cancels_and_never_requires_a_microphone() {
+    use hn_voice::{Played, State, Why};
+    let s = Scratch::new("voice-stop");
+    let mut d = desk(&s.places());
+    let mut owner = pads(2, 0);
+    owner[0].pad.buttons = Control::WEST;
+    d.pads(&owner, 2.1);
+    d.press(Zone::Seat(0));
+    d.press(Zone::InspectSettings);
+    d.pads(&pads(2, 0), 3.);
+    d.press(Zone::Name);
+    let state = |d: &Desk| d.front.room().typing.as_ref().unwrap().speech.clone();
+    let text = |d: &Desk| d.front.room().typing.as_ref().unwrap().text();
+    let mic = Zone::Key(Key::Microphone);
+    d.listen_with(Played::says(&["Ali"]).asked_first());
+    d.press(mic);
+    assert_eq!(state(&d), State::Asking);
+    d.permission_panel(true);
+    d.set_in_front(false);
+    d.pads(&pads(2, 0), 3.2);
+    assert_eq!(state(&d), State::Asking);
+    d.permission_panel(false);
+    d.pads(&pads(2, 0), 3.3);
+    d.set_in_front(true);
+    d.pads(&pads(2, 0), 8.);
+    assert_eq!(state(&d), State::Off);
+    d.listen_with(Played::says(&["Ali"]));
+    d.press(mic);
+    d.pads(&pads(2, 0), 8.5);
+    assert!(matches!(state(&d), State::Listening { .. }));
+    let mut back = pads(2, 0);
+    back[0].pad.buttons = back[0].cancel();
+    d.pads(&back, 8.6);
+    d.pads(&pads(2, 0), 12.);
+    assert!(text(&d).is_empty());
+    assert_eq!(state(&d), State::Off);
+    d.press(mic);
+    d.pads(&pads(2, 0), 12.6);
+    let mut stick = pads(2, 0);
+    stick[0].pad.buttons = Control::RIGHT_CLICK;
+    d.pads(&stick, 12.7);
+    d.pads(&pads(2, 0), 13.1);
+    assert_eq!(text(&d), "Ali");
+    for why in [
+        Why::Microphone,
+        Why::Speech,
+        Why::NoMicrophone,
+        Why::NotOnThisMac,
+        Why::Broken,
+    ] {
+        d.listen_with(Played::still(State::Cannot(why)));
+        d.press(mic);
+        assert_eq!(state(&d), State::Cannot(why));
+    }
+    d.listen_with(Played::still(State::Nothing));
+    d.press(mic);
+    assert_eq!(text(&d), "Ali");
+    d.press(Zone::Key(Key::Letter('a')));
+    assert_eq!(text(&d), "Alia");
+    d.listen_with(Played::still(State::Heard(vec![
+        "sam.".into(),
+        "sammy".into(),
+    ])));
+    d.press(mic);
+    assert_eq!(text(&d), "AliaSam");
+    d.pads(&back, 14.);
+    d.pads(&pads(2, 0), 14.1);
+    assert_eq!(text(&d), "Alia");
+    d.listen_with(Played::says(&["Aly"]));
+    d.press(mic);
+    d.press(Zone::Key(Key::Cancel));
+    d.pads(&pads(2, 0), 18.);
+    assert!(d.front.room().typing.is_none());
+    assert!(s.places().names()[0].is_none());
 }

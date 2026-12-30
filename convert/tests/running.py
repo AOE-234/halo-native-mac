@@ -39,6 +39,7 @@ __attribute__((naked)) void solo_wait_again(void) {
 }
 static uint32_t large, asked;
 uint8_t hn_coop_large_group(void) { asked++; return (uint8_t)large; }
+uint8_t hn_coop_goes_on(void) { asked++; return (uint8_t)large; }
 static uint64_t answers[MOST], writes[MOST][4], trace[MOST][5], calls;
 static void stand_in(y0_ctx *c, uint64_t who) {
     if (calls == MOST) _exit(5);
@@ -75,10 +76,11 @@ int main(void) {
     take(&runs, 8);
     while (runs--) {
         alarm(2);
-        take(head, sizeof head);  // which function, large, waiting, watched, released, and nothing
+        take(head, sizeof head);  // which function, large, waiting, watched, released, gs
         for (uint64_t k = 0; k < areas; k++) take((void *)area[k][0], area[k][1]);
         memset(&c, 0, sizeof c); memset(trace, 0, sizeof trace);
         take(&c.rax, 128); take(c.xmm, 256); take(answers, sizeof answers); take(writes, sizeof writes);
+        c.gs_base = head[5];
         c.mxcsr = 0x1f80; calls = 0; yields = 0; seen = 0; asked = 0;
         large = (uint32_t)head[1]; solo_waiting = (uint32_t)head[2]; watched = head[3]; released = head[4];
         functions[head[0]](&c);
@@ -106,6 +108,7 @@ class State:
     answers: list[int] = dataclasses.field(default_factory=list)
     writes: dict[int, list[tuple[int, int]]] = dataclasses.field(default_factory=dict)  # call, counted from 0 -> at most two (address, 8 bytes)
     xmm: bytes = bytes(256)
+    gs: int = 0  # where Windows keeps what belongs to the thread
 
 
 @dataclasses.dataclass
@@ -166,6 +169,7 @@ class Intel:
         for name in REGISTERS:
             uc.reg_write(getattr(U, f"UC_X86_REG_{name.upper()}"), RSP if name == "rsp" else state.regs.get(name, 0))
         uc.reg_write(U.UC_X86_REG_EFLAGS, 2)
+        uc.reg_write(U.UC_X86_REG_GS_BASE, state.gs)
         for n in range(16):
             uc.reg_write(U.UC_X86_REG_XMM0 + n, int.from_bytes(state.xmm[16 * n:16 * n + 16], "little"))
         uc.mem_write(RSP, struct.pack("<Q", BACK))
@@ -221,7 +225,7 @@ class Native:
         areas = [(a, len(d)) for a, d in sorted(states[0].memory.items())]
         parts = [struct.pack("<Q", len(areas)), *(struct.pack("<QQ", *a) for a in areas), struct.pack("<Q", len(states))]
         for one, s in zip(chosen, states, strict=True):
-            parts.append(struct.pack("<6Q", one, large, waiting, watched, released, 0))
+            parts.append(struct.pack("<6Q", one, large, waiting, watched, released, s.gs))
             for at, size in areas:
                 data = s.memory[at]
                 if at == STACK:

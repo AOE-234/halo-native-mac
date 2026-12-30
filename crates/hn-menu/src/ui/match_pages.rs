@@ -4,11 +4,11 @@ use crate::{Zone, volume_words};
 
 /// What the settings say about the volume.
 pub(super) fn about_volume(sound: &str) -> String {
-    let mut text = String::from("How loud the games are. ");
+    let mut text = String::from("Game volume only; Mac volume stays separate. ");
     if !sound.is_empty() {
-        text += &format!("Sound: {sound}. ");
+        text += &format!("Playing on: {sound}. ");
     }
-    text + "Your Mac’s own volume stays as it is. You can change this in a match too: press Start."
+    text + "You can also adjust it from Pause."
 }
 
 /// In place of a map's name.
@@ -35,9 +35,10 @@ impl Canvas<'_> {
         let wide = card.width - 80.;
         let missing = room.party.missing();
         let said = match missing {
-            _ if room.away => "ANOTHER APP IS IN FRONT".into(),
-            Some(i) => format!("PLAYER {}’S CONTROLLER IS GONE", i + 1),
-            None => format!("PAUSED BY PLAYER {}", owner + 1),
+            _ if room.away => "Halo is in the background".into(),
+            Some(i) => format!("P{} disconnected", i + 1),
+            None if room.party.seats.len() <= 1 => "Paused".into(),
+            None => format!("Paused · P{}", owner + 1),
         };
         let ink = if room.away || missing.is_some() {
             GOLD
@@ -81,7 +82,7 @@ impl Canvas<'_> {
         );
         self.describe(
             r(x, card.y + 22., wide, 120),
-            format!("{said}. {name}. {about}."),
+            format!("{said}. {name}. {}.", about.replace("  ·  ", ", ")),
         );
         for (i, (name, zone)) in items.into_iter().enumerate() {
             let row = r(x, card.y + head + i as f64 * step, wide, row_h);
@@ -91,11 +92,8 @@ impl Canvas<'_> {
             }
         }
         let tip = match missing {
-            _ if room.away => Some("Press any button to come back to the match.".into()),
-            Some(_) => Some(
-                "Turn it on, plug it in, or press A or × on another controller to take over."
-                    .into(),
-            ),
+            _ if room.away => Some("Press any button to resume.".into()),
+            Some(_) => Some("Turn back on, or swap controller.".into()),
             None => room.mission_tip().map(str::to_owned),
         };
         if let Some(tip) = tip {
@@ -110,7 +108,7 @@ impl Canvas<'_> {
         let mut hints = vec![(Press::Yes, "Return", "Select")];
         // Without somebody the match goes on only with the line that is held, or from the keyboard.
         if missing.is_none() || room.keys {
-            hints.extend([(Press::Back, "Esc", "Resume"), (Press::Start, "", "Resume")])
+            hints.push((Press::Back, "Esc", "Resume"))
         }
         self.hints(&hints);
         if room.party.hold_fraction(room.now) > 0. {
@@ -205,7 +203,7 @@ impl Canvas<'_> {
         };
         let s = if players == 1 { "" } else { "s" };
         let (about, goal) = match room.film {
-            true => ("Player 1 steers".into(), ""),
+            true => ("P1 controls camera".into(), ""),
             false => (
                 format!("{mode}  ·  {players} player{s}"),
                 crate::Objective::objective(p),
@@ -219,7 +217,7 @@ impl Canvas<'_> {
         let cancel = room.cancel_fraction();
         if room.stopping {
             fill(track, GOLD, 0.)
-        } else {
+        } else if !self.art.loading_bar {
             let phase = (1. + (room.now * 2.2).sin()) * 0.5;
             let width = 250.;
             let x = track.x + phase * (track.width - width);
@@ -230,14 +228,18 @@ impl Canvas<'_> {
         if !room.stopping && (cancel > 0. || !room.keys) {
             let (sign, face) = self.sign_of(Press::Back, "");
             let words = if cancel > 0. {
-                "Keep holding to stop"
+                "Keep holding…"
             } else {
-                "Hold to stop"
+                "Hold to cancel"
             };
             let wide = text_width(words, small(24));
             let x = LEFT + WIDE - wide;
             label(words, r(x, 826, wide + 4., 48), small(24), SECONDARY);
-            button_sign(&sign, x - 12. - sign_width(&sign), 850., face);
+            self.describe(
+                r(x - 130., 826, wide + 130., 48),
+                format!("{sign}: {words}"),
+            );
+            self.choice_key(x - 12. - sign_width(&sign).max(50.), 850., &sign, face);
             if cancel > 0. {
                 fill(r(x, 872, wide * cancel, 5), GOLD, 0.);
             }
@@ -249,6 +251,6 @@ impl Canvas<'_> {
 #[cfg(test)]
 #[test]
 fn the_settings_name_the_sound_device_if_there_is_one() {
-    assert!(about_volume("LG TV").contains("Sound: LG TV. "));
-    assert!(!about_volume("").contains("Sound"));
+    assert!(about_volume("LG TV").contains("Playing on: LG TV. "));
+    assert!(!about_volume("").contains("Playing on:"));
 }

@@ -175,6 +175,30 @@ fn a_checkpoint_without_a_note_is_set_aside_too() {
 }
 
 #[test]
+fn halo_2_begins_again_for_two_and_their_checkpoint_stays() {
+    let s = Scratch::new("keep-halo2");
+    let places = s.places();
+    let go = |players, resumed: Option<&Path>| {
+        let mut p = plan();
+        let at = p.data.games.iter().position(|g| g.id == "halo2");
+        p.change_title(at.unwrap());
+        mode(&mut p, "campaign");
+        let note = Progress::of(&launch(&p, players, &places).unwrap()).unwrap();
+        assert_eq!(note.begins_again(), players > 1);
+        Checkpoints::new(places.clone(), note.name(), Some(note), resumed)
+    };
+    let first = go(2, None).keep(b"two, far", LONG).unwrap();
+    go(2, Some(&first)).keep(b"two, anew", LONG).unwrap();
+    assert_eq!(fs::read(&first).unwrap(), b"two, anew");
+    assert_eq!(kept(&places, "two, far"), [2]);
+    // One player goes on, and that takes its place as in every game.
+    go(1, None).keep(b"one, far", LONG).unwrap();
+    go(1, Some(&first)).keep(b"one, farther", LONG).unwrap();
+    assert!(kept(&places, "one, far").is_empty());
+    assert_eq!(kept(&places, "one, farther"), [1]);
+}
+
+#[test]
 fn whoever_pressed_play_by_mistake_goes_on_from_the_real_checkpoint() {
     let s = Scratch::new("keep-back");
     let places = s.places();

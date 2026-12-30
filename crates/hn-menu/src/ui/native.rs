@@ -12,8 +12,7 @@ use objc2_core_foundation::{CFRetained, CGAffineTransform, CGPoint, CGSize};
 use objc2_core_graphics::{CGAffineTransformInvert, CGContext, CGLayer};
 use objc2_core_text::{CTFontManagerRegisterFontsForURL, CTFontManagerScope};
 use objc2_foundation::{
-    NSAffineTransform, NSArray, NSCache, NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString,
-    NSURL,
+    NSAffineTransform, NSArray, NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString, NSURL,
 };
 use std::{
     cell::RefCell,
@@ -24,9 +23,13 @@ use std::{
 pub struct Artwork {
     pub directory: PathBuf,
     pub names: HashMap<String, String>,
-    images: Retained<NSCache<NSString, NSImage>>,
+    images: RefCell<super::sources::Sources>,
     interpolation: Retained<NSDictionary<NSImageHintKey, AnyObject>>,
-    backdrop: RefCell<Option<Backdrop>>,
+    backdrop: RefCell<Vec<Backdrop>>,
+    pub(super) layered: bool,
+    pub(super) loading_bar: bool,
+    prepared: Option<super::prepare::Prepared>,
+    sheets: Option<super::sheets::Sheets>,
 }
 /// The finished background of a page for one view size, in the window's own pixels.
 struct Backdrop {
@@ -43,12 +46,20 @@ impl Artwork {
         let directory = resources.join("Assets");
         let index = directory.join("art.json");
         let bytes = std::fs::read(&index).map_err(|e| format!("{}: {e}", index.display()))?;
-        let names =
+        let mut names: HashMap<String, String> =
             serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", index.display()))?;
-        // SAFETY: this private cache only receives immutable NSString keys
-        // and NSImage values. No untyped clients or delegates access it.
-        let images = unsafe { NSCache::<NSString, NSImage>::new() };
-        unsafe { images.setTotalCostLimit(320 * 1024 * 1024) };
+        // The original menu fixture used by the page tests predates the controller photos.
+        let pads = resources.join("Controllers");
+        if pads.is_dir() {
+            for file in std::fs::read_dir(&pads).map_err(|e| e.to_string())? {
+                let path = file.map_err(|e| e.to_string())?.path();
+                if path.extension().is_some_and(|e| e == "png")
+                    && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                {
+                    names.insert(stem.to_string(), format!("../Controllers/{stem}.png"));
+                }
+            }
+        }
         for name in ["BlenderThick", "Eurostile"] {
             let path = resources.join("Fonts").join(format!("{name}.ttf"));
             if let Some(url) = NSURL::from_file_path(path) {
@@ -73,32 +84,83 @@ impl Artwork {
         Ok(Self {
             directory,
             names,
-            images,
+            images: RefCell::default(),
             interpolation,
             backdrop: RefCell::default(),
+            layered: false,
+            loading_bar: false,
+            prepared: None,
+            sheets: None,
         })
     }
 
+    pub fn prefetch(&mut self, room: &Room, w: usize, h: usize) -> bool {
+        if let Some(resources) = self.directory.parent() {
+            let sheets = self
+                .sheets
+                .get_or_insert_with(|| super::sheets::Sheets::new(resources.to_owned()));
+            sheets.refresh(room, w, h);
+        }
+        let pool = self.prepared.get_or_insert_with(|| {
+            super::prepare::Prepared::new(self.directory.clone(), self.names.clone())
+        });
+        pool.refresh(room, w, h, self.images.get_mut(), &self.names)
+    }
+    pub(super) fn sheet(&self, room: &Room, scale: BoardScale, grid: bool) -> Option<Board> {
+        self.sheets.as_ref()?.paint(room, scale, grid)
+    }
+    pub(super) fn still_room(&self, room: &Room, scale: BoardScale) -> bool {
+        self.sheets
+            .as_ref()
+            .is_some_and(|s| s.still_room(room, scale))
+    }
+    pub fn prepared_for_map(&self, room: &Room) -> bool {
+        if !self.sheets.as_ref().is_some_and(|s| s.ready(room)) {
+            return false;
+        }
+        self.prepared.as_ref().is_some_and(|p| {
+            p.get("").is_some()
+                && p.get("couch").is_some()
+                && room
+                    .shown_maps()
+                    .iter()
+                    .take(12)
+                    .filter_map(|&i| room.plan.key_of(i))
+                    .all(|id| p.get(&format!("tile {id}")).is_some())
+        })
+    }
+    pub(super) fn release(&mut self) {
+        self.backdrop.borrow_mut().clear();
+        self.prepared = None;
+        self.sheets = None;
+        *self.images.get_mut() = Default::default();
+    }
+    pub(super) fn map_tile(&self, key: &str, rect: Rect) {
+        if let Some(image) = self
+            .prepared
+            .as_ref()
+            .and_then(|p| p.get(&format!("tile {key}")))
+        {
+            let _save = clip(rect, 0.);
+            let width = rect.width.max(rect.height * 864. / 390.);
+            let height = width * 390. / 864.;
+            image.paint(Rect::new(
+                rect.mid_x() - width * 0.5,
+                rect.mid_y() - height * 0.5,
+                width,
+                height,
+            ));
+        } else {
+            self.paint_image(key, rect, false, 1., 0.5)
+        }
+    }
     pub fn image(&self, key: &str) -> Option<Retained<NSImage>> {
-        let file = self.names.get(key)?;
-        let name = NSString::from_str(file);
-        // SAFETY: all keys and objects satisfy the concrete cache types.
-        if let Some(image) = unsafe { self.images.objectForKey(&name) } {
+        if let Some(image) = self.images.borrow_mut().get(key) {
             return Some(image);
         }
-        let url = NSURL::from_file_path(self.directory.join(file))?;
-        let image = NSImage::initWithContentsOfURL(NSImage::alloc(), &url)?;
-        image.setCacheMode(NSImageCacheMode::BySize);
-        // In dots, not in points: a picture may have two dots for each.
-        let dots = |r: Retained<NSImageRep>| r.pixelsWide() * r.pixelsHigh();
-        let cost = 4 * image
-            .representations()
-            .iter()
-            .map(dots)
-            .sum::<isize>()
-            .max(1) as usize;
-        unsafe { self.images.setObject_forKey_cost(&image, &name, cost) };
-        Some(image)
+        let file = self.names.get(key)?;
+        let pixels = super::sources::decode(&self.directory.join(file))?;
+        Some(self.images.borrow_mut().keep(key, pixels))
     }
 
     /// Paint in view points and return the accessibility and hit targets in
@@ -109,7 +171,7 @@ impl Artwork {
         })
     }
 
-    fn frame(
+    pub(super) fn frame(
         &self,
         width: f64,
         height: f64,
@@ -132,7 +194,14 @@ impl Artwork {
             WRITTEN.set(Written::default());
             let mut board = paint(self, scale);
             let written = WRITTEN.take();
-            (board.smallest, board.cut) = (written.smallest.unwrap_or_default(), written.cut);
+            board.cut.extend(written.cut);
+            if let Some(s) = written.smallest {
+                board.smallest = if board.smallest > 0. {
+                    s.min(board.smallest)
+                } else {
+                    s
+                };
+            }
             board
         })
     }
@@ -140,13 +209,22 @@ impl Artwork {
     /// The same for the screen before the menu.
     pub(super) fn draw_prepare(&mut self, desk: &Desk, width: f64, height: f64) -> Board {
         self.frame(width, height, |art, scale| {
-            Canvas::new(desk.front.room(), art, scale).preparing(desk)
+            Canvas::new(desk.front.room(), art, scale).preparing(&super::setup::Early::new(desk))
         })
     }
 
     /// Scaling the backdrop takes most of a redraw and gives the same picture
     /// every time. Paint it once per page and view size, then copy it unscaled.
     pub(super) fn paint_backdrop(&self, name: &str, area: Rect, paint: impl Fn()) {
+        if let Some(pool) = &self.prepared {
+            let key = if name == "controls" { "couch" } else { name };
+            if let Some(image) = pool.get(key) {
+                image.paint(area);
+                return;
+            }
+            // On a return or a restart the worker may still be catching up.
+            // Use the ordinary full-quality backdrop until its replacement arrives.
+        }
         let Some(window) = NSGraphicsContext::currentContext() else {
             return;
         };
@@ -154,8 +232,12 @@ impl Artwork {
         let transform = CGContext::user_space_to_device_space_transform(Some(&context));
         let pixels = CGContext::convert_rect_to_device_space(Some(&context), area.ns());
         let origin = CGPoint::new(pixels.origin.x.round(), pixels.origin.y.round());
-        let saved = self.backdrop.take();
-        let saved = saved.filter(|b| b.name == name && b.area == area && b.transform == transform);
+        let saved = {
+            let mut all = self.backdrop.borrow_mut();
+            all.iter()
+                .position(|b| b.name == name && b.area == area && b.transform == transform)
+                .map(|at| all.remove(at))
+        };
         let Some(backdrop) = saved.or_else(|| {
             let size = CGSize::new(pixels.size.width.round(), pixels.size.height.round());
             // SAFETY: no auxiliary information is supplied.
@@ -180,7 +262,11 @@ impl Artwork {
         let _saved = Saved::new();
         CGContext::concat_ctm(Some(&context), CGAffineTransformInvert(transform));
         CGContext::draw_layer_at_point(Some(&context), origin, Some(&backdrop.layer));
-        self.backdrop.replace(Some(backdrop));
+        let mut all = self.backdrop.borrow_mut();
+        if all.len() >= 4 {
+            all.remove(0);
+        }
+        all.push(backdrop);
     }
 
     pub(super) fn paint_image(&self, key: &str, rect: Rect, fit: bool, alpha: f64, anchor: f64) {
@@ -192,7 +278,7 @@ impl Artwork {
 }
 
 impl Rect {
-    fn ns(self) -> NSRect {
+    pub(super) fn ns(self) -> NSRect {
         NSRect::new(
             NSPoint::new(self.x, self.y),
             NSSize::new(self.width, self.height),
@@ -237,7 +323,7 @@ impl Color {
         };
         Self(chan(16) | chan(8) | chan(0), self.1)
     }
-    fn native(self) -> Retained<NSColor> {
+    pub(super) fn native(self) -> Retained<NSColor> {
         let chan = |n: u32| ((self.0 >> n) & 255) as f64 / 255.;
         NSColor::colorWithSRGBRed_green_blue_alpha(chan(16), chan(8), chan(0), self.1)
     }
@@ -246,7 +332,7 @@ impl Color {
 /// Scope the clipping path and transform even when an asset is unavailable.
 pub(super) struct Saved;
 impl Saved {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         NSGraphicsContext::saveGraphicsState_class();
         Self
     }
@@ -273,6 +359,12 @@ fn path(r: Rect, cut: f64) -> Retained<NSBezierPath> {
 }
 pub(super) fn fill(r: Rect, color: Color, cut: f64) {
     color.native().setFill();
+    if cut == 0.
+        && let Some(ctx) = NSGraphicsContext::currentContext()
+    {
+        CGContext::fill_rect(Some(&ctx.CGContext()), r.ns());
+        return;
+    }
     path(r, cut).fill()
 }
 pub(super) fn stroke(r: Rect, color: Color, cut: f64, width: f64) {
@@ -304,7 +396,13 @@ pub(super) fn circle(rect: Rect, color: Color, width: f64) {
 }
 pub(super) fn clip(r: Rect, cut: f64) -> Saved {
     let saved = Saved::new();
-    path(r, cut).addClip();
+    if cut == 0.
+        && let Some(ctx) = NSGraphicsContext::currentContext()
+    {
+        CGContext::clip_to_rect(Some(&ctx.CGContext()), r.ns());
+    } else {
+        path(r, cut).addClip();
+    }
     saved
 }
 /// From top to bottom.
@@ -312,6 +410,7 @@ pub(super) fn gradient(r: Rect, from: Color, to: Color) {
     shade(r, from, to, NSPoint::new(r.x, r.max_y()))
 }
 /// From left to right.
+#[cfg(feature = "lobby-pictures")]
 pub(super) fn gradient_across(r: Rect, from: Color, to: Color) {
     shade(r, from, to, NSPoint::new(r.max_x(), r.y))
 }
@@ -329,7 +428,7 @@ fn shade(r: Rect, from: Color, to: Color, end: NSPoint) {
         );
     }
 }
-fn draw_image(
+pub(super) fn draw_image(
     source: &NSImage,
     r: Rect,
     fit: bool,
@@ -359,6 +458,18 @@ fn draw_image(
     }
 }
 
+pub(super) fn mac_click(area: Rect) {
+    symbol("laptopcomputer", r_mac(area, 0., 0., 0.94, 0.92), BLUE);
+    symbol("cursorarrow", r_mac(area, 0.54, 0.26, 0.44, 0.72), TEXT);
+}
+fn r_mac(area: Rect, x: f64, y: f64, w: f64, h: f64) -> Rect {
+    Rect::new(
+        area.x + x * area.width,
+        area.y + y * area.height,
+        area.width * w,
+        area.height * h,
+    )
+}
 pub(super) fn symbol(name: &str, r: Rect, color: Color) {
     let Some(raw) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
         &NSString::from_str(name),

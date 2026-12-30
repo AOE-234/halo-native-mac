@@ -114,7 +114,18 @@ fn one_that_is_known_comes_back_at_the_press_of_its_button() {
         assert!(e.asked.contains(&Effect::Listen));
         e.arrives(1, kind);
         assert!(matches!(e.stage(), Stage::Found { .. }), "{kind:?}");
+        let expected = if kind.is_sideways() {
+            P::Connect
+        } else {
+            P::Lobby
+        };
+        assert_eq!(e.page(), expected, "{kind:?} before joining");
+        let room = e.desk.front.room();
+        assert!(room.party.seats.is_empty());
+        assert_eq!(room.waiting_pads().len(), 1);
         e.press();
+        assert_eq!(e.page(), expected, "{kind:?} at the press");
+        assert_eq!(e.desk.front.room().party.seats.len(), 1);
         e.wait(4.);
         // Half a pair cannot play, so the page stays for the other half.
         let half = kind.is_sideways();
@@ -131,7 +142,8 @@ fn one_that_is_known_comes_back_at_the_press_of_its_button() {
             e.wait(4.);
             assert_eq!(e.page(), P::Lobby, "{kind:?}: the pair");
         }
-        assert_eq!((e.pairs(), e.asked.last()), (0, Some(&Effect::StopLooking)));
+        assert_eq!(e.pairs(), 0);
+        assert!(!e.asked.contains(&Effect::StopLooking));
     }
 }
 
@@ -167,29 +179,38 @@ fn a_new_controller_is_connected_without_the_mac_or_its_page_says_what_to_do() {
             assert_eq!(e.desk.front.room().party.seats.len(), 1, "{label}");
         } else {
             let guide = Method::of(kind).guide_for(classic);
-            assert!(guide.brief.contains("cable") && guide.brief.contains("once on the Mac"));
+            assert!(!guide.brief.to_lowercase().contains("settings"));
         }
     }
 }
 
 #[test]
 fn a_pairing_that_fails_ends_at_the_way_that_is_left() {
-    for (kind, settings) in [(Pad::DualSense, true), (Pad::Switch2Pro, false)] {
+    for kind in [Pad::DualSense, Pad::Switch2Pro] {
         let mut e = Evening::new(&format!("fails-{kind:?}"), true, true);
-        e.wait(6.);
+        e.desk.press(Z::Connect);
         e.heard.callers = vec![caller(7, kind)];
         e.wait(10.);
         assert_eq!(e.pairs(), 1);
         e.heard.pair = Pair::Busy;
         e.wait(31.);
-        assert!(e.status().contains("Plug it in"), "{}", e.status());
+        assert!(
+            e.status()
+                == if kind == Pad::DualSense {
+                    "Couldn’t connect · Unplug, then hold PS until off"
+                } else {
+                    "Couldn’t connect · Turn it off or plug in"
+                },
+            "{}",
+            e.status()
+        );
         let steps = Stage::Connect {
             method: Method::of(kind),
             late: false,
         };
         assert_eq!(e.stage(), steps);
         let has = |e: &Evening, zone| e.desk.front.room().actions().contains(&zone);
-        assert_eq!(has(&e, Z::BluetoothSettings), settings);
+        assert!(!e.status().to_lowercase().contains("settings"));
         // It is still calling. No clock tries again, but a person can.
         e.wait(120.);
         assert_eq!(e.pairs(), 1);
@@ -230,12 +251,12 @@ fn behind_another_app_a_strangers_controller_is_left_alone() {
         assert_eq!(e.pairs(), 0);
         e.wait(4.);
         assert_eq!(e.pairs(), 1);
-        // That one was begun in sight. It is not cut in half.
+        // The listener stops on loss of focus, even in the middle.
         e.asked.clear();
         e.desk.set_in_front(false);
         e.heard.pair = Pair::Busy;
         e.wait(10.);
-        assert_eq!(e.asked, []);
+        assert_eq!(e.asked, [Effect::StopLooking]);
     }
 }
 
@@ -291,7 +312,7 @@ fn only_the_controller_on_the_button_is_paired() {
     e.wait(0.5);
     assert_eq!(e.pairs(), 0);
     let room = e.desk.front.room();
-    assert!(room.notice.contains("stopped pairing") && room.now < room.notice_until);
+    assert!(room.notice.contains("Stopped connecting") && room.now < room.notice_until);
     // It is back, and chosen again.
     e.heard.callers.push(second);
     e.wait(1.);
@@ -300,7 +321,7 @@ fn only_the_controller_on_the_button_is_paired() {
     assert!(e.asked.contains(&Effect::Pair(Spot::new(8))));
 }
 
-/// After a while the button for the Mac's settings turns up between the others. The one under the thumb stays gold.
+/// The retry action must not move focus from the selected tab.
 #[test]
 fn a_line_that_turns_up_does_not_change_what_a_does() {
     let mut e = Evening::new("line", true, true);
@@ -308,16 +329,16 @@ fn a_line_that_turns_up_does_not_change_what_a_does() {
     e.press();
     e.wait(2.);
     e.desk.press(Z::Connect);
-    let at = Method::ALL.iter().position(|m| *m == Method::PlayStation);
+    let at = Method::ALL.iter().position(|m| *m == Method::Xbox);
     e.desk.press(Z::Method(at.unwrap()));
     let room = e.desk.front.menu().unwrap();
     let actions = room.actions();
-    assert!(!actions.contains(&Z::BluetoothSettings));
-    room.cursor = actions.iter().position(|z| *z == Z::KnownPads).unwrap();
+    assert!(!actions.contains(&Z::RetryXbox));
+    room.cursor = actions.iter().position(|z| *z == Z::Method(1)).unwrap();
     e.wait(50.);
     let room = e.desk.front.room();
-    assert!(room.actions().contains(&Z::BluetoothSettings));
-    assert_eq!(room.current(), Some(Z::KnownPads));
+    assert!(room.actions().contains(&Z::RetryXbox));
+    assert_eq!(room.current(), Some(Z::Method(1)));
 }
 
 /// A match that began now would wait behind macOS's question, and nobody could stop it.
@@ -342,7 +363,7 @@ fn no_match_starts_while_macos_asks_about_bluetooth() {
     // One that comes while the match opens is named, and gone again when it is answered.
     let room = e.desk.front.menu().unwrap();
     (room.in_game, room.busy_text) = (true, "Loading…".into());
-    for (on, words) in [(true, "Your Mac is asking a question"), (false, "Loading…")] {
+    for (on, words) in [(true, "Answer the popup on Mac."), (false, "Loading…")] {
         e.desk.question_over_loading(on);
         assert!(e.desk.front.room().busy_text.contains(words));
         assert!(e.desk.take_changed());
@@ -381,37 +402,12 @@ fn the_only_click_is_the_one_that_macos_insists_on() {
 }
 
 #[test]
-fn the_known_ones_are_listed_and_lead_on() {
+fn joined_wireless_controllers_are_remembered() {
     let mut e = Evening::new("known", true, false);
     e.arrives(1, Pad::Switch2Pro);
     e.press();
     e.wait(2.);
     e.desk.press(Z::Connect);
-    e.heard.listed = vec![Listed {
-        spot: Spot::new(3),
-        name: "DualSense Wireless Controller".into(),
-        kind: Pad::DualSense,
-        connected: false,
-    }];
-    e.wait(0.5);
-    e.desk.press(Z::KnownPads);
-    assert_eq!(e.page(), P::Known);
-    let all = e.desk.front.room().connecting.known();
-    let names: Vec<_> = all.iter().map(|p| p.kind).collect();
-    assert_eq!(names, [Pad::Switch2Pro, Pad::DualSense]);
-    // The one that is off leads to what to do, the one that plays to its player's controls.
-    e.desk.press(Z::KnownPad(1));
-    let method = Method::PlayStation;
-    assert_eq!(
-        e.stage(),
-        Stage::Connect {
-            method,
-            late: false
-        }
-    );
-    e.desk.press(Z::KnownPads);
-    e.desk.press(Z::KnownPad(0));
-    assert_eq!(e.page(), P::Controls);
     // It is remembered for the next evening, in a file of its own.
     assert_eq!(e.desk.places.remembered()[0].kind, Pad::Switch2Pro.name());
 }
@@ -431,5 +427,243 @@ fn whoever_does_not_want_to_wait_quits_by_controller() {
         assert!(desk.quit_fraction() > 0.3 && desk.take_outcomes().is_empty());
         desk.pads(std::slice::from_ref(&pad), start + 1.);
         assert_eq!(desk.take_outcomes(), [Outcome::Quit], "{}", kind.name());
+    }
+}
+
+#[test]
+fn xbox_stays_here_times_out_and_can_try_again() {
+    let mut e = Evening::new("xbox-local", true, true);
+    e.wait(6.);
+    let at = Method::ALL.iter().position(|m| *m == Method::Xbox).unwrap();
+    e.desk.press(Z::Method(at));
+    e.wait(29.);
+    assert!(!e.desk.front.room().actions().contains(&Z::RetryXbox));
+    e.wait(2.);
+    assert!(e.desk.front.room().actions().contains(&Z::RetryXbox));
+    assert_eq!(e.status(), hn_input::words::XBOX_FAILED);
+    e.desk.press(Z::RetryXbox);
+    e.step();
+    assert_eq!(
+        e.asked
+            .iter()
+            .filter(|a| **a == Effect::Wireless(true))
+            .count(),
+        2
+    );
+    e.arrives(1, Pad::Xbox);
+    assert!(matches!(e.stage(), Stage::Found { .. }));
+    e.press();
+    e.wait(4.);
+    assert_eq!(e.page(), P::Lobby);
+}
+#[test]
+fn a_joined_player_can_add_two_controllers_and_play_during_pairing() {
+    let mut e = Evening::new("in-lobby", true, true);
+    e.arrives(1, Pad::Xbox);
+    e.press();
+    e.wait(4.);
+    assert_eq!(e.page(), P::Lobby);
+    e.heard.callers = vec![caller(7, Pad::DualSense), caller(8, Pad::SwitchPro)];
+    e.wait(0.5);
+    assert_eq!(e.pairs(), 1);
+    assert_eq!(e.desk.front.room().party.seats.len(), 1);
+    e.heard.pair = Pair::Made;
+    e.heard.callers.remove(0);
+    e.arrives(2, Pad::DualSense);
+    assert_eq!(e.pairs(), 2);
+    e.heard.pair = Pair::Busy;
+    e.desk.press(Z::Play);
+    let outcomes = e.desk.take_outcomes();
+    let stop = outcomes
+        .iter()
+        .position(|o| *o == Outcome::Controllers(Effect::StopLooking))
+        .unwrap();
+    let play = outcomes
+        .iter()
+        .position(|o| matches!(o, Outcome::Launch(_)))
+        .unwrap();
+    assert!(stop < play);
+    e.asked.clear();
+    e.wait(3.);
+    assert!(e.asked.is_empty());
+}
+#[test]
+fn the_return_waits_for_the_other_controller_even_after_the_greeting_ends() {
+    let mut e = Evening::new("overlapping-pairing", true, true);
+    e.wait(1.);
+    e.desk.press(Z::Connect);
+    e.arrives(1, Pad::Xbox);
+    e.press();
+    e.heard.callers = vec![caller(7, Pad::DualSense)];
+    e.wait(0.5);
+    assert_eq!(e.pairs(), 1);
+    e.heard.pair = Pair::Busy;
+    e.wait(3.);
+    assert_eq!(e.page(), P::Connect);
+    e.heard.callers.clear();
+    // Pair::Made still waits for the HID reader until PATIENCE expires.
+    // No new arrival starts a second greeting in this case.
+    e.heard.pair = Pair::Made;
+    e.wait(hn_input::finding::PATIENCE.as_secs_f64());
+    assert_eq!(e.page(), P::Lobby);
+}
+
+#[test]
+fn a_connected_pad_returns_after_the_greeting_but_not_during_a_bluetooth_question() {
+    let mut by_hand = Evening::new("asked-for-guide", true, false);
+    by_hand.wait(1.);
+    by_hand.desk.press(Z::Connect);
+    by_hand.arrives(1, Pad::Xbox);
+    assert_eq!(by_hand.page(), P::Connect);
+    by_hand.press();
+    by_hand.wait(1.);
+    assert_eq!(by_hand.page(), P::Connect);
+    by_hand.wait(2.);
+    assert_eq!(by_hand.page(), P::Lobby);
+
+    let mut moved = Evening::new("move-during-welcome", true, false);
+    moved.arrives(1, Pad::Xbox);
+    moved.press();
+    moved.desk.press(Z::Connect);
+    moved.arrives(2, Pad::DualSense);
+    moved
+        .desk
+        .front
+        .menu()
+        .unwrap()
+        .accept([hn_menu::InputAction::Move(1, 0)]);
+    moved.wait(4.);
+    assert_eq!(moved.page(), P::Connect);
+    assert_eq!(moved.stage(), Stage::Choose);
+
+    let mut asked = Evening::new("asking-when-found", true, false);
+    asked.wait(5.);
+    asked.bluetooth = Bluetooth::Asking;
+    asked.arrives(1, Pad::DualSense);
+    assert_eq!(asked.page(), P::Connect);
+    asked.bluetooth = Bluetooth::On;
+    asked.step();
+    assert_eq!(asked.page(), P::Lobby);
+    assert!(asked.desk.front.room().party.seats.is_empty());
+}
+
+#[test]
+fn no_radio_off_or_refused_or_during_a_scripted_run() {
+    for state in [
+        Bluetooth::Off,
+        Bluetooth::Denied,
+        Bluetooth::NotPossible,
+        Bluetooth::On,
+    ] {
+        let mut e = Evening::new(&format!("refused-{state:?}"), true, true);
+        if state == Bluetooth::On {
+            e.desk.never_ask();
+        }
+        e.bluetooth = state;
+        e.heard.callers.push(caller(5, Pad::DualSense));
+        e.wait(35.);
+        assert!(e.asked.is_empty());
+        assert_eq!(e.page(), P::Lobby);
+        e.arrives(1, Pad::Xbox);
+        e.press();
+        assert_eq!(e.desk.front.room().party.seats.len(), 1);
+    }
+}
+#[test]
+fn right_stick_opens_add_controller_and_a_known_pad_does_not_pair() {
+    let mut e = Evening::new("add", true, true);
+    e.arrives(1, Pad::Xbox);
+    e.press();
+    e.wait(1.);
+    e.pressed = hn_menu::Control::RIGHT_CLICK;
+    e.step();
+    e.pressed = 0;
+    assert_eq!(e.page(), P::Connect);
+    let mut known = caller(3, Pad::DualSense);
+    known.known = true;
+    e.heard.callers.push(known);
+    e.wait(4.);
+    e.arrives(2, Pad::DualSense);
+    assert_eq!(e.pairs(), 0);
+    assert!(matches!(
+        e.stage(),
+        Stage::Found {
+            kind: Pad::DualSense,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_search_start_lost_between_foreground_reports_is_retried() {
+    use hn_input::finding::Discovery;
+    let mut e = Evening::new("delayed-front", true, true);
+    e.arrives(1, Pad::DualSense);
+    e.press();
+    let wanted = e.desk.front.room().discovery().unwrap();
+    assert!(wanted.classic);
+    let missed = Some(Discovery {
+        classic: false,
+        ..wanted
+    });
+    assert_eq!(wanted.reconcile(missed, false), [Effect::StopLooking]);
+    assert_eq!(wanted.reconcile(missed, true), [Effect::Search]);
+    assert!(wanted.reconcile(Some(wanted), true).is_empty());
+    e.desk.set_in_front(false);
+    assert!(e.desk.front.room().discovery().is_none());
+}
+
+#[test]
+fn a_new_reader_can_resume_the_same_lobby_without_changing_pages() {
+    let mut e = Evening::new("fresh-reader", true, true);
+    e.arrives(1, Pad::DualSense);
+    e.press();
+    let wanted = e.desk.front.room().discovery().unwrap();
+    assert!(wanted.reconcile(None, false).is_empty());
+    assert_eq!(
+        wanted.reconcile(None, true),
+        [Effect::Listen, Effect::Search, Effect::Wireless(true)]
+    );
+    e.wait(4.);
+    let still = e.desk.front.room().discovery().unwrap();
+    assert_eq!(
+        still.reconcile(None, true),
+        [Effect::Listen, Effect::Search]
+    );
+    e.desk.front.menu().unwrap().in_game = true;
+    assert!(e.desk.front.room().discovery().is_none());
+}
+
+#[test]
+fn browsing_finishes_only_the_controller_already_pairing() {
+    for page in [P::More, P::Settings, P::Chooser(MatchField::Map)] {
+        let mut e = Evening::new(&format!("pair-browse-{page:?}"), true, true);
+        e.arrives(1, Pad::Xbox);
+        e.press();
+        e.heard.callers.push(caller(7, Pad::DualSense));
+        e.wait(0.5);
+        assert_eq!(e.pairs(), 1);
+        e.asked.clear();
+        e.heard.pair = Pair::Busy;
+        let room = e.desk.front.menu().unwrap();
+        let page = if matches!(page, P::Chooser(_)) {
+            P::Chooser(room.plan.map_field())
+        } else {
+            page
+        };
+        room.open(page);
+        e.wait(0.5);
+        assert!(e.asked.is_empty(), "{page:?} {:?}", e.asked);
+        assert_eq!(
+            e.desk.front.room().connecting.finder.active(),
+            Some(Spot::new(7))
+        );
+        e.heard.pair = Pair::Made;
+        e.heard.callers = vec![caller(8, Pad::SwitchPro)];
+        e.arrives(2, Pad::DualSense);
+        assert_eq!(e.asked, [Effect::StopLooking], "{page:?}");
+        assert_eq!(e.page(), page);
+        assert_eq!(e.desk.front.room().waiting_pads().len(), 1);
+        assert!(e.desk.front.room().discovery().is_none());
     }
 }

@@ -76,6 +76,8 @@ pub struct DeviceStatus {
     pub can_rumble: bool,
     /// How often one of its buttons went down.
     pub presses: u32,
+    /// The reader withheld this controller until a fresh physical press.
+    pub admitted_by_press: bool,
     /// Whether one is down now.
     pub held: bool,
 }
@@ -92,6 +94,7 @@ impl DeviceStatus {
             player: None,
             can_rumble: false,
             presses: 0,
+            admitted_by_press: false,
             held: false,
         }
     }
@@ -194,6 +197,7 @@ struct Device {
     outdated: bool,
     taps: Taps,
     presses: u32,
+    admitted_by_press: bool,
     battery: Option<Battery>,
     motion: Option<Motion>,
 }
@@ -348,6 +352,7 @@ impl Hub {
             outdated: false,
             taps: Taps::default(),
             presses: 0,
+            admitted_by_press: false,
             battery: None,
             motion: None,
         });
@@ -404,6 +409,7 @@ impl Hub {
             player: s.seating.player_of(d.id),
             can_rumble: d.info.can_rumble,
             presses: d.presses,
+            admitted_by_press: d.admitted_by_press,
             held: pressed(&d.raw) != 0,
         };
         s.devices.iter().map(status).collect()
@@ -484,7 +490,12 @@ impl Hub {
                     let who = s.at(id).map(|d| d.who.clone());
                     let seated = who.and_then(|w| s.seating.press(id, &w, pressed(&raw) != 0));
                     match seated {
-                        Some(player) => (Taken::Seated(player), kept),
+                        Some(player) => {
+                            if let Some(d) = s.at(id) {
+                                d.admitted_by_press = fresh && d.info.join == Join::OnPress;
+                            }
+                            (Taken::Seated(player), kept)
+                        }
                         None => (Taken::Yes, false),
                     }
                 }
@@ -555,6 +566,7 @@ impl Hub {
         for d in &mut s.devices {
             d.taps = Taps::default();
             d.outdated = d.guarded;
+            d.admitted_by_press = false;
             d.motion = None;
         }
         self.input.mute(!focused);
@@ -796,6 +808,7 @@ mod tests {
         let (input, hub) = hub();
         let id = hub.connect_device(device("Receiver", Join::OnPress));
         assert_eq!(hub.admit(id), None);
+        assert!(!hub.devices()[0].admitted_by_press);
         assert_eq!(hub.report(id, RawPad::default(), hub.focus()), Taken::Yes);
         assert_eq!(there(&input), [false; 4]);
         hub.set_focused(false);
@@ -808,6 +821,19 @@ mod tests {
         assert_eq!(hub.report(id, trigger, hub.focus()), Taken::Seated(0));
         assert_eq!(input.pad(0).unwrap().right_trigger, 255);
         assert!(input.can_rumble(0));
+    }
+
+    #[test]
+    fn only_a_fresh_press_that_admitted_a_pad_can_join_at_first_sight() {
+        let (_input, hub) = hub();
+        let id = hub.connect_device(device("Receiver", Join::OnPress));
+        assert_eq!(
+            hub.report(id, pressed(button::A), hub.focus()),
+            Taken::Seated(0)
+        );
+        assert!(hub.devices()[0].admitted_by_press);
+        hub.set_focused(false);
+        assert!(!hub.devices()[0].admitted_by_press);
     }
 
     #[test]

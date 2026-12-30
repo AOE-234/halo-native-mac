@@ -2,7 +2,7 @@
 //! above the game's, there only while one of them is, so the game itself is always shown the direct way.
 use crate::{live, options::Folders, others::Others};
 use block2::RcBlock;
-use hn_abi::{HostError, HostResult};
+use hn_abi::{HostError, HostResult, InputHost};
 use hn_input::{Input, Kind, Native};
 use hn_menu::{
     CollectionData, Command, Device, Holder, LaunchRequest, MatchPlan, PadStyle, Places, Room,
@@ -154,6 +154,7 @@ pub struct Pause {
     set_up: bool,
     /// What was changed after this is saved.
     since: Since,
+    writer: hn_menu::Writer,
     /// A player changed how a controller works.
     changed: bool,
     /// What the match was last told that each player holds.
@@ -189,6 +190,10 @@ impl Pause {
         let mut room = Room::new(MatchPlan::from_memory(data, memory, places.creations()));
         let since = Since::now(&room.plan, set_up);
         room.in_game = true;
+        room.party.menu_on_press();
+        for (name, player) in room.names.iter_mut().zip(&request.players) {
+            name.clone_from(&player.called);
+        }
         room.film = request.film.is_some();
         room.busy_text = "Loading…".into();
         // Nobody's controller is here yet. Each takes its seat when it comes, and until then nobody is missed.
@@ -259,6 +264,7 @@ impl Pause {
             places,
             set_up,
             since,
+            writer: Default::default(),
             changed: false,
             kinds: [None; 4],
             missing: false,
@@ -362,6 +368,9 @@ impl Pause {
         let shared = self.room.clone();
         let mut room = shared.borrow_mut();
         room.now = now;
+        if let Err(e) = self.writer.poll(&mut self.since) {
+            room.flash(format!("Couldn’t save settings. {e}"), 5.);
+        }
         let was_open = room.show_menu;
         // A menu that another app opens is a menu like any other.
         let was_away = room.away;
@@ -440,6 +449,9 @@ impl Pause {
             Some(Choice::Resume | Choice::Restart | Choice::Leave)
         ) {
             self.keep(&mut room);
+            if let Err(e) = self.writer.flush(&mut self.since) {
+                room.flash(format!("Couldn’t save settings. {e}"), 5.);
+            }
         }
         match choice {
             Some(Choice::Resume) => room.show_menu = false,
@@ -453,6 +465,17 @@ impl Pause {
                 };
             }
             _ => {}
+        }
+        if was_open {
+            // Stop the game's motors throughout pause. Only the short opt-in
+            // confirmation can run, and never past Resume or a disconnect.
+            for (place, on) in room.motor_pulses().into_iter().enumerate() {
+                if on {
+                    input.rumble(place, 19500, 13500);
+                } else if input.running_motors(place) != Default::default() {
+                    input.rumble(place, 0, 0);
+                }
+            }
         }
         drop(room);
         match choice {
@@ -471,7 +494,10 @@ impl Pause {
     fn keep(&mut self, room: &mut Room) {
         self.changed = true;
         let since = &mut self.since;
-        if let Err(e) = self.places.remember_changes(&room.plan, self.set_up, since) {
+        if let Err(e) = self
+            .writer
+            .request(&self.places, &room.plan, self.set_up, since)
+        {
             room.flash(format!("This was not saved. {e}"), 5.);
         }
     }
@@ -529,7 +555,7 @@ impl Pause {
 
     /// Has something about the controllers changed that the page shows?
     fn look_at(&mut self, room: &Room, there: &[Device]) -> bool {
-        let fine = matches!(room.page, ScreenPage::Controls | ScreenPage::Guide);
+        let fine = matches!(room.page, ScreenPage::Controls);
         let same = |(a, b): (&Device, &Device)| a.looks_like(b, fine);
         let moved = self.painted.len() != there.len() || !self.painted.iter().zip(there).all(same);
         if moved {
@@ -557,6 +583,8 @@ impl Pause {
             return;
         }
         self.moved = now;
+        drop(room);
+        self.view.displayIfNeeded();
     }
 
     /// Escape, without a hand on the keyboard. For checks.

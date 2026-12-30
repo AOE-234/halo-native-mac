@@ -53,6 +53,8 @@ pub struct Table {
     pub settings: Settings,
     /// Each player's team, 0 to 7. `None` for everyone alone; empty puts them in teams 0 and 1 in turn.
     pub teams: Option<Vec<u8>>,
+    /// What the players are called. Without a name it is "Player 1" to "Player 4".
+    pub names: Vec<Option<String>>,
 }
 
 /// What a match can go on from, and the campaign's skulls. Empty for an ordinary start. The places in the block were first
@@ -75,6 +77,10 @@ pub(crate) const SAVED_GAME: usize = 0x2bf18;
 pub(crate) const FILM: usize = 0x2bf20;
 
 impl Table {
+    pub(crate) fn name(&self, player: usize) -> String {
+        let own = self.names.get(player).cloned().flatten();
+        own.unwrap_or_else(|| format!("Player {}", player + 1))
+    }
     fn team(&self, player: usize, players: usize) -> i32 {
         match &self.teams {
             _ if player >= players => -1,

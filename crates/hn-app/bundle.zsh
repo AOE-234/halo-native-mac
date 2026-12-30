@@ -5,7 +5,7 @@
 #            Or Halo 3's alone, the folder with halo3.package, startup.texts and archive/ (checks/P2.7.zsh)
 #   FONTS    a folder with the four fonts of the letters pages
 #   APP      where to make it; it must not exist yet
-#   MENU     Halo Couch's build folder, for the menu: Content.json, Assets, Fonts and Game.icns. Without it a double
+#   MENU     Halo Couch's build folder, for the menu: Content.json, Assets and Fonts. Without it a double
 #            click has nothing to show, which is enough for the checks that start a match by its words.
 #   COLLECTION  the player's collection. The app is told where it is, and only reads it.
 # The result holds converted game code and pictures of the game's shaders: it never goes into git or off this Mac.
@@ -15,6 +15,10 @@ set -euo pipefail
 program=$1 archive=$2 fonts=$3 app=$4 menu=${5:-} collection=${6:-}
 root=${0:A:h:h:h}
 [[ ! -e $app ]] || { print -u2 "$app is there already"; exit 2 }
+if [[ -n $menu ]]; then
+  icon=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)/../build/icon-round-2/b.icns
+  [[ -s "$icon" ]] || { print -u2 "Missing gold Halo icon: $icon"; exit 1; }
+fi
 version=$($program --version)
 version=${version##* }
 mkdir -p $app/Contents/{MacOS,Resources/Pipelines,Resources/Fonts}
@@ -116,8 +120,15 @@ if [[ -n $menu ]]; then
     if [[ -f $collection/$engine/$engine.dll ]]; then found=1; break; fi
   done
   (( found )) || { print -u2 "no linked game in $collection"; exit 1 }
-  cp -c $menu/Content.json $menu/Game.icns $app/Contents/Resources/
-  cp -cR $menu/Assets $app/Contents/Resources/
+  cp -c $menu/Content.json $app/Contents/Resources/
+  cp -c "$icon" $app/Contents/Resources/Game.icns
+  # Leave the old overhead map diagrams in the source collection.
+  mkdir "$app/Contents/Resources/Assets"
+  (setopt extendedglob
+   cp -cR "$menu"/Assets/^diagram-*.png "$app/Contents/Resources/Assets/")
+  uv run --offline --quiet --no-project --with numpy==2.6.0 --with pillow==13.0.0 --with opencv-python-headless==5.1.0.95 \
+    python $root/tools/lobby-art/pictures.py $collection $menu/Content.json $app/Contents/Resources/Assets
+  zsh $root/tools/lobby-art/controllers.zsh $app/Contents/Resources
   # Only link files within this new bundle. Match every byte, skip symbolic links.
   python3 -I - $app/Contents/Resources/Assets <<'ASSETS'
 import os
@@ -153,6 +164,16 @@ cp $root/crates/hn-math/LICENSE-musl $app/Contents/Resources/Licences/hn-math-mu
 cp $root/crates/hn-win32/c/LICENSE $app/Contents/Resources/Licences/hn-win32-decanter.txt
 cp $root/crates/hn-input/NOTICE.md $app/Contents/Resources/Licences/hn-input-notice.txt
 cp $root/convert/LICENSE-decanter $app/Contents/Resources/Licences/converter-decanter.txt
+# Keep permission text beside the lobby wording. Reject empty or unsafe XML.
+usage() {
+  local sentence
+  sentence=$(sed -n "s/^pub const $1: .* = \"\(.*\)\";/\1/p" "$root/crates/hn-input/src/words.rs")
+  [[ -n $sentence && $sentence != *[\<\>\&]* ]] || { print -u2 "Missing or invalid permission text: $1"; return 1; }
+  print -r -- "$sentence"
+}
+bluetooth_usage=$(usage BT_USAGE)
+mic_usage=$(usage MIC_USAGE)
+speech_usage=$(usage SPEECH_USAGE)
 cat > $app/Contents/Info.plist <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -171,10 +192,15 @@ cat > $app/Contents/Info.plist <<PLIST
 <key>NSHighResolutionCapable</key><true/>
 <key>GCSupportsControllerUserInteraction</key><true/>
 <key>NSDesktopFolderUsageDescription</key><string>Halo reads the games in your Master Chief Collection on the Desktop.</string>
-<key>NSBluetoothAlwaysUsageDescription</key><string>Halo uses Bluetooth to find your controllers.</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>$bluetooth_usage</string>
+<key>NSMicrophoneUsageDescription</key><string>$mic_usage</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>$speech_usage</string>
 </dict></plist>
 PLIST
 plutil -lint -s $app/Contents/Info.plist
+for key in NSBluetoothAlwaysUsageDescription NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription; do
+  [[ -n $(plutil -extract "$key" raw -expect string "$app/Contents/Info.plist") ]] || { print -u2 "Missing $key"; exit 1; }
+done
 codesign --force --sign - $app
 codesign --verify --strict $app
 print "$app: version $version"

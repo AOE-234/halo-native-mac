@@ -1,12 +1,46 @@
 //! A match from the menu's side: the wait for the last one, what came back from it, and one that did not start.
 use super::*;
 
+pub(super) type Lists = (Vec<crate::Film>, crate::Creations, Vec<Progress>);
+fn read(places: &Places) -> Lists {
+    (places.films(ENGINES), places.creations(), places.progress())
+}
 impl Desk {
+    fn begin_scan(&mut self) {
+        if self.scan.is_some() {
+            self.scan_again = true;
+            return;
+        }
+        let places = self.places.clone();
+        self.scan = Some(std::thread::spawn(move || read(&places)));
+    }
+    pub(super) fn finish_scan(&mut self, wait: bool) {
+        while let Some(job) = &self.scan {
+            if !wait && !job.is_finished() {
+                return;
+            }
+            if let Some(task) = self.scan.take() {
+                match task.join() {
+                    Ok(lists) => self.apply_lists(lists),
+                    Err(_) => {
+                        self.front
+                            .room_mut()
+                            .flash("Couldn’t refresh saves and films.", 6.);
+                        self.changed = true;
+                    }
+                }
+            }
+            if std::mem::take(&mut self.scan_again) {
+                self.begin_scan();
+            }
+        }
+    }
+
     /// macOS asks something while a match opens, or that is over. The match goes on when somebody has answered.
     pub fn question_over_loading(&mut self, on: bool) {
         let room = self.front.room_mut();
         let words = match on {
-            true => "Your Mac is asking a question. Answer it with the mouse or keyboard.",
+            true => "Answer the popup on Mac.",
             false => "Loading…",
         };
         if room.in_game && !self.waiting && !room.stopping && room.busy_text != words {
@@ -18,8 +52,7 @@ impl Desk {
     pub fn wait_for_last(&mut self) {
         let room = self.front.room_mut();
         (room.in_game, room.show_menu) = (true, false);
-        room.busy_text =
-            "The last match is still finishing. This one starts right after it.".into();
+        room.busy_text = "Finishing last match…".into();
         (self.waiting, self.changed) = (true, true);
     }
     /// The wait is over: the match starts now, or nobody wants it any more. The menu is as it was before.
@@ -29,6 +62,7 @@ impl Desk {
         }
         let now = self.now;
         let room = self.front.room_mut();
+        room.connecting.launching = false;
         room.in_game = false;
         room.busy_text.clear();
         room.open(ScreenPage::Lobby);
@@ -43,10 +77,11 @@ impl Desk {
         if request.resume.is_none() {
             return Some(request);
         }
+        self.finish_scan(true);
         let mission = |p: &&Progress| p.game == request.game && Some(p.map) == request.map;
         let saved = self.front.room().progress.iter().find(mission).cloned();
         let on = saved
-            .ok_or_else(|| "That saved game is gone.".to_owned())
+            .ok_or_else(|| "Checkpoint not found.".to_owned())
             .and_then(|saved| request.going_on(&saved, &self.places));
         match on {
             Ok(request) => Some(request),
@@ -62,10 +97,20 @@ impl Desk {
     /// now. The players may be anywhere in the menu, so nothing else moves. `trouble`: it did not end well.
     pub fn last_match_ended(&mut self, trouble: Option<&str>, now: f64) {
         self.now = now;
-        let (films, creations) = (self.places.films(ENGINES), self.places.creations());
-        let progress = self.places.progress();
+        self.front.room_mut().now = now;
+        if let Some(words) = trouble {
+            self.front.room_mut().flash(words, 10.);
+            self.changed = true;
+            self.carry_out();
+        }
+        if self.writer.is_some() {
+            self.begin_scan()
+        } else {
+            self.apply_lists(read(&self.places));
+        }
+    }
+    fn apply_lists(&mut self, (films, creations, progress): Lists) {
         let room = self.front.room_mut();
-        room.now = now;
         let film = |room: &Room, zone| match zone {
             Zone::Film(i) => room.films.get(i).cloned(),
             _ => None,
@@ -90,8 +135,12 @@ impl Desk {
             let at = room.plan.layouts.iter().position(|l| l.file == file);
             room.cursor = at.unwrap_or(0);
         }
-        if let Some(words) = trouble {
-            room.flash(words, 10.);
+        if std::mem::take(&mut self.focus_checkpoint)
+            && room.page == ScreenPage::Lobby
+            && room.focus == Zone::Play
+            && room.chosen_checkpoint().is_some()
+        {
+            room.focus = Zone::Continue;
         }
         self.changed = true;
         self.carry_out();
@@ -101,14 +150,20 @@ impl Desk {
     /// order: the lobby has to give each player their own again.
     pub fn returned(&mut self, exit_code: i32, now: f64) -> Vec<Holder> {
         self.now = now;
+        self.reacquire();
         let left = self.places.take_left().unwrap_or_default();
-        let (films, creations) = (self.places.films(ENGINES), self.places.creations());
-        let progress = self.places.progress();
+        self.flush();
+        if self.writer.is_some() {
+            self.begin_scan();
+            self.focus_checkpoint = true;
+        } else {
+            self.apply_lists(read(&self.places));
+        }
         // What the players changed in the match is in the file by now. Ours is older, and would undo it.
         let (memory, _) = self.places.recall();
         let room = self.front.room_mut();
         room.now = now;
-        (room.films, room.progress) = (films, progress);
+        room.connecting.launching = false;
         (room.in_game, room.show_menu, room.stopping) = (false, false, false);
         room.busy_text.clear();
         if memory.selection.is_some() {
@@ -117,7 +172,6 @@ impl Desk {
             o.normalize();
             self.since.takes(o);
         }
-        room.plan.reload_creations(creations, None);
         room.open(ScreenPage::Lobby);
         room.focus = Zone::Play;
         room.played = exit_code == 0;
@@ -130,7 +184,7 @@ impl Desk {
             room.flash(words, 8.);
             keep(room, &self.places, self.set_up, &mut self.since);
         }
-        if room.chosen_checkpoint().is_some() {
+        if self.scan.is_none() && room.chosen_checkpoint().is_some() {
             room.focus = Zone::Continue;
         }
         self.name_seats(&left);
@@ -203,7 +257,7 @@ impl Desk {
         let seats = self.returned(0, now);
         let room = self.front.room_mut();
         room.played = false;
-        room.flash(format!("The match could not start. {words}"), 10.);
+        room.flash(format!("Couldn’t start match. {words}"), 10.);
         self.carry_out();
         seats
     }
@@ -214,28 +268,18 @@ impl Desk {
         room.played = false;
         if room.film {
             // Its map and rules are its own, not what is chosen here.
-            room.flash("Halo can’t play this film. Choose another one.", 10.);
+            room.flash("Can’t play this film.", 10.);
             self.carry_out();
             return seats;
         }
         let plan = &room.plan;
         let (rule, map) = (&plan.rule().name, &plan.level().name);
-        let layout = &plan.layout().name;
-        let own_layout = !plan.layout().file.is_empty();
-        let words = if plan.layouts.len() > 1 {
-            let original = own_layout && plan.layouts.iter().any(|l| l.file.is_empty());
-            let other = if original {
-                "Original"
-            } else {
-                "another layout"
-            };
-            format!(
-                "{rule} can’t be played with the “{layout}” layout. Choose {other} or another map."
-            )
-        } else if plan.maps.len() > 1 {
-            format!("{rule} can’t be played on {map}. Choose another map.")
+        // A refused Forge copy does not mean the original map is unplayable.
+        let layout = plan.layout();
+        let words = if layout.file.is_empty() {
+            format!("{rule} can’t run on {map}.")
         } else {
-            format!("{rule} can’t be played on {map}. Choose another variant.")
+            format!("{rule} can’t run on {map} · {}.", layout.name)
         };
         room.flash(words, 10.);
         self.carry_out();

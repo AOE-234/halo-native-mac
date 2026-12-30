@@ -21,14 +21,11 @@ pub enum ScreenPage {
     Opponents,
     Settings,
     Controls,
-    Map,
+    Keyboard,
     Match,
     Films,
-    Guide,
     /// How to connect a controller.
     Connect,
-    /// All controllers that were here before: a page behind that one.
-    Known,
     /// Who sits where is being chosen anew.
     ChangePlaces,
     /// The first start: what macOS is going to ask.
@@ -57,8 +54,6 @@ pub enum Zone {
     Close,
     Random,
     ToggleExtras,
-    Diagram,
-    Guide,
     Films,
     Film(usize),
     Seat(usize),
@@ -67,13 +62,14 @@ pub enum Zone {
     Connect,
     /// One of [`Method::ALL`].
     Method(usize),
-    BluetoothSettings,
-    /// The page that lists the controllers, and one of its lines: [`Connecting::known`].
-    KnownPads,
-    KnownPad(usize),
+    RetryXbox,
     /// Connect this very one, which is calling. Its place in the row may be another one's in the next moment.
     Caller(Spot),
     Tab(usize),
+    Name,
+    Key(crate::Key),
+    Inspect,
+    InspectSettings,
     Page(isize),
     Resume,
     Restart,
@@ -106,7 +102,7 @@ impl Shelf {
     pub fn name(self) -> &'static str {
         match self {
             Self::Recent => "Recent",
-            Self::Favourites => "Favourites",
+            Self::Favourites => "Favorites",
             Self::All => "All",
             Self::Forge => "Forge",
         }
@@ -122,19 +118,17 @@ pub enum Setting {
     FieldOfView,
     Volume,
     Sound,
-    MoreVariants,
     Restore,
     Quit,
 }
 impl Setting {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 8] = [
         Self::Resolution,
         Self::Graphics,
         Self::FrameRate,
         Self::FieldOfView,
         Self::Volume,
         Self::Sound,
-        Self::MoreVariants,
         Self::Restore,
         Self::Quit,
     ];
@@ -146,8 +140,7 @@ impl Setting {
             Self::FieldOfView => "Field of view",
             Self::Volume => "Volume",
             Self::Sound => "Sound",
-            Self::MoreVariants => "More variants",
-            Self::Restore => "Restore defaults",
+            Self::Restore => "Reset settings",
             Self::Quit => "Quit Halo",
         }
     }
@@ -205,7 +198,7 @@ struct Reorder {
     /// Said that it is over, and waiting for those who pressed nothing.
     ended: bool,
     /// Who sat where, with their settings, which go with them.
-    before: Vec<(Device, PadStyle)>,
+    before: Vec<(Device, PadStyle, Option<String>)>,
 }
 /// Whoever has pressed nothing by then stays where they are.
 const REORDER: f64 = 20.;
@@ -214,6 +207,7 @@ const REORDER: f64 = 20.;
 pub struct Room {
     pub plan: MatchPlan,
     pub party: Party,
+    pub(crate) cards: crate::ui::live::Cards,
     pub connecting: Connecting,
     pub page: ScreenPage,
     /// What is selected on the lobby.
@@ -222,13 +216,16 @@ pub struct Room {
     pub cursor: usize,
     pub shelf: Shelf,
     pub seat: usize,
+    pub names: crate::Names,
+    pub typing: Option<crate::Typing>,
+    pub(crate) inspection: Option<crate::inspect::Inspection>,
+    pub(crate) vibration: [f64; 4],
     /// Every game's saved films, newest first: [`Places::films`].
     pub films: Vec<Film>,
     /// The missions to go on with, newest first: [`Places::progress`].
     pub progress: Vec<Progress>,
     pub notice: String,
     pub notice_until: f64,
-    pub look_at_diagram: bool,
     pub in_game: bool,
     pub stopping: bool,
     pub show_menu: bool,
@@ -287,10 +284,15 @@ fn on(enabled: bool) -> String {
     if enabled { "On" } else { "Off" }.into()
 }
 
+fn drift_step(dead_zone: i32) -> i32 {
+    (dead_zone.clamp(0, 30) + 9) / 10
+}
+
 impl Room {
     pub fn new(plan: MatchPlan) -> Self {
         Self {
             plan,
+            cards: Default::default(),
             party: Party::new(),
             connecting: Connecting::default(),
             page: ScreenPage::Lobby,
@@ -298,11 +300,14 @@ impl Room {
             cursor: 0,
             shelf: Shelf::All,
             seat: 0,
+            names: Default::default(),
+            typing: None,
+            inspection: None,
+            vibration: [0.; 4],
             films: vec![],
             progress: vec![],
             notice: String::new(),
             notice_until: 0.,
-            look_at_diagram: false,
             in_game: false,
             stopping: false,
             show_menu: false,
@@ -380,7 +385,7 @@ impl Room {
         self.hover = None;
         self.commands.push(Command::Refresh);
     }
-    /// The lobby from top to bottom, each row from left to right.
+    /// The selectable groups. The match fields form a vertical stack beside the cards.
     pub fn rows(&self) -> [Vec<Zone>; 4] {
         let fields = self.plan.fields();
         let map = self.plan.map_field();
@@ -396,15 +401,18 @@ impl Room {
                 main.push(Zone::Field(field))
             }
         }
-        main.push(Zone::More);
-        let mut foot = vec![];
-        if self.party.seats.len() > 1 {
-            foot.push(Zone::ChangePlaces)
+        if self.party.seats.len() > 1 || fields.iter().any(|&f| f != map && f != MatchField::Mode) {
+            main.push(Zone::More);
         }
+        let mut foot = vec![];
+
         if self.game_films().next().is_some() {
             foot.push(Zone::Films)
         }
-        foot.extend([Zone::Guide, Zone::Controls, Zone::Settings]);
+        if self.party.seats.len() < 4 || self.party.missing().is_some() {
+            foot.push(Zone::Connect);
+        }
+        foot.extend([Zone::Inspect, Zone::Settings]);
         [
             vec![Zone::Game(self.plan.game_id)],
             main,
@@ -431,6 +439,7 @@ impl Room {
         match self.page {
             ScreenPage::Chooser(field) if self.is_grid(field) => COLUMNS,
             ScreenPage::Chooser(MatchField::Skulls) => SKULL_COLUMNS,
+            ScreenPage::Chooser(MatchField::Mode) => COLUMNS,
             _ => 1,
         }
     }
@@ -451,6 +460,15 @@ impl Room {
             Shelf::Forge => self.plan.forge_maps(),
         }
     }
+    fn map_actions(&self) -> Vec<Zone> {
+        let maps = self.shown_maps();
+        let surprise = self.shelf == Shelf::All && maps.len() > 1;
+        surprise
+            .then_some(Zone::Random)
+            .into_iter()
+            .chain(maps.into_iter().map(Zone::Choice))
+            .collect()
+    }
     /// The chosen game's films, with their place in [`Self::films`].
     pub fn game_films(&self) -> impl Iterator<Item = (usize, &Film)> {
         let game = &self.plan.game().id;
@@ -470,7 +488,7 @@ impl Room {
         places: &Places,
         screen: Screen,
     ) -> Result<LaunchRequest, String> {
-        let saved = self.resumable().ok_or("That saved game is gone.")?.clone();
+        let saved = self.resumable().ok_or("Checkpoint not found.")?.clone();
         if !self.plan.choose_saved(&saved) {
             return Err("This collection does not have that mission.".into());
         }
@@ -494,7 +512,13 @@ impl Room {
         Ok(self.with_names(request))
     }
     fn with_names(&self, mut request: LaunchRequest) -> LaunchRequest {
-        for (player, seat) in request.players.iter_mut().zip(&self.party.seats) {
+        for (i, (player, seat)) in request
+            .players
+            .iter_mut()
+            .zip(&self.party.seats)
+            .enumerate()
+        {
+            player.called.clone_from(&self.names[i]);
             player.name.clone_from(&seat.device.name);
             (player.twin, player.kind) = (seat.device.twin, seat.device.kind);
             player.ids.clone_from(&seat.device.ids);
@@ -539,61 +563,36 @@ impl Room {
             .filter(|p| !self.party.seats.iter().any(|s| s.device.place == p.place))
             .collect()
     }
-    pub fn guide_pad(&self) -> Option<&Device> {
-        self.party
-            .seats
-            .get(self.seat)
-            .filter(|s| s.online)
-            .map(|s| &s.device)
-            .or_else(|| self.live_pad())
-    }
     /// The left trigger of the player whose controls are open, and what else gives a click of the right stick there.
     fn stand_in(&self) -> (Button, Option<String>) {
         let trigger = match self.plan.options.pads[self.seat.min(3)].swap_shoulders {
             false => Button::LeftTrigger,
             true => Button::LeftShoulder,
         };
-        let pad = self.guide_pad();
+        let pad = self.party.seats.get(self.seat).map(|s| &s.device);
         let click = pad.and_then(|d| d.stand_in(Button::RightStick, trigger));
         (trigger, click)
     }
     pub fn scope_tip(&self) -> String {
         let profile = &self.plan.options.pads[self.seat.min(3)];
-        let pad = self.guide_pad();
+        let pad = self.party.seats.get(self.seat).map(|s| &s.device);
         if pad.is_some_and(Device::is_half) {
-            return "Halo needs both Joy-Cons. Connect the other half too.".into();
+            return "Halo needs both Joy-Cons".into();
         }
-        let (button, other_way) = self.stand_in();
-        let usual = match button {
-            Button::LeftShoulder => "LB",
-            _ => "LT",
-        };
-        let trigger = pad.and_then(|d| d.printed(button)).unwrap_or(usual);
-        let left_action = if matches!(
-            self.plan.game().id.as_str(),
-            "halo2" | "groundhog" | "halo3"
-        ) {
-            "grenades or the left gun"
+        let (trigger, other) = self.stand_in();
+        let left = pad
+            .and_then(|d| d.printed(trigger))
+            .unwrap_or(if profile.swap_shoulders { "LB" } else { "LT" });
+        let stick = other
+            .as_deref()
+            .or_else(|| pad.and_then(|d| d.printed(Button::RightStick)))
+            .unwrap_or("Right stick");
+        let (scope, grenade) = if profile.classic_scope {
+            (stick, left)
         } else {
-            "grenades"
+            (left, stick)
         };
-        let click = match &other_way {
-            Some(_) => format!("Hold D-pad left, then press {trigger},"),
-            None => "Right stick click".into(),
-        };
-        let mut tip = if profile.classic_scope {
-            format!("{click} to scope. {trigger} for {left_action}.")
-        } else {
-            format!(
-                "Hold {trigger} to scope. With a sniper rifle, D-pad up zooms in more. {click} for {left_action}."
-            )
-        };
-        if other_way.is_some() {
-            tip += " Do the same with down to crouch, or right for scores.";
-        } else if pad.is_some_and(|d| d.kind() == hn_input::Kind::Generic) {
-            tip += &format!(" No stick clicks? Hold D-pad left, then press {trigger}.");
-        }
-        tip
+        format!("Scope: {scope} · Grenade: {grenade}")
     }
     pub fn control_count(&self) -> usize {
         if !self.in_game && self.seat < self.party.seats.len() {
@@ -609,39 +608,37 @@ impl Room {
         }
         match self.page {
             ScreenPage::Lobby => self.main_nav(),
+            ScreenPage::Connect if self.listening() => self.main_nav(),
             ScreenPage::More => {
                 let fields = self.more_fields().into_iter().map(Zone::Field);
-                fields.chain([Zone::Diagram]).collect()
+                (self.party.seats.len() > 1)
+                    .then_some(Zone::ChangePlaces)
+                    .into_iter()
+                    .chain(fields)
+                    .collect()
             }
             ScreenPage::Opponents => (0..self.ai_modes().len()).map(Zone::Opponent).collect(),
             ScreenPage::Settings => (0..Setting::ALL.len()).map(Zone::Row).collect(),
-            ScreenPage::Controls => (0..self.control_count()).map(Zone::Row).collect(),
-            ScreenPage::Films => self.game_films().map(|(i, _)| Zone::Film(i)).collect(),
-            ScreenPage::Chooser(field) if self.is_grid(field) => {
-                self.shown_maps().into_iter().map(Zone::Choice).collect()
+            ScreenPage::Controls if self.inspection.is_some() => vec![],
+            ScreenPage::Controls => {
+                let mut rows: Vec<_> = (0..self.control_count()).map(Zone::Row).collect();
+                if rows.len() == 8 {
+                    rows.insert(3, Zone::Name)
+                }
+                rows
             }
+            ScreenPage::Keyboard => self
+                .typing
+                .iter()
+                .flat_map(crate::Typing::keys)
+                .map(|k| Zone::Key(k.key))
+                .collect(),
+            ScreenPage::Films => self.game_films().map(|(i, _)| Zone::Film(i)).collect(),
+            ScreenPage::Chooser(field) if self.is_grid(field) => self.map_actions(),
             ScreenPage::Chooser(field) => (0..self.plan.choices(field).len())
                 .map(Zone::Choice)
                 .collect(),
-            ScreenPage::Map => vec![Zone::Diagram],
-            ScreenPage::Guide if self.in_game && self.party.missing().is_none() => {
-                vec![Zone::Resume, Zone::Close]
-            }
-            ScreenPage::Guide if self.in_game => vec![Zone::Close],
-            ScreenPage::Guide if self.party.ready() => vec![Zone::Close, Zone::Connect],
-            ScreenPage::Guide => vec![Zone::Connect, Zone::Controls],
             ScreenPage::Connect => self.connect_actions(),
-            ScreenPage::Known => {
-                let lines = 0..self.connecting.known().len();
-                let all: Vec<_> = lines.map(Zone::KnownPad).collect();
-                // Even an empty page has a button.
-                if all.is_empty() {
-                    vec![Zone::Close]
-                } else {
-                    all
-                }
-            }
-            // The confirm button takes a seat here, as on a first join. A second press must not end it for the others.
             ScreenPage::ChangePlaces => vec![],
             ScreenPage::Setup => {
                 let mut all = vec![Zone::SetUp];
@@ -657,25 +654,24 @@ impl Room {
         let mut items = vec![
             (
                 match self.party.missing() {
-                    Some(i) => format!("Continue without Player {}", i + 1),
+                    Some(i) => format!("Play without P{}", i + 1),
                     None => "Resume".into(),
                 },
                 Zone::Resume,
             ),
             ("Volume".into(), Zone::Volume),
-            ("My controls".into(), Zone::Controls),
-            ("How to play".into(), Zone::Guide),
+            ("Controls".into(), Zone::Controls),
         ];
         if self.plan.mode().id == "forge" && !self.film {
             let name = match self.saving_map {
                 true => "Saving map…",
-                false => "Save a map copy",
+                false => "Save map",
             };
             items.push((name.into(), Zone::SaveMap))
         }
         items.extend([
             ("Restart match".into(), Zone::Restart),
-            ("Return to lobby".into(), Zone::Finish),
+            ("Back to lobby".into(), Zone::Finish),
         ]);
         items
     }
@@ -709,7 +705,8 @@ impl Room {
     /// Something on the page moves by itself, so it has to be painted again and again.
     pub fn is_moving(&self) -> bool {
         let leaving = (0..4).any(|i| self.party.leave_fraction(i, self.now) > 0.);
-        self.holding.is_some()
+        self.inspection_moving()
+            || self.holding.is_some()
             || leaving
             || self.reorder.is_some()
             || self.starting
@@ -719,7 +716,7 @@ impl Room {
     /// What the confirm button does now. It is what the page shows in gold.
     pub fn current(&self) -> Option<Zone> {
         let actions = self.actions();
-        if self.page == ScreenPage::Lobby {
+        if self.page == ScreenPage::Lobby || self.listening() {
             let focus = match self.focus {
                 Zone::Game(_) => Zone::Game(self.plan.game_id),
                 other => other,
@@ -734,31 +731,23 @@ impl Room {
         match setting {
             Setting::Resolution => Options::RESOLUTIONS[o.resolution].into(),
             Setting::Graphics => Options::QUALITY_NAMES[o.quality].into(),
-            Setting::FrameRate => o
-                .fps
-                .map_or_else(|| "Automatic".into(), |n| format!("{n} fps")),
+            Setting::FrameRate => o.fps.map_or_else(|| "Auto".into(), |n| format!("{n} fps")),
             Setting::FieldOfView => format!("{}°", o.fov),
             Setting::Volume => crate::volume_words(o.volume),
-            Setting::Sound => if o.speakers {
-                "Mac’s speakers"
-            } else {
-                "Automatic"
-            }
-            .into(),
-            Setting::MoreVariants => if o.more { "All installed" } else { "Standard" }.into(),
+            Setting::Sound => if o.speakers { "Mac speakers" } else { "Auto" }.into(),
             Setting::Restore | Setting::Quit => String::new(),
         }
     }
     pub fn pad_labels(&self) -> [&'static str; 8] {
         [
-            "Look sensitivity",
+            "Aim speed",
             "Invert look",
+            "Scope",
             "Vibration",
+            "Swap triggers / bumpers",
             "Swap sticks",
-            "Swap triggers and bumpers",
-            "Extra dead zone",
-            "Scope button",
-            "Remove player",
+            "Stick drift fix",
+            "Leave",
         ]
     }
     pub fn pad_values(&self) -> [String; 8] {
@@ -766,25 +755,20 @@ impl Room {
         let scope = match (o.classic_scope, o.swap_shoulders) {
             (true, _) => {
                 let other_way = self.stand_in().1;
-                other_way.unwrap_or_else(|| "Click right stick".into())
+                other_way.unwrap_or_else(|| "Right stick".into())
             }
             (false, true) => "Left bumper".into(),
             (false, false) => "Left trigger".into(),
         };
-        let leave = if self.seat < self.party.seats.len() {
-            "Leave"
-        } else {
-            "Empty"
-        };
         [
             format!("{}%", o.sensitivity),
             on(o.invert),
-            on(o.vibration),
-            on(o.swap_sticks),
-            on(o.swap_shoulders),
-            format!("{}%", o.dead_zone),
             scope,
-            leave.into(),
+            on(o.vibration),
+            on(o.swap_shoulders),
+            on(o.swap_sticks),
+            ["Off", "Low", "Medium", "High"][drift_step(o.dead_zone) as usize].into(),
+            String::new(),
         ]
     }
     pub fn flash(&mut self, text: impl Into<String>, duration: f64) {
@@ -794,16 +778,27 @@ impl Room {
     }
     pub fn open(&mut self, next: ScreenPage) {
         self.hover = None;
-        // The list behind the guide needs what the guide hears.
-        if self.connecting.guide.is_open()
-            && !matches!(next, ScreenPage::Connect | ScreenPage::Known)
-        {
+        if self.connecting.guide.is_open() && !matches!(next, ScreenPage::Connect) {
             self.guide_event(Event::Close);
         }
         if matches!(self.page, ScreenPage::Lobby | ScreenPage::More) {
             self.opener = self.page
         }
         (self.holding, self.starting) = (None, false);
+        if !matches!(next, ScreenPage::Controls | ScreenPage::Keyboard) {
+            self.inspection = None;
+        }
+        if !matches!(
+            next,
+            ScreenPage::Lobby | ScreenPage::Controls | ScreenPage::Connect
+        ) && !self.finish_pairing_on(next)
+            && let Some(stop) = self.connecting.stop()
+        {
+            self.commands.push(Command::Controllers(stop));
+        }
+        if next != ScreenPage::Keyboard {
+            self.typing = None;
+        }
         self.page = next;
         self.cursor = match next {
             ScreenPage::Chooser(field) if self.is_grid(field) => {
@@ -814,15 +809,14 @@ impl Room {
                 } else {
                     Shelf::All
                 };
-                let shown = self.shown_maps();
-                shown.iter().position(|&i| i == chosen).unwrap_or(0)
+                self.map_actions()
+                    .iter()
+                    .position(|z| *z == Zone::Choice(chosen))
+                    .unwrap_or(0)
             }
             ScreenPage::Chooser(field) => self.plan.selected(field),
             _ => 0,
         };
-        if matches!(next, ScreenPage::Map | ScreenPage::Chooser(MatchField::Map)) {
-            self.look_at_diagram = false
-        }
         self.commands.push(Command::Refresh);
     }
     pub fn back(&mut self) {
@@ -842,16 +836,11 @@ impl Room {
                 self.commands.push(Command::Refresh)
             }
             ScreenPage::ChangePlaces => self.end_reorder(),
+            ScreenPage::Keyboard => self.back_from_keys(),
             ScreenPage::Setup => self.act(Zone::SetUp),
             ScreenPage::Chooser(field) => self.leave_chooser(field),
-            ScreenPage::Map => self.open(self.opener),
             // From the steps to the choice of a kind first.
             ScreenPage::Connect if self.guide_method().is_some() => self.guide_event(Event::Back),
-            ScreenPage::Known => {
-                self.act(Zone::Connect);
-                let mut all = self.actions().into_iter();
-                self.cursor = all.position(|z| z == Zone::KnownPads).unwrap_or(0);
-            }
             _ => {
                 self.open(ScreenPage::Lobby);
                 self.commands.push(Command::Save)
@@ -863,7 +852,7 @@ impl Room {
             return;
         }
         match self.page {
-            ScreenPage::Guide | ScreenPage::More if !self.in_game => {
+            ScreenPage::More if !self.in_game => {
                 self.open(ScreenPage::Lobby);
                 if self.party.ready() {
                     self.request_play()
@@ -871,6 +860,7 @@ impl Room {
             }
             ScreenPage::Opponents | ScreenPage::Films => self.activate_current(),
             ScreenPage::ChangePlaces => {}
+            ScreenPage::Keyboard => self.press_key(crate::Key::Done),
             _ if self.in_game && self.show_menu => self.commands.push(Command::Resume),
             _ if self.in_game => {
                 self.seat = owner.min(3);
@@ -949,13 +939,10 @@ impl Room {
             return;
         }
         if let Some(i) = self.party.missing() {
-            let words = format!(
-                "Turn on Player {}’s controller, or remove the player.",
-                i + 1
-            );
+            let words = format!("Turn P{} back on, or remove.", i + 1);
             self.flash(words, 4.);
         } else if !self.party.ready() {
-            self.flash("Press A or × on your controller to join first.", 4.);
+            self.flash("Press a button to join.", 4.);
         } else if !self.party.settled(self.now) {
             // Somebody has joined this moment, and others may be about to.
             self.starting = true;
@@ -973,6 +960,7 @@ impl Room {
 
     /// What happens because time goes by. Call it every tick, after [`Self::accept`], with [`Self::now`] set.
     pub fn tick(&mut self) {
+        self.tick_inspection();
         self.party.may_leave = self.page == ScreenPage::Lobby && !self.in_game;
         if let Some(h) = self.holding {
             if h.zone == Zone::Resume && h.without != self.empty_seats() {
@@ -980,7 +968,7 @@ impl Room {
                 self.holding = None;
             } else if self.current() != Some(h.zone) || !self.party.confirms(h.player) {
                 self.holding = None;
-                self.flash("Keep the button down to do that.", 2.);
+                self.flash("Hold button to confirm.", 2.);
             } else if self.now - h.since >= HOLD {
                 self.holding = None;
                 self.act(h.zone);
@@ -1023,7 +1011,7 @@ impl Room {
                 self.warned[i] &= charge.percent <= 20 && !charge.charging;
             } else if !self.warned[i] {
                 self.warned[i] = true;
-                let words = format!("Player {}’s controller is low: {}%.", i + 1, charge.percent);
+                let words = format!("P{} low battery ({}%).", i + 1, charge.percent);
                 self.flash(words, 6.);
             }
         }
@@ -1042,6 +1030,7 @@ impl Room {
     fn settings_follow(&mut self, i: usize, left: usize) {
         if let Some(pads) = self.plan.options.pads.get_mut(i..=left) {
             pads.rotate_left(1);
+            self.names[i..=left].rotate_left(1);
         }
     }
 
@@ -1051,7 +1040,11 @@ impl Room {
         }
         let styles = self.plan.options.pads.iter().cloned();
         let seats = self.party.seats.iter().map(|s| s.device.clone());
-        let before = seats.zip(styles).collect();
+        let before = seats
+            .zip(styles)
+            .zip(self.names.iter().cloned())
+            .map(|((d, s), n)| (d, s, n))
+            .collect();
         self.open(ScreenPage::ChangePlaces);
         self.reorder = Some(Reorder {
             since: self.now,
@@ -1097,14 +1090,15 @@ impl Room {
         // Each player's settings go with their controller.
         let same = |a: &Device, b: &Device| a.name == b.name && a.twin == b.twin;
         for (i, seat) in self.party.seats.iter().enumerate() {
-            let own = before.iter().find(|(d, _)| same(d, &seat.device));
-            if let (Some((_, style)), Some(to)) = (own, self.plan.options.pads.get_mut(i)) {
-                to.clone_from(style)
+            let own = before.iter().find(|(d, ..)| same(d, &seat.device));
+            if let (Some((_, style, name)), Some(to)) = (own, self.plan.options.pads.get_mut(i)) {
+                to.clone_from(style);
+                self.names[i].clone_from(name);
             }
         }
         self.open(ScreenPage::Lobby);
         self.focus = Zone::Play;
-        self.flash("Everybody has their place.", 2.5);
+        self.flash("Seats updated.", 2.5);
         self.commands.push(Command::Save);
     }
 
@@ -1130,6 +1124,11 @@ impl Room {
     /// gesture per poll so simultaneous presses cannot skip screens.
     pub fn accept(&mut self, events: impl AsRef<[InputAction]>) {
         use InputAction::*;
+        if !self.in_game {
+            self.cards
+                .observe(&self.party, self.now, &self.connecting.pending);
+            self.cards.names.clone_from(&self.names);
+        }
         if !self.in_game
             && events
                 .as_ref()
@@ -1156,26 +1155,21 @@ impl Room {
                         self.notice_until = 0.;
                         self.commands.push(Command::Refresh);
                     } else {
-                        self.flash(
-                            format!("Player {}’s controller is gone. Turn it on, or press A or × on another one.", i + 1),
-                            7.,
-                        );
+                        self.flash(format!("P{} disconnected. Turn back on.", i + 1), 7.);
                     }
                 }
-                Recover(i) => self.flash(format!("Player {} reconnected.", i + 1), 2.),
+                Recover(i) => self.flash(format!("P{} connected.", i + 1), 2.),
                 Join(i) => {
                     self.notice_until = 0.;
+                    self.vibrate(i);
                     if let Some(s) = self.party.seats.get(i) {
                         self.last_input_pad = Some(s.device.clone());
                         let half = s.device.is_half();
-                        if self.page == ScreenPage::Guide {
-                            self.seat = i
-                        }
                         if self.page == ScreenPage::Setup {
                             self.act(Zone::SetUp)
                         }
                         if half {
-                            self.flash("Halo needs both Joy-Cons. Connect the other half too.", 8.)
+                            self.flash("Halo needs both Joy-Cons", 8.)
                         }
                     }
                     self.commands.push(Command::Refresh);
@@ -1194,37 +1188,50 @@ impl Room {
                 _ if pressed => continue,
                 action => {
                     let who = match action {
-                        Menu(i) | Back(i) | Select(i) | West(i) | North(i) => Some(i),
+                        Menu(i) | Back(i) | Select(i) | West(i) | North(i) | Stick(i) => Some(i),
                         _ => self.party.mover(),
                     };
-                    if self.is_for_the_game(action, who) {
+                    if self.is_for_the_game(action, who)
+                        || self.is_not_typing(who)
+                        || self.inspection_consumes(action, who)
+                    {
                         continue;
                     }
                     if let Some(s) = who.and_then(|i| self.party.seats.get(i)) {
                         self.last_input_pad = Some(s.device.clone());
                     }
+                    if self.page == ScreenPage::Connect
+                        && self.connecting.welcoming()
+                        && !matches!(action, Back(_) | Menu(_))
+                    {
+                        self.guide_event(Event::Back);
+                    }
                     match action {
                         Menu(i) => self.menu(i),
+                        Stick(_) if self.page == ScreenPage::Lobby => self.act(Zone::Connect),
+                        Stick(_) if self.page == ScreenPage::Keyboard => {
+                            self.press_key(crate::Key::Microphone)
+                        }
+                        Stick(_) => continue,
                         Players if self.page == ScreenPage::Lobby => self.focus_players(),
                         Players => continue,
                         Select(i) => self.confirm(i),
                         West(_) => match self.page {
-                            ScreenPage::Lobby => self.act(Zone::Random),
-                            ScreenPage::Chooser(MatchField::Rule | MatchField::Layout) => {
-                                self.act(Zone::ToggleExtras)
-                            }
-                            ScreenPage::Chooser(field) if self.is_grid(field) => {
-                                self.act(Zone::Random)
-                            }
-                            ScreenPage::Map => self.act(Zone::Diagram),
+                            ScreenPage::Lobby => continue,
+                            ScreenPage::Chooser(
+                                field @ (MatchField::Rule | MatchField::Layout),
+                            ) if !self.is_grid(field) => self.act(Zone::ToggleExtras),
+                            ScreenPage::Keyboard => self.press_key(crate::Key::Shift),
                             _ => {}
                         },
                         North(i) => match self.page {
-                            ScreenPage::Lobby | ScreenPage::Match => {
+                            ScreenPage::Lobby => continue,
+                            ScreenPage::Match => {
                                 self.seat = i.min(3);
                                 self.open(ScreenPage::Controls)
                             }
                             ScreenPage::Chooser(_) => self.act(Zone::Favourite),
+                            ScreenPage::Keyboard => self.press_key(crate::Key::Space),
                             _ => {}
                         },
                         Back(_) => {
@@ -1238,20 +1245,24 @@ impl Room {
                                 (self.played, self.starting) = (false, false);
                                 self.commands.push(Command::Refresh)
                             }
-                            ScreenPage::Guide => self.step_guide(delta),
+                            ScreenPage::Keyboard => self.press_key(if delta < 0 {
+                                crate::Key::Left
+                            } else {
+                                crate::Key::Right
+                            }),
                             ScreenPage::Connect => {
                                 self.guide_event(Event::Turn(delta));
                                 self.cursor_on_method();
                             }
                             ScreenPage::Controls => {
                                 self.seat = cycle(self.seat, delta, 4);
-                                self.cursor = self.cursor.min(self.control_count() - 1);
+                                self.cursor = self.cursor.min(self.actions().len() - 1);
                                 self.commands.push(Command::Refresh);
                             }
                             ScreenPage::Chooser(field) if self.is_grid(field) => {
                                 self.step_shelf(delta)
                             }
-                            ScreenPage::Films | ScreenPage::Known | ScreenPage::Chooser(_) => {
+                            ScreenPage::Films | ScreenPage::Chooser(_) => {
                                 self.move_by(0, delta.saturating_mul(PAGE))
                             }
                             _ => {}
@@ -1294,17 +1305,13 @@ impl Room {
     fn leave_chooser(&mut self, field: MatchField) {
         self.open(self.opener);
         if self.page == ScreenPage::More {
-            let mut fields = self.more_fields().into_iter();
-            self.cursor = fields.position(|f| f == field).unwrap_or(0);
+            self.cursor_on(Zone::Field(field));
         }
         self.commands.push(Command::Save);
     }
-    pub fn step_guide(&mut self, delta: isize) {
-        let count = self.party.seats.len();
-        if count > 1 {
-            self.seat = cycle(self.seat, delta, count)
-        }
-        self.commands.push(Command::Refresh);
+    fn cursor_on(&mut self, zone: Zone) {
+        let mut all = self.actions().into_iter();
+        self.cursor = all.position(|z| z == zone).unwrap_or(0);
     }
     fn cursor_on_method(&mut self) {
         let method = self.guide_method();
@@ -1316,6 +1323,26 @@ impl Room {
     fn move_row(&mut self, y: isize) {
         let rows = self.rows();
         let current = self.current().unwrap_or(Zone::Play);
+        // Follow the left column from the covers through the large mode and
+        // map tiles to Play. Games without a mode or map skip just that tile.
+        let mut stack = vec![rows[0][0]];
+        for field in [MatchField::Mode, self.plan.map_field()] {
+            let tile = Zone::Field(field);
+            if rows[1].contains(&tile) {
+                stack.push(tile);
+            }
+        }
+        stack.push(Zone::Play);
+        if let Some(i) = stack.iter().position(|z| *z == current)
+            && let Some(next) = i.checked_add_signed(y.signum()).and_then(|j| stack.get(j))
+        {
+            self.focus = *next;
+            return;
+        }
+        if y < 0 && rows[1].contains(&current) {
+            self.focus = stack[stack.len() - 2];
+            return;
+        }
         let place = rows.iter().enumerate().find_map(|(row, zones)| {
             let column = zones.iter().position(|z| *z == current)?;
             Some((row, column))
@@ -1323,8 +1350,7 @@ impl Room {
         let (row, column) = place.unwrap_or((1, 0));
         let next = cycle(row, y.signum(), rows.len());
         let (from, to) = (rows[row].len(), rows[next].len());
-        // The first main button is the one that starts the game.
-        let column = if row == 0 { 0 } else { column * to / from };
+        let column = if next == 1 { 0 } else { column * to / from };
         self.focus = rows[next][column];
     }
     pub fn move_by(&mut self, x: isize, y: isize) {
@@ -1343,8 +1369,13 @@ impl Room {
                     self.plan.step_game(x);
                     self.played = false
                 }
+                Some(Zone::Field(f)) => {
+                    let lower = f != MatchField::Mode && self.party.latest.len() > 2;
+                    self.focus = Zone::Seat(usize::from(lower) * 2 + usize::from(x < 0));
+                }
                 Some(zone) => {
-                    let rows = self.rows();
+                    let mut rows = self.rows();
+                    rows[1].retain(|z| !matches!(z, Zone::Field(_)));
                     let row = rows.iter().find(|row| row.contains(&zone));
                     if let Some(row) = row {
                         let at = row.iter().position(|z| *z == zone).unwrap_or(0);
@@ -1353,6 +1384,7 @@ impl Room {
                 }
                 None => {}
             },
+            ScreenPage::Keyboard => self.move_on_keys(x, y),
             _ if columns > 1 => {
                 let step = x + y.signum() * columns as isize;
                 let next = self.cursor.saturating_add_signed(step);
@@ -1374,20 +1406,20 @@ impl Room {
                     self.plan.step(field, x)
                 }
             }
-            ScreenPage::Settings | ScreenPage::Controls => self.adjust(self.cursor, x, false),
-            ScreenPage::Films | ScreenPage::Known | ScreenPage::Chooser(_) => {
+            ScreenPage::Settings | ScreenPage::Controls => {
+                if let Some(Zone::Row(i)) = current {
+                    self.adjust(i, x, false)
+                }
+            }
+            ScreenPage::Films | ScreenPage::Chooser(_) => {
                 self.cursor = self
                     .cursor
                     .saturating_add_signed(x.saturating_mul(PAGE))
                     .min(count - 1)
             }
-            ScreenPage::Map => {
-                self.plan.step(self.plan.map_field(), x);
-                self.look_at_diagram = false;
-            }
             ScreenPage::Match if current == Some(Zone::Volume) => self.louder(x),
             ScreenPage::Match | ScreenPage::ChangePlaces => {}
-            ScreenPage::Opponents | ScreenPage::Connect | ScreenPage::Guide | ScreenPage::Setup => {
+            ScreenPage::Opponents | ScreenPage::Connect | ScreenPage::Setup => {
                 self.cursor = cycle(self.cursor, x, count)
             }
         }
@@ -1450,8 +1482,7 @@ impl Room {
             }
             Next(f, d) => {
                 self.plan.step(f, d);
-                let at = self.more_fields().iter().position(|m| *m == f);
-                self.cursor = at.unwrap_or(self.cursor)
+                self.cursor_on(Zone::Field(f));
             }
             Choice(i) => {
                 if let ScreenPage::Chooser(f) = self.page {
@@ -1477,8 +1508,11 @@ impl Room {
                 if self.shelves().contains(&shelf) {
                     (self.shelf, self.cursor) = (shelf, 0);
                     let chosen = self.plan.selected(self.plan.map_field());
-                    let mut shown = self.shown_maps().into_iter();
-                    self.cursor = shown.position(|i| i == chosen).unwrap_or(0);
+                    self.cursor = self
+                        .map_actions()
+                        .iter()
+                        .position(|z| *z == Zone::Choice(chosen))
+                        .unwrap_or(0);
                 }
             }
             Favourite => {
@@ -1510,24 +1544,12 @@ impl Room {
                 }
             }
             AskBluetooth => self.commands.push(Command::Controllers(Effect::Listen)),
-            KnownPads => {
-                if self.page == ScreenPage::Connect {
-                    self.open(ScreenPage::Known)
-                }
-            }
-            KnownPad(i) => self.choose_known(i),
             Caller(spot) => self.choose_caller(spot),
             Volume => self.louder(1),
             Louder(d) => {
                 let at = self.actions().iter().position(|z| *z == Volume);
                 self.cursor = at.unwrap_or(self.cursor);
                 self.louder(d)
-            }
-            Guide => {
-                if !self.in_game {
-                    self.seat = self.last_player().unwrap_or(0)
-                }
-                self.open(ScreenPage::Guide);
             }
             Close => self.back(),
             Films => {
@@ -1540,10 +1562,20 @@ impl Room {
                 } else if self.party.ready() {
                     self.commands.push(Command::Watch(i))
                 } else {
-                    self.flash("Join with a controller to watch a film.", 4.)
+                    self.flash("Join with a controller first.", 4.)
                 }
             }
             Settings => self.open(ScreenPage::Settings),
+            Name if self.page == ScreenPage::Controls => {
+                self.open_keyboard(self.last_player().filter(|_| !self.keys))
+            }
+            Key(key) if self.page == ScreenPage::Keyboard => {
+                self.cursor_on(value);
+                self.press_key(key);
+            }
+            Key(_) | Name => {}
+            Inspect => self.inspect(self.last_player().unwrap_or(0)),
+            InspectSettings => self.show_inspection_settings(),
             Controls => {
                 if self.page == ScreenPage::Lobby {
                     self.seat = self.last_player().unwrap_or(0)
@@ -1551,11 +1583,11 @@ impl Room {
                 self.open(ScreenPage::Controls)
             }
             Row(i) => {
-                self.cursor = i;
+                self.cursor_on(Row(i));
                 self.adjust(i, 1, true);
             }
             Adjust(i, d) => {
-                self.cursor = i;
+                self.cursor_on(Row(i));
                 self.adjust(i, d, false)
             }
             ToggleExtras => {
@@ -1567,8 +1599,17 @@ impl Room {
             }
             Seat(i) => {
                 if i < self.party.seats.len() {
-                    self.seat = i;
-                    self.open(ScreenPage::Controls)
+                    self.inspect(i)
+                } else if let Some(pending) = self.cards.pending(i)
+                    && pending.step == crate::XboxStep::Failed
+                {
+                    if let Some(spot) = pending.spot {
+                        self.connecting.finder.choose(spot);
+                    } else {
+                        self.act(Connect);
+                        self.guide_event(Event::Choose(hn_input::pairing::Method::Xbox));
+                        self.cursor_on_method();
+                    }
                 } else {
                     self.act(Connect)
                 }
@@ -1585,18 +1626,32 @@ impl Room {
                 {
                     self.cursor = i;
                     self.guide_event(Event::Choose(method));
+                    self.cursor_on_method();
                 }
             }
-            BluetoothSettings => self.guide_event(Event::Settings),
+            RetryXbox => {
+                if self.connecting.waits(self.now) == Some(true) {
+                    self.guide_event(Event::Choose(hn_input::pairing::Method::Xbox));
+                    self.cursor_on_method();
+                }
+            }
             Remove(i) => {
                 if !self.in_game {
                     self.commands.push(Command::Erase(i))
                 }
             }
+            Tab(i) if self.inspection.is_some() => {
+                if i < self.party.seats.len() {
+                    self.inspect(i);
+                    if let Some(test) = &mut self.inspection {
+                        test.opened -= 1.;
+                    }
+                }
+            }
             Tab(i) => {
                 if i < 4 {
                     self.seat = i;
-                    self.cursor = self.cursor.min(self.control_count() - 1)
+                    self.cursor = self.cursor.min(self.actions().len() - 1)
                 }
             }
             Page(step) => self.move_by(0, step.saturating_mul(PAGE)),
@@ -1608,14 +1663,14 @@ impl Room {
                     (self.focus, self.played) = (Play, false)
                 } else if shown.len() > 1 {
                     // Any other one on this page. The cursor shows it, and the players may still say no.
-                    self.cursor = (self.cursor + 1 + random(shown.len() - 1)) % shown.len()
+                    let offset = usize::from(self.shelf == self::Shelf::All);
+                    let pos = self
+                        .cursor
+                        .checked_sub(offset)
+                        .unwrap_or_else(|| self.plan.selected(self.plan.map_field()));
+                    self.cursor = offset + (pos + 1 + random(shown.len() - 1)) % shown.len()
                 }
             }
-            Diagram => match self.page {
-                ScreenPage::Lobby | ScreenPage::More => self.open(ScreenPage::Map),
-                ScreenPage::Map => self.look_at_diagram = !self.look_at_diagram,
-                _ => {}
-            },
             Resume => self.commands.push(Command::Resume),
             SaveMap => self.commands.push(Command::SaveMap),
             Restart => self.commands.push(Command::Restart),
@@ -1653,10 +1708,6 @@ impl Room {
                 Some(Setting::FieldOfView) => o.fov = (o.fov + 2 * delta).clamp(60, 110),
                 Some(Setting::Volume) => o.volume = (o.volume + 5 * delta).clamp(0, 100),
                 Some(Setting::Sound) => o.speakers = !o.speakers,
-                Some(Setting::MoreVariants) => {
-                    let expanded = !o.more;
-                    self.plan.expanded(expanded)
-                }
                 Some(Setting::Restore) if confirm => {
                     let (pads, skulls) = (std::mem::take(&mut o.pads), o.skulls);
                     *o = Options {
@@ -1665,10 +1716,7 @@ impl Room {
                         ..Options::default()
                     };
                     self.plan.expanded(false);
-                    self.flash(
-                        "Picture, sound, difficulty and variants are as they were at first.",
-                        3.,
-                    );
+                    self.flash("Settings reset.", 3.);
                 }
                 Some(Setting::Quit) if confirm => self.commands.push(Command::Quit),
                 _ => {}
@@ -1680,11 +1728,18 @@ impl Room {
                 match i {
                     0 => pad.sensitivity = (pad.sensitivity + 10 * delta).clamp(50, 200),
                     1 => pad.invert = !pad.invert,
-                    2 => pad.vibration = !pad.vibration,
-                    3 => pad.swap_sticks = !pad.swap_sticks,
+                    2 => pad.classic_scope = !pad.classic_scope,
+                    3 => {
+                        pad.vibration = !pad.vibration;
+                        if pad.vibration {
+                            self.vibrate(self.seat)
+                        } else {
+                            self.vibration[self.seat] = 0.;
+                        }
+                    }
                     4 => pad.swap_shoulders = !pad.swap_shoulders,
-                    5 => pad.dead_zone = (pad.dead_zone + 2 * delta).clamp(0, 30),
-                    6 => pad.classic_scope = !pad.classic_scope,
+                    5 => pad.swap_sticks = !pad.swap_sticks,
+                    6 => pad.dead_zone = (drift_step(pad.dead_zone) + delta).clamp(0, 3) * 10,
                     7 if confirm && !self.in_game && self.seat < self.party.seats.len() => {
                         self.commands.push(Command::Erase(self.seat));
                         self.open(ScreenPage::Lobby)

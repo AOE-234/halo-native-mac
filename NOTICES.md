@@ -13,14 +13,14 @@ Everything that the crates under `crates/` use, first merged on 24 December 2026
 | Rust standard library | 1.100.1 | MIT or Apache-2.0 | The Rust Project contributors | all |
 | `libc` | 0.2.192 | MIT or Apache-2.0 | The Rust Project Developers | all |
 | `bitflags` | 2.13.2 | MIT or Apache-2.0 | The Rust Project Developers | the `objc2` crates |
-| `block2` | 0.6.2 | MIT | Mads Marquart and others | hn-app, hn-d3d11, hn-metal, hn-present, hn-input |
+| `block2` | 0.6.2 | MIT | Mads Marquart and others | hn-app, hn-d3d11, hn-metal, hn-present, hn-input, hn-voice |
 | `dispatch2` | 0.3.1 | Zlib, Apache-2.0 or MIT | Mads Marquart, Mary and others | hn-d3d11, hn-metal, hn-present, hn-input |
-| `objc2` | 0.6.5 | MIT | Mads Marquart and others | hn-app, hn-d3d11, hn-metal, hn-present, hn-input, hn-menu, `objc2-metal` |
+| `objc2` | 0.6.5 | MIT | Mads Marquart and others | hn-app, hn-d3d11, hn-metal, hn-present, hn-input, hn-menu, hn-voice, `objc2-metal` |
 | `objc2-encode` | 4.1.0 | MIT | Mads Marquart and others | `objc2` |
-| `objc2-foundation` | 0.3.2 | MIT | Mads Marquart and others | hn-app, hn-d3d11, hn-metal, hn-present, hn-input, hn-menu |
+| `objc2-foundation` | 0.3.2 | MIT | Mads Marquart and others | hn-app, hn-d3d11, hn-metal, hn-present, hn-input, hn-menu, hn-voice |
 | `objc2-core-foundation` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-present, hn-input, hn-menu |
 | `objc2-metal` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-app, hn-shaders, hn-d3d11, hn-metal, hn-present, hn-h2 |
-| `objc2-quartz-core` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-present |
+| `objc2-quartz-core` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-present, hn-menu |
 | `objc2-app-kit` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-app, hn-present, hn-menu |
 | `objc2-core-graphics` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-app, hn-present, hn-menu |
 | `objc2-cloud-kit` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | `objc2-app-kit` |
@@ -28,6 +28,7 @@ Everything that the crates under `crates/` use, first merged on 24 December 2026
 | `objc2-core-image` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | `objc2-app-kit` |
 | `objc2-core-text` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-menu, `objc2-app-kit` |
 | `objc2-core-video` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | `objc2-app-kit` |
+| `objc2-io-surface` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-menu |
 | `objc2-game-controller` | 0.3.2 | Zlib, Apache-2.0 or MIT | the objc2 contributors | hn-app, hn-input |
 | `ab_glyph` | 0.2.32 | Apache-2.0 | Alex Butler | hn-mcc |
 | `ab_glyph_rasterizer` | 0.1.10 | Apache-2.0 | Alex Butler | `ab_glyph` |
@@ -42,7 +43,7 @@ Everything that the crates under `crates/` use, first merged on 24 December 2026
 
 `ab_glyph`, `ab_glyph_rasterizer` and `owned_ttf_parser` are under Apache-2.0 alone, so the finished app has to carry that licence's text (`LICENSE` in each crate) beside this file.
 
-*Lockfile verification (25 December 2026):* all 33 active external crates in `cargo tree --workspace --all-features --target all` match `Cargo.lock` and this table (`serde` 1.0.230, `serde_core` 1.0.230, `serde_derive` 1.0.230, `serde_json` 1.0.157; 0 GPL/LGPL crates). `Cargo.lock` also records `objc2-io-surface` 0.3.2 (`Zlib, Apache-2.0 or MIT`) as an inactive optional dependency of `objc2-core-graphics` and `objc2-core-video` that is not linked into any workspace crate.
+*Lockfile verification (30 December 2026):* all 34 external crates in `cargo tree --workspace --all-features --target all` match `Cargo.lock` and this table; 0 GPL or LGPL crates. New since 25 December: `objc2-io-surface`, for the menus' shared surfaces; its features `IOSurfaceRef`, `IOSurfaceTypes`, `libc` and `objc2-core-foundation` bring in no further crate.
 
 Code by others that is part of our own files, all MIT:
 
@@ -83,6 +84,12 @@ None of these programs is in the app. One leaves something of its own in it: DXM
 | dxbc-spirv, pefile | MIT |
 | Capstone, FLIP | BSD-3-Clause |
 | Unicorn | **GPL-2.0**, runs as a separate test program only |
+| NumPy, for the lobby's pictures (`tools/lobby-art/pictures.py`) | BSD-3-Clause |
+| Pillow, the same | MIT-CMU |
+| OpenCV (`opencv-python-headless`), the same | Apache-2.0; its ready-made package brings FFmpeg along (**LGPL-2.1**), which is not used and never in the app |
+| ImageMagick, for the controller pictures (`tools/lobby-art/controllers.zsh`) | ImageMagick License |
+
+The controller pictures themselves are not in this repository. `tools/lobby-art/controllers.zsh` says where they come from.
 
 ## Kept out altogether
 

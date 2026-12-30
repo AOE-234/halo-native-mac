@@ -2,10 +2,6 @@
 //! one it is told to, through macOS's own IOBluetooth. What may be paired is decided in [`finding`](crate::finding) and
 //! looked at here once more.
 //!
-//! The same way as Smash Native's `classic_pair_mac.h`, which the player tries with real controllers first. After that this file
-//! needs a try of its own. Until then [`PAIRS_CLASSIC`](crate::finding::PAIRS_CLASSIC) is off, and only the Mac's list is
-//! read here.
-//!
 //! What must never be called from this app, on any device: `remove`, `closeConnection`, `openConnection` on one that this
 //! app has not paired a moment ago, `requestAuthentication`, or anything that switches Bluetooth on or off. A pairing
 //! that has worked is not stopped either: that would hang up, and some controllers then switch off.
@@ -86,6 +82,7 @@ struct State {
     inquiry: Option<Retained<IOBluetoothDeviceInquiry>>,
     /// Since when it is to stop.
     stopping: Option<Instant>,
+    gentle: bool,
     next: Option<Instant>,
     rounds: Rounds,
     found: Vec<(Spot, Retained<IOBluetoothDevice>)>,
@@ -128,7 +125,8 @@ define_class!(
         #[unsafe(method(deviceInquiryComplete:error:aborted:))]
         fn complete(&self, _inquiry: &IOBluetoothDeviceInquiry, _error: i32, _aborted: bool) {
             // Not freed in the middle of its own call.
-            self.round_is_over(PAUSE);
+            let pause = if self.ivars().borrow().gentle { Duration::from_secs(10) } else { PAUSE };
+            self.round_is_over(pause);
         }
         #[unsafe(method(devicePairingUserConfirmationRequest:numericValue:))]
         fn confirm(&self, pair: &IOBluetoothDevicePair, _number: u32) {
@@ -220,6 +218,9 @@ impl Delegate {
         let Some(spot) = spot_of(device) else { return };
         let (name, class, known) = (name_of(device), class_of(device), is_paired(device));
         let mut s = self.ivars().borrow_mut();
+        if !s.search {
+            return;
+        }
         s.rounds.hear(spot, &name, class, known);
         // Everybody else's things are not kept.
         if controller(&name, class).is_some() && s.found.iter().all(|(known, _)| *known != spot) {
@@ -230,11 +231,16 @@ impl Delegate {
     }
     fn begin_round(&self) {
         // SAFETY: the headers' signatures.
+        let length = if self.ivars().borrow().gentle {
+            2
+        } else {
+            ROUND
+        };
         let inquiry: Option<Retained<IOBluetoothDeviceInquiry>> = unsafe {
             let this = msg_send![IOBluetoothDeviceInquiry::alloc(), initWithDelegate: self];
             if let Some(inquiry) = &this {
                 let inquiry: &IOBluetoothDeviceInquiry = inquiry;
-                let _: () = msg_send![inquiry, setInquiryLength: ROUND];
+                let _: () = msg_send![inquiry, setInquiryLength: length];
                 let _: () = msg_send![inquiry, setUpdateNewDeviceNames: true];
             }
             this
@@ -330,7 +336,7 @@ impl Delegate {
             let _: () = msg_send![&*pair, setDelegate: None::<&NSObject>];
             let device: Option<Retained<IOBluetoothDevice>> = msg_send![&*pair, device];
             // It may have worked in this very moment, and then nobody hangs up on it.
-            if device.is_some_and(|d| !is_paired(&d)) {
+            if device.is_some_and(|d| !is_paired(&d) && !is_connected(&d)) {
                 let _: () = msg_send![&*pair, stop];
             }
         }
@@ -371,6 +377,11 @@ impl Classic {
         }
         self.delegate.as_deref()
     }
+    pub fn searching(&self) -> bool {
+        self.delegate
+            .as_ref()
+            .is_some_and(|d| d.ivars().borrow().search)
+    }
     pub fn search(&mut self, on: bool) {
         if let Some(d) = self.delegate() {
             d.ivars().borrow_mut().search = on;
@@ -408,11 +419,12 @@ impl Classic {
         }
     }
     /// Some times a second while the page is open: goes on with whatever is next.
-    pub fn look(&mut self) -> (Vec<Caller>, Pair, Vec<Listed>) {
+    pub fn look(&mut self, gentle: bool) -> (Vec<Caller>, Pair, Vec<Listed>) {
         let Some(d) = self.delegate() else {
             return Default::default();
         };
         let now = Instant::now();
+        d.ivars().borrow_mut().gentle = gentle;
         if d.ivars().borrow().is_stuck(now) {
             d.round_is_over(Duration::ZERO);
         }

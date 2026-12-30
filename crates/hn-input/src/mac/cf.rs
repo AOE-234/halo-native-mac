@@ -1,6 +1,6 @@
-//! The few functions of CoreFoundation, IOKit and Launch Services that are needed, from their public headers.
+//! The few functions of CoreFoundation, IOKit that are needed, from their public headers.
 use objc2::rc::Retained;
-use objc2_foundation::{NSObject, NSString, ns_string};
+use objc2_foundation::{NSObject, NSString};
 use std::ffi::{CStr, c_char, c_int, c_void};
 
 pub type CFTypeRef = *const c_void;
@@ -44,12 +44,6 @@ unsafe extern "C" {
     pub fn CFRunLoopAddSource(run_loop: CFTypeRef, source: CFTypeRef, mode: CFTypeRef);
     pub fn CFRunLoopRemoveSource(run_loop: CFTypeRef, source: CFTypeRef, mode: CFTypeRef);
     pub fn CFRunLoopSourceSignal(source: CFTypeRef);
-    fn CFURLCreateWithString(allocator: CFTypeRef, string: CFTypeRef, base: CFTypeRef)
-    -> CFTypeRef;
-}
-#[link(name = "CoreServices", kind = "framework")]
-unsafe extern "C" {
-    fn LSOpenCFURLRef(url: CFTypeRef, launched: *mut CFTypeRef) -> i32;
 }
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
@@ -245,20 +239,6 @@ pub fn number(object: &NSObject) -> Option<i64> {
 }
 pub fn text(object: &NSObject) -> Option<String> {
     object.downcast_ref::<NSString>().map(|s| s.to_string())
-}
-
-/// Opens System Settings at Bluetooth.
-pub fn open_bluetooth_settings() -> bool {
-    let address = ns_string!("x-apple.systempreferences:com.apple.BluetoothSettings");
-    // SAFETY: documented calls. The URL is ours.
-    unsafe {
-        let url = Owned::created(CFURLCreateWithString(
-            std::ptr::null(),
-            cf(address),
-            std::ptr::null(),
-        ));
-        url.is_some_and(|url| LSOpenCFURLRef(url.get(), std::ptr::null_mut()) == 0)
-    }
 }
 
 unsafe extern "C" {

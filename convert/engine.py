@@ -199,7 +199,7 @@ def forms(lf: frames.FrameLifter, rva: int, note: Any = None) -> tuple[list[Any]
         if note:
             note(by, plan, heads, shape, lines, gaps)
     if twin or n is not None:
-        way_in = coop.beginning(plain, names_of(lf, rva), large) if twin else [f"void f_{plain}(y0_ctx* c){{", f"y0_hook_{n}(c,f_{names_of(lf, rva)});return;", "}"]
+        way_in = coop.beginning(plain, names_of(lf, rva), large, twin.ask) if twin else [f"void f_{plain}(y0_ctx* c){{", f"y0_hook_{n}(c,f_{names_of(lf, rva)});return;", "}"]
         kept.append((plain, way_in, None, set()))
         shapes.append(("f_" + plain, liveness.shape(way_in, bool(twin), 0)))
     return kept, shapes
@@ -245,7 +245,7 @@ def shard_text(parts: list[str], lf: Any, cxx: bool = False) -> str:
     head = ['#include "converted_eh.h"\nextern "C" {\n' if cxx else '#include "converted.h"\n']
     head += [f"void {rule}(hn_guest_ctx*,hn_guest_fn*);\nY0I void y0_hook_{n}(y0_ctx* c,void(*original)(y0_ctx*)){{{rule}((hn_guest_ctx*)c,(hn_guest_fn*)original);}}\n"
              for n, rule in lf.hooks.rules.items() if f"y0_hook_{n}(" in body]
-    head += [f"uint8_t {coop.ASK}(void);\n"] if f"{coop.ASK}()" in body else []
+    head += [f"uint8_t {ask}(void);\n" for ask in coop.QUESTIONS if f"{ask}()" in body]
     # The two forms of coop.py are private to the file, which also has the way in: outside there is one function, as before.
     head += [("static " if int(n, 16) >= coop.STOCK else "") + (f"void f_{n}(y0_ctx*);\n" if kind == "f" else f"y0_converted g_{n};\n") for kind, n in used]
     head += [f"extern y0_converted *const y0_direct_{name}[];\n" for name in sorted(set(DIRECT_TABLE.findall(body)))]

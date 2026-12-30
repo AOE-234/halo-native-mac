@@ -85,7 +85,6 @@ pub(super) enum Press {
     North,
     Shoulders,
     Start,
-    View,
 }
 /// One sign at the bottom of a page: the button, the key that does the same, and what it does.
 pub(super) type Hint<'a> = (Press, &'a str, &'a str);
@@ -292,7 +291,6 @@ impl<'a> Canvas<'a> {
             Press::North => Control::North,
             Press::Shoulders => return (shoulder_names(self.room.live_pad()), None),
             Press::Start => Control::Menu,
-            Press::View => Control::View,
         };
         let family = kind.family();
         let name = match (family, self.room.live_pad()) {
@@ -315,40 +313,77 @@ impl<'a> Canvas<'a> {
     }
     /// The signs at the bottom of a page.
     pub(super) fn hints(&mut self, list: &[Hint]) {
-        line(LEFT, FOOT, WIDE);
-        let mid = FOOT + 35.;
         let mut x = LEFT;
-        let mut spoken = vec![];
+        line(x, FOOT, WIDE);
+        let mid = FOOT + 35.;
         for &(press, key, action) in list {
             if self.room.keys && key.is_empty() {
                 continue;
             }
             let (name, face) = self.sign_of(press, key);
-            // The controller has no such button.
             if name == "?" {
                 continue;
             }
-            x += button_sign(&name, x, mid, face) + 10.;
-            let left = LEFT + WIDE - x;
-            x += label(action, r(x, mid - 20., left, 40), small(23), SECONDARY) + 34.;
-            spoken.push(format!("{name}: {action}"));
+            let w = if matches!(press, Press::Shoulders)
+                && let Some((a, b)) = name.split_once(' ')
+            {
+                let first = self.choice_key(x, mid, a, None) + 8.;
+                first + self.choice_key(x + first, mid, b, None)
+            } else {
+                self.choice_key(x, mid, &name, face)
+            };
+            let width = text_width(action, bright(27)).ceil() + 4.;
+            let area = r(x, FOOT + 8., width + w + 20., 54);
+            label(
+                action,
+                r(x + w + 12., FOOT + 12., width, 48),
+                bright(27),
+                TEXT,
+            );
+            if matches!(press, Press::Back) && self.room.page != ScreenPage::Match {
+                if self.is_hot(Zone::Close) {
+                    self.board.gold = Some(Zone::Close);
+                    stroke(area.inset(-5.), GOLD, 9., 3.);
+                } else if self.is_near(Zone::Close) {
+                    stroke(area.inset(-5.), AQUA, 9., 2.);
+                }
+                self.zone(area, Zone::Close, action);
+            }
+            self.describe(area, format!("{name}: {action}"));
+            x += width + w + 46.;
         }
-        self.describe(r(LEFT, FOOT + 8., WIDE, 54), spoken.join(". "));
     }
-    /// The title of every page but the lobby, with a way back for the mouse.
+    pub(super) fn choice_key(&self, x: f64, y: f64, name: &str, face: Option<Color>) -> f64 {
+        let tint = if name == "A" {
+            GREEN
+        } else {
+            face.map_or(TEXT, Color::light)
+        };
+        if name == "Menu" {
+            dot(x + 19., y, 38., TEXT);
+            symbol("line.3.horizontal", r(x + 7., y - 12., 24, 24), INK);
+            return 38.;
+        }
+        if face.is_some() && name.chars().count() == 1 {
+            circle(r(x, y - 18., 36, 36), tint, 2.);
+            label(name, r(x, y - 16., 36, 36), bright(25).center(), tint);
+            return 36.;
+        }
+        let w = sign_width(name).max(50.);
+        stroke(r(x, y - 17., w, 34), SECONDARY, 6., 1.5);
+        label(name, r(x, y - 15., w, 34), bright(22).center(), tint);
+        w
+    }
+    pub(super) fn choice_title(&mut self, title: &str, note: &str) {
+        self.describe(r(LEFT, 28, 1230, 106), format!("{title}. {note}"));
+        label(title, r(LEFT, 28, 1230, 64), heading(52).min(40), TEXT);
+        label(note, r(LEFT, 94, 790, 38), bright(25).min(22), SECONDARY);
+    }
+    /// The footer carries the same Back action for mouse and controller.
     pub(super) fn top(&mut self, title: &str, note: &str) {
         self.describe(r(LEFT, 28, 1230, 106), format!("{title}. {note}"));
         label(title, r(LEFT, 28, 1230, 64), heading(52).min(40), TEXT);
         label(note, r(LEFT, 94, WIDE, 38), small(25).min(22), SECONDARY);
-        // Never gold: a page whose first button closes it has that one in gold.
-        let hot = self.hot.take();
-        self.control(
-            "Back",
-            r(1346, 36, 142, 52),
-            Zone::Close,
-            Some("chevron.left"),
-        );
-        self.hot = hot;
     }
     pub(super) fn pager(&mut self, x: f64, y: f64) {
         for (side, x, name) in [(-1, x, "Previous page"), (1, x + 62., "Next page")] {
@@ -372,41 +407,44 @@ impl<'a> Canvas<'a> {
             self.loading();
             return self.board;
         }
+        if matches!(room.page,ScreenPage::Chooser(f) if room.is_grid(f))
+            && let Some(grid) = self.art.sheet(room, self.scale, true)
+        {
+            self.board = grid;
+            self.map_grid(true);
+            return self.board;
+        }
         match (room.in_game, room.page) {
-            (true, ScreenPage::Guide | ScreenPage::Controls) => {
-                fill(self.frame, INK.alpha(0.94), 0.)
-            }
+            (true, ScreenPage::Controls) => fill(self.frame, INK.alpha(0.94), 0.),
             (true, _) => fill(self.frame, INK.alpha(0.66), 0.),
             // It has the chosen map behind it.
-            (false, ScreenPage::Lobby) => {}
+            (false, ScreenPage::Connect) if room.listening() => {}
+            (false, ScreenPage::Controls) if room.inspection.is_some() => {}
+            (false, ScreenPage::Lobby | ScreenPage::Chooser(crate::MatchField::Mode)) => {}
             _ => self.background(),
         }
         match room.page {
-            _ if room.in_game && !matches!(room.page, ScreenPage::Guide | ScreenPage::Controls) => {
-                self.match_menu()
-            }
+            _ if room.in_game && !matches!(room.page, ScreenPage::Controls) => self.match_menu(),
             ScreenPage::Lobby => self.lobby(),
             ScreenPage::More => self.more(),
             ScreenPage::Opponents => self.opponents(),
-            ScreenPage::Chooser(f) if room.is_grid(f) => self.map_grid(),
+            ScreenPage::Chooser(crate::MatchField::Mode) => self.modes(),
+            ScreenPage::Chooser(f) if room.is_grid(f) => self.map_grid(false),
             ScreenPage::Chooser(crate::MatchField::Skulls) => self.skulls(),
             ScreenPage::Chooser(f) => self.picker(f),
-            ScreenPage::Map => self.map_page(),
+            ScreenPage::Keyboard => self.keyboard(),
+            ScreenPage::Controls if room.inspection.is_some() => self.inspection(),
             ScreenPage::Controls => self.controls(),
             ScreenPage::Settings => self.settings(),
-            ScreenPage::Guide => self.guide(),
+            ScreenPage::Connect if room.listening() => self.lobby(),
             ScreenPage::Connect => self.connect(),
-            ScreenPage::Known => self.known(),
             ScreenPage::ChangePlaces => self.change_places(),
             ScreenPage::Setup => self.setup(),
             ScreenPage::Films => self.films(),
             ScreenPage::Match => self.match_menu(),
         }
-        if room.in_game
-            && room.away
-            && matches!(room.page, ScreenPage::Controls | ScreenPage::Guide)
-        {
-            let banner = "ANOTHER APP IS IN FRONT  ·  Press any button to come back";
+        if room.in_game && room.away && matches!(room.page, ScreenPage::Controls) {
+            let banner = "Halo is in the background  ·  Press any button to resume.";
             let style = bright(24).center().min(22);
             let w = (text_width(banner, style) + 48.).min(806.);
             let area = r(1326. - w, 36, w, 52);
@@ -416,14 +454,19 @@ impl<'a> Canvas<'a> {
             self.describe(area, banner);
         }
         if room.away && !room.in_game {
-            let banner = "ANOTHER APP IS IN FRONT  ·  Hold the menu button to come back";
+            let button = room.live_pad().map_or("Menu", crate::PadLabels::menu_name);
+            let banner = &format!("Hold {button} to bring Halo back to the front.");
             let style = bright(24).center().min(22);
             let w = text_width(banner, style) + 48.;
-            let area = r(768. - w / 2., 14, w, 52);
+            let area = if room.page == ScreenPage::Lobby {
+                r(278, 28, 532, 68)
+            } else {
+                r(768. - w / 2., 14, w, 52)
+            };
             fill(area, INK, 9.);
             stroke(area, GOLD, 9., 1.);
             label(banner, area.inset_by(18., 0.), style, GOLD);
-            self.describe(area, banner);
+            self.describe(area, banner.as_str());
         }
         if room.page != ScreenPage::Lobby && !room.notice.is_empty() && room.now < room.notice_until
         {

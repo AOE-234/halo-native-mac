@@ -41,6 +41,7 @@ impl Page {
         self.finder.update(&Look {
             now: at(self.now),
             open: self.open,
+            finish_only: false,
             seen: self.seen,
             alone: self.alone,
             bluetooth: self.bluetooth,
@@ -149,27 +150,19 @@ fn nothing_begins_where_nobody_can_read_the_name() {
     page.seen = true;
     assert_eq!(page.wait(6), [Effect::Search], "it is named anew");
     assert_eq!(pairs(&page.wait(3)), [Spot::new(7)]);
-    // What was begun in sight goes on to its end, whichever that is.
     page.seen = false;
     page.heard.pair = Pair::Busy;
-    assert_eq!(
-        (page.wait(20), page.say()),
-        (vec![], Say::Pairing(Kind::Switch2Pro))
-    );
     assert_eq!(page.wait(20), [Effect::GiveUp]);
-    assert_eq!(page.say(), Say::Failed(Kind::Switch2Pro));
+    assert_eq!(page.say(), Say::Nothing);
 }
 
 #[test]
-fn one_new_controller_is_named_first_and_paired_then() {
+fn one_new_classic_controller_pairs_as_soon_as_it_is_identified() {
     let mut page = Page::new(vec![]);
     assert_eq!(page.look(None), [Effect::Search]);
     assert_eq!((page.wait(60), page.say()), (vec![], Say::Listening));
     page.heard.callers = vec![caller(7, Kind::DualSense, false)];
-    assert_eq!(page.wait(1), []);
-    assert_eq!(page.say(), Say::Soon(Kind::DualSense, 8));
-    assert_eq!(page.wait(6), []);
-    let asked = page.wait(3);
+    let asked = page.wait(1);
     assert_eq!(asked, [Effect::StopSearch, Effect::Pair(Spot::new(7))]);
     assert_eq!(page.say(), Say::Pairing(Kind::DualSense));
     page.heard.callers.clear();
@@ -184,12 +177,12 @@ fn one_new_controller_is_named_first_and_paired_then() {
 
 #[test]
 fn a_controller_that_is_let_go_of_while_it_is_named_is_left_alone() {
-    let mut page = Page::new(vec![caller(7, Kind::SwitchPro, false)]);
+    let mut page = Page::new(vec![caller(7, Kind::Switch2Pro, false)]);
     page.wait(5);
     page.heard.callers.clear();
     assert!(pairs(&page.wait(20)).is_empty());
     // Its time begins anew.
-    page.heard.callers = vec![caller(7, Kind::SwitchPro, false)];
+    page.heard.callers = vec![caller(7, Kind::Switch2Pro, false)];
     assert!(pairs(&page.wait(7)).is_empty());
     assert_eq!(pairs(&page.wait(2)), [Spot::new(7)]);
 }
@@ -205,28 +198,40 @@ fn one_that_the_mac_knows_is_never_paired_again() {
 }
 
 #[test]
-fn with_two_calling_a_person_has_to_choose() {
-    let two = vec![
-        caller(1, Kind::JoyConLeft, false),
-        caller(2, Kind::JoyConRight, false),
-    ];
-    let mut page = Page::new(two);
-    assert!(pairs(&page.wait(120)).is_empty());
-    let both = [
-        (Spot::new(1), Kind::JoyConLeft),
-        (Spot::new(2), Kind::JoyConRight),
-    ];
-    assert_eq!(page.say(), Say::Choose(both.to_vec()));
-    page.finder.choose(Spot::new(2));
-    assert_eq!(pairs(&page.wait(1)), [Spot::new(2)]);
-    // A second one that comes while the first is only named stops that one too.
-    let mut page = Page::new(vec![caller(1, Kind::SwitchPro, false)]);
-    page.wait(5);
-    page.heard.callers.push(caller(2, Kind::DualSense, false));
+fn two_callers_pair_in_order_even_with_a_player_and_a_failed_first_one() {
+    let mut page = Page::new(vec![
+        caller(1, Kind::DualSense, false),
+        caller(2, Kind::SwitchPro, false),
+    ]);
+    page.alone = false;
+    assert_eq!(pairs(&page.look(None)), [Spot::new(1)]);
+    assert_eq!(page.finder.pending(&page.heard).len(), 2);
+    page.heard.pair = Pair::Failed;
+    assert_eq!(pairs(&page.wait(5)), [Spot::new(2)]);
+    page.heard.pair = Pair::Made;
+    page.heard.callers.pop();
+    page.look(Some(Kind::SwitchPro));
+    assert_eq!(
+        page.finder.pending(&page.heard),
+        [(Spot::new(1), Kind::DualSense, true)]
+    );
     assert!(pairs(&page.wait(60)).is_empty());
-    // Somebody that is not calling cannot be chosen.
-    page.finder.choose(Spot::new(9));
-    assert!(pairs(&page.wait(5)).is_empty());
+    page.heard.callers.clear();
+    page.wait(5);
+    page.heard.callers.push(caller(1, Kind::DualSense, false));
+    assert_eq!(pairs(&page.look(None)), [Spot::new(1)]);
+}
+#[test]
+fn a_queued_controller_that_goes_away_is_never_paired() {
+    let mut page = Page::new(vec![
+        caller(1, Kind::DualSense, false),
+        caller(2, Kind::SwitchPro, false),
+    ]);
+    assert_eq!(pairs(&page.look(None)), [Spot::new(1)]);
+    page.heard.callers.clear();
+    page.heard.pair = Pair::Made;
+    assert!(pairs(&page.look(Some(Kind::DualSense))).is_empty());
+    assert!(pairs(&page.wait(60)).is_empty());
 }
 
 #[test]
@@ -321,8 +326,9 @@ fn nothing_is_searched_for_when_the_page_is_closed_or_bluetooth_is_not_there() {
     let mut page = Page::new(vec![caller(7, Kind::DualSense, false)]);
     page.wait(3);
     page.open = false;
-    assert_eq!(page.wait(60), [Effect::StopSearch]);
+    assert_eq!(page.wait(60), [Effect::GiveUp]);
     page.open = true;
+    page.finder.choose(Spot::new(7));
     page.wait(10);
     assert_eq!(page.say(), Say::Pairing(Kind::DualSense));
     page.open = false;

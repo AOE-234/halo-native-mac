@@ -47,7 +47,7 @@ fn a_match_that_waits_for_the_last_one_says_so_and_can_be_given_up() {
     launched(&mut desk);
     desk.wait_for_last();
     let room = desk.front.room();
-    assert!(room.in_game && room.busy_text.contains("last match is still finishing"));
+    assert!(room.in_game && room.busy_text.contains("Finishing last match…"));
     // Start would open the menu of a match, which is not here.
     let start = |desk: &mut Desk, buttons, now| desk.pads(&pads(2, buttons), now);
     start(&mut desk, 0, 50.);
@@ -108,7 +108,7 @@ fn continue_goes_on_from_what_the_last_match_saved_at_its_end() {
     assert_eq!(desk.after_waiting(request), None);
     let room = desk.front.room();
     assert!(
-        !room.in_game && room.notice.contains("gone"),
+        !room.in_game && room.notice == "Checkpoint not found.",
         "{}",
         room.notice
     );

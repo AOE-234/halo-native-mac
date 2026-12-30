@@ -29,6 +29,7 @@ members = [
     # Milestone 5.
     "crates/hn-input",         # controllers, rumble                                       P5.2
     "crates/hn-menu",          # the menu before a match                                   P5.5
+    "crates/hn-voice",         # voice typing on the keyboard on the screen                117
 
     # Milestones 3 and 4: the other six games.
     "crates/hn-odst",          # Halo 3: ODST only                                         T4A

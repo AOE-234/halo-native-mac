@@ -121,6 +121,23 @@ fn all_team_orders_and_controller_counts() {
         (3, [[0, 1, 0, 9], [0, 0, 1, 9], [0, 1, 1, 9]]),
         (4, [[0, 1, 0, 1], [0, 0, 1, 1], [0, 1, 1, 1]]),
     ] {
+        p.set_party_size(n);
+        if n == 3 {
+            assert_eq!(
+                p.choices(MatchField::Teams),
+                ["P1 & P3 vs P2", "P1 & P2 vs P3", "P1 vs P2 & P3"]
+            );
+        }
+        if n == 4 {
+            assert_eq!(
+                p.choices(MatchField::Teams),
+                [
+                    "P1 & P3 vs P2 & P4",
+                    "P1 & P2 vs P3 & P4",
+                    "P1 vs P2, P3, P4"
+                ]
+            );
+        }
         for (i, expected) in orders.iter().enumerate() {
             p.set(MatchField::Teams, i);
             let expected: Vec<_> = expected[..n].iter().map(|&t| Some(t)).collect();

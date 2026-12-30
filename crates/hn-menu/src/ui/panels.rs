@@ -13,84 +13,110 @@ const TOP: f64 = 158.;
 
 impl Canvas<'_> {
     /// The map picker: pictures, four in a row.
-    pub(super) fn map_grid(&mut self) {
+    pub(super) fn map_grid(&mut self, overlay: bool) {
         let room = self.room;
         let p = &room.plan;
-        let what = p.field_name(p.map_field()).to_lowercase();
-        self.top(
-            &format!("Choose a {what}"),
-            &format!("{}  ·  {}", p.game().name, mode_name(p)),
-        );
-        // The shelves stand at the right, above the pictures.
-        let shelves = room.shelves();
-        let shoulders = self.sign_of(Press::Shoulders, "").0;
-        let (left, right) = shoulders.split_once(' ').unwrap_or(("LB", "RB"));
-        let style = bright(26).center();
-        let widths: Vec<_> = shelves
-            .iter()
-            .map(|s| text_width(s.name(), style) + 40.)
-            .collect();
-        let signs = [left, right].map(sign_width);
-        let mut x = LEFT + WIDE - widths.iter().sum::<f64>() - signs[0] - signs[1] - 16.;
-        x += button_sign(left, x, 116., None) + 8.;
-        for (shelf, width) in shelves.into_iter().zip(widths) {
-            let rect = r(x, 94, width, 44);
-            let open = shelf == room.shelf;
-            let near = self.is_near(Zone::Shelf(shelf));
-            let color = match (open, near) {
-                (true, _) => GOLD,
-                (_, true) => TEXT,
-                _ => SECONDARY,
-            };
-            label(shelf.name(), rect, style, color);
-            if open {
-                fill(r(x + 14., 136, width - 28., 4), GOLD, 0.)
+        if !overlay {
+            let what = p.field_name(p.map_field()).to_lowercase();
+            self.choice_title(
+                &format!("Choose a {what}"),
+                &format!("{}  ·  {}", p.game().name, mode_name(p)),
+            );
+            // The shelves stand at the right, above the pictures.
+            let shelves = room.shelves();
+            let shoulders = self.sign_of(Press::Shoulders, "").0;
+            let (left, right) = shoulders.split_once(' ').unwrap_or(("LB", "RB"));
+            let style = bright(26).center();
+            let widths: Vec<_> = shelves
+                .iter()
+                .map(|s| text_width(s.name(), style) + 40.)
+                .collect();
+            let signs = [left, right].map(sign_width);
+            let mut x = LEFT + WIDE - widths.iter().sum::<f64>() - signs[0] - signs[1] - 16.;
+            x += button_sign(left, x, 116., None) + 8.;
+            for (shelf, width) in shelves.into_iter().zip(widths) {
+                let rect = r(x, 94, width, 44);
+                let open = shelf == room.shelf;
+                let near = self.is_near(Zone::Shelf(shelf));
+                let color = match (open, near) {
+                    (true, _) => GOLD,
+                    (_, true) => TEXT,
+                    _ => SECONDARY,
+                };
+                label(shelf.name(), rect, style, color);
+                if open {
+                    fill(r(x + 14., 136, width - 28., 4), GOLD, 0.)
+                }
+                self.zone(rect, Zone::Shelf(shelf), shelf.name());
+                x += width;
             }
-            self.zone(rect, Zone::Shelf(shelf), shelf.name());
-            x += width;
+            button_sign(right, x + 8., 116., None);
         }
-        button_sign(right, x + 8., 116., None);
-
-        let shown = room.shown_maps();
+        let shown = room.actions();
         let count = shown.len();
         let index = room.cursor.min(count.saturating_sub(1));
         let page = COLUMNS * ROWS;
         let first = index / page * page;
         let gap = 18.;
         let width = (WIDE - gap * (COLUMNS - 1) as f64) / COLUMNS as f64;
-        for (at, &map) in shown.iter().enumerate().skip(first).take(page) {
+        for (at, &entry) in shown.iter().enumerate().skip(first).take(page) {
+            if overlay && !self.is_hot(entry) {
+                continue;
+            }
             let (column, row) = ((at - first) % COLUMNS, (at - first) / COLUMNS);
             let x = LEFT + column as f64 * (width + gap);
-            self.map_card(map, r(x, TOP + row as f64 * 222., width, 204));
+            let rect = r(x, TOP + row as f64 * 222., width, 204);
+            if let Zone::Choice(map) = entry {
+                self.map_card(map, rect, overlay);
+            } else {
+                let ink = self.ground(rect, Zone::Random, 10.);
+                symbol(
+                    "shuffle",
+                    r(x + width / 2. - 44., rect.y + 34., 88, 72),
+                    ink,
+                );
+                label(
+                    "Surprise me",
+                    r(x, rect.y + 126., width, 56),
+                    heading(34).center(),
+                    ink,
+                );
+                if !overlay {
+                    self.zone(rect, Zone::Random, "Surprise me");
+                }
+            }
         }
-        if count == 0 {
-            let words = match room.shelf {
-                Shelf::Recent => "What you play shows up here.",
-                _ => "Nothing here yet. Mark a map in All, and it is kept here.",
-            };
-            let area = r(LEFT, 380, WIDE, 50);
-            label(words, area, bright(30).center(), SECONDARY);
-            self.describe(area, words);
+        if !overlay {
+            if count == 0 {
+                let words = match room.shelf {
+                    Shelf::Recent => "Recent maps show up here.",
+                    _ => "No favorites yet.",
+                };
+                let area = r(LEFT, 380, WIDE, 50);
+                label(words, area, bright(30).center(), SECONDARY);
+                self.describe(area, words);
+            }
+            let mut hints = vec![
+                (Press::Yes, "Return", "Select"),
+                (Press::North, "F", "Favorite"),
+                (Press::Shoulders, "", "Tab"),
+                (Press::Back, "Esc", "Back"),
+            ];
+            if count == 0 {
+                hints.drain(..2);
+            }
+            self.hints(&hints);
+            if count > page {
+                self.pager(LEFT + WIDE - 116., FOOT + 14.);
+            }
         }
-        let mut hints = vec![
-            (Press::Yes, "Return", "Pick"),
-            (Press::North, "F", "Favourite"),
-            (Press::West, "", "Random"),
-            (Press::Shoulders, "", "Group"),
-            (Press::Back, "Esc", "Back"),
-        ];
-        if count == 0 {
-            hints.drain(..3);
-        }
-        self.hints(&hints);
-        if count > page {
-            self.pager(LEFT + WIDE - 116., FOOT + 14.);
+        if count > page && self.hot.is_some() {
             let at = format!("{} of {count}", index + 1);
             let area = r(LEFT + WIDE - 330., FOOT + 14., 196, 42);
             label(at, area, bright(24).right(), SECONDARY);
         }
     }
-    fn map_card(&mut self, map: usize, rect: Rect) {
+    fn map_card(&mut self, map: usize, rect: Rect, overlay: bool) {
         let room = self.room;
         let p = &room.plan;
         let field = p.map_field();
@@ -105,10 +131,12 @@ impl Canvas<'_> {
         let caption = r(rect.x, rect.max_y() - 48., rect.width, 48);
         {
             let _clip = clip(rect, 10.);
-            fill(rect, INK, 0.);
-            if let Some(key) = p.key_of(map) {
-                let picture = r(rect.x, rect.y, rect.width, rect.height - 48.);
-                self.image(&key, picture, false);
+            if !overlay {
+                fill(rect, INK, 0.);
+                if let Some(key) = p.key_of(map) {
+                    let picture = r(rect.x, rect.y, rect.width, rect.height - 48.);
+                    self.art.map_tile(&key, picture);
+                }
             }
             fill(caption, if hot { GOLD } else { rgb(0x0c1f33) }, 0.);
         }
@@ -141,7 +169,9 @@ impl Canvas<'_> {
         }
         let area = r(caption.x + 16., caption.y, right - caption.x - 22., 48);
         label(name, area, heading(28).min(22), ink);
-        self.zone(rect, zone, name);
+        if !overlay {
+            self.zone(rect, zone, name);
+        }
     }
 
     /// Any other choice, as a list with the picture beside it.
@@ -152,11 +182,9 @@ impl Canvas<'_> {
         let count = choices.len();
         let index = room.cursor.min(count.saturating_sub(1));
         let first = index / LINES * LINES;
-        let extras = matches!(f, MatchField::Rule | MatchField::Layout)
-            && (p.mode().rules.iter().any(|v| v.extra)
-                || p.level().layouts.iter().any(|v| v.extra));
+        let extras = p.has_extras(f);
         self.top(
-            &format!("Choose the {}", p.field_name(f).to_lowercase()),
+            &format!("Choose {}", p.field_name(f).to_lowercase()),
             &format!("{}  ·  {}", p.game().name, mode_name(p)),
         );
         for (i, choice) in choices.iter().enumerate().skip(first).take(LINES) {
@@ -192,10 +220,10 @@ impl Canvas<'_> {
                 let sides = sample.team_order(room.party.seats.len().max(2));
                 let side = |group| {
                     let players = sides.bytes().enumerate().filter(|&(_, v)| v == group);
-                    let names: Vec<_> = players.map(|(i, _)| format!("P{}", i + 1)).collect();
-                    names.join(" and ")
+                    let names: Vec<_> = players.map(|(i, _)| room.called(i)).collect();
+                    names.join(if names.len() > 2 { ", " } else { " & " })
                 };
-                format!("{} against {}", side(b'0'), side(b'1'))
+                format!("{} vs {}", side(b'0'), side(b'1'))
             }
             MatchField::Difficulty => mode_name(&sample).into(),
             _ => format!("{}  ·  {}", sample.kind(), sample.level().name),
@@ -204,7 +232,7 @@ impl Canvas<'_> {
         label(&name, r(748, 548, 740, 56), heading(44).min(26), TEXT);
         label(&context, r(748, 608, 740, 36), bold(24).min(22), BLUE);
         let detail = if sample.layout().personal() && f == MatchField::Layout {
-            "A copy you saved in Forge. Objective games need the matching goals and starting places on it."
+            "Saved Forge map. Needs mode objectives."
         } else if f == MatchField::Mode {
             crate::Objective::objective(&sample)
         } else {
@@ -215,13 +243,13 @@ impl Canvas<'_> {
             r(748, 548, 740, 250),
             format!("{name}. {context}. {detail}"),
         );
-        let mut hints = vec![(Press::Yes, "Return", "Pick")];
+        let mut hints = vec![(Press::Yes, "Return", "Select")];
         if extras {
             let more = p.options.more;
             hints.push((
                 Press::West,
                 "X",
-                if more { "Standard only" } else { "Show all" },
+                if more { "Main only" } else { "Show all" },
             ))
         }
         self.list_foot(hints, index, count);
@@ -251,7 +279,7 @@ impl Canvas<'_> {
         let first = index / page * page;
         self.top(
             &format!("Skulls: {on} of {count} on"),
-            "They change the rules of the campaign. Turn on as many as you like.",
+            "Bonus rules for campaign.",
         );
         let width = (WIDE - 32.) / SKULL_COLUMNS as f64;
         for i in first..count.min(first + page) {
@@ -285,9 +313,8 @@ impl Canvas<'_> {
             );
         }
         self.hints(&[
-            (Press::Yes, "Return", "On or off"),
+            (Press::Yes, "Return", "Toggle"),
             (Press::Back, "Esc", "Done"),
-            (Press::Start, "", "Done"),
         ]);
         if count > page {
             let pages = count.div_ceil(page);
@@ -302,17 +329,26 @@ impl Canvas<'_> {
         let room = self.room;
         let p = &room.plan;
         self.top(
-            "More choices",
+            "Match setup",
             &format!("{}  ·  {}", p.level().name, mode_name(p)),
         );
         let fields = room.more_fields();
+        let offset = usize::from(room.party.seats.len() > 1);
+        if offset > 0 {
+            self.line_item(
+                r(LEFT, TOP, 780, 84),
+                Zone::ChangePlaces,
+                "Swap seats",
+                "",
+                None,
+            );
+        }
         for (i, &f) in fields.iter().enumerate() {
-            let row = r(LEFT, TOP + i as f64 * 84., 780, 72);
-            let arrows = (f != MatchField::Skulls).then_some([Zone::Next(f, -1), Zone::Next(f, 1)]);
+            let row = r(LEFT, TOP + (i + offset) as f64 * 98., 780, 84);
+            let arrows = (f != MatchField::Skulls && p.count(f) > 1)
+                .then_some([Zone::Next(f, -1), Zone::Next(f, 1)]);
             self.line_item(row, Zone::Field(f), p.field_name(f), &p.value(f), arrows);
         }
-        let row = r(LEFT, TOP + fields.len() as f64 * 84., 780, 72);
-        self.line_item(row, Zone::Diagram, "Look at the map", "", None);
         self.map_view(p, r(868, TOP, 620, 324));
         let detail = p.detail();
         let name = match p.mode().mode {
@@ -323,67 +359,17 @@ impl Canvas<'_> {
         label(detail, r(868, 558, 620, 240), small(24).multi(), SECONDARY);
         self.describe(r(868, 502, 620, 296), format!("{name}. {detail}"));
         self.hints(&[
-            (Press::Yes, "Return", "See all"),
+            (Press::Yes, "Return", "Select"),
             (Press::Start, "Space", "Play"),
             (Press::Back, "Esc", "Back"),
         ]);
-    }
-
-    pub(super) fn map_page(&mut self) {
-        let room = self.room;
-        let p = &room.plan;
-        let key = p.key();
-        let diagram = format!("diagram-{key}");
-        let drawn = self.art.names.contains_key(&diagram);
-        let from_above = room.look_at_diagram && drawn;
-        self.top(
-            &p.level().name,
-            &format!("{}  ·  {}", p.game().name, mode_name(p)),
-        );
-        let rect = r(LEFT, 150, WIDE, if drawn { 588. } else { 656. });
-        {
-            let _clip = clip(rect, 13.);
-            fill(rect, TILE, 0.);
-            let large = format!("loading-{key}");
-            let there = self.art.names.contains_key(&large);
-            let picture = match from_above {
-                true => &diagram,
-                false if there => &large,
-                false => &key,
-            };
-            self.image(picture, rect, from_above);
-        }
-        stroke(rect, LINE, 13., 1.);
-        if drawn {
-            let name = if from_above {
-                "Show the picture"
-            } else {
-                "See it from above"
-            };
-            self.control(name, r(LEFT, 752, 360, 58), Zone::Diagram, Some("map"));
-        }
-        let next = if p.mode().mode == 1 {
-            "Other missions"
-        } else {
-            "Other maps"
-        };
-        let mut hints = vec![(Press::Back, "Esc", "Back")];
-        if drawn {
-            hints.insert(0, (Press::Yes, "Return", "Turn over"))
-        }
-        self.hints(&hints);
-        let area = r(LEFT + 380., 752, 700, 58);
-        label(format!("←  →   {next}"), area, small(24), SECONDARY);
     }
 
     pub(super) fn opponents(&mut self) {
         let room = self.room;
         let choices = room.ai_modes();
         let pick = room.cursor.min(choices.len().saturating_sub(1));
-        self.top(
-            "Play vs AI",
-            "These have computer enemies. Pick one, then the map or mission in the lobby.",
-        );
+        self.top("Play vs AI", "Modes with enemies to fight.");
         let step = (644. / choices.len().max(1) as f64).min(74.);
         for (i, &(g, m)) in choices.iter().enumerate() {
             let game = &room.plan.data.games[g];
@@ -422,31 +408,25 @@ impl Canvas<'_> {
             }
             self.map_view(&selected, r(748, TOP, 740, 372));
             let (name, detail) = match selected.mode().mode {
-                5 => (
-                    "Firefight",
-                    "Fight waves of enemies, alone or with friends on the same screen.",
-                ),
-                2 => (
-                    "Spartan Ops",
-                    "Short Halo 4 missions with a story, alone or with friends.",
-                ),
-                _ => (
-                    "Campaign",
-                    "The story, mission by mission, alone or with friends.",
-                ),
+                5 => ("Firefight", "Fight waves of enemies."),
+                2 => ("Spartan Ops", "Short Halo 4 story missions."),
+                _ => ("Campaign", "Play the story missions."),
             };
             label(name, r(748, 548, 740, 56), heading(44), TEXT);
             label(detail, r(748, 612, 740, 80), small(25).multi(), SECONDARY);
             self.describe(r(748, 548, 740, 144), format!("{name}. {detail}"));
         }
-        self.hints(&[(Press::Yes, "Return", "Pick"), (Press::Back, "Esc", "Back")]);
+        self.hints(&[
+            (Press::Yes, "Return", "Select"),
+            (Press::Back, "Esc", "Back"),
+        ]);
     }
 
     pub(super) fn settings(&mut self) {
         let room = self.room;
-        self.top("Settings", "They count from the next match.");
+        self.top("Settings", "Applies to your next match.");
         for (i, setting) in Setting::ALL.into_iter().enumerate() {
-            let row = r(LEFT, TOP + i as f64 * 72., 780, 62);
+            let row = r(LEFT, TOP + i as f64 * 80., 780, 69);
             let arrows = (!setting.is_held()).then_some([Zone::Adjust(i, -1), Zone::Adjust(i, 1)]);
             let value = room.setting_value(setting);
             self.line_item(row, Zone::Row(i), setting.name(), &value, arrows);
@@ -455,30 +435,27 @@ impl Canvas<'_> {
         let setting = Setting::ALL[index];
         let text = match setting {
             Setting::Resolution => {
-                "Automatic draws as many dots as your screen shows, up to 4K. If a busy map slows down, choose fewer."
+                "Auto matches your screen, up to 4K. Pick lower if busy scenes slow down."
             }
             Setting::Graphics => {
-                "Balanced looks as the games were made. Performance leaves out some effects. Enhanced shows more in the distance."
+                "Balanced matches the original games. Performance trims effects for speed. Enhanced shows more detail."
             }
             Setting::FrameRate => {
-                "Automatic follows your screen, up to 120 pictures a second. Choose 60 if a busy match feels uneven."
+                "Auto matches your screen, up to 120 fps. Pick 60 fps if motion feels uneven."
             }
             Setting::FieldOfView => {
-                "A larger number shows more at the edges, and everything a little smaller. Some games keep their own when the screen is shared."
+                "Higher numbers show a wider view. Some games use their own view in split-screen."
             }
             Setting::Volume => &super::match_pages::about_volume(&room.sound),
             Setting::Sound => {
-                "Automatic uses the TV or monitor Halo is on, or the Mac if it has no speakers. If you hear nothing, choose Mac’s speakers. Headphones, AirPods, and connected speakers always come first."
-            }
-            Setting::MoreVariants => {
-                "Standard shows the rules and layouts most people know. All installed shows every one there is."
+                "Auto uses your TV or monitor, or Mac speakers if it has none. Headphones and AirPods always take priority."
             }
             Setting::Restore => {
-                "Picture, sound, difficulty and variants go back to how they were at first. Everybody’s controls and your favourites stay."
+                "Resets picture, sound, difficulty, and rules. Keeps everyone’s controls and favorites."
             }
-            Setting::Quit => "Closes Halo. Everything you chose is kept.",
+            Setting::Quit => "Closes Halo. All your choices are saved.",
         };
-        let card = r(868, TOP, 620, 384);
+        let card = r(868, TOP, 620, 419);
         panel(card, 12.);
         label(
             setting.name(),
@@ -488,12 +465,11 @@ impl Canvas<'_> {
         );
         label(
             text,
-            r(card.x + 30., card.y + 96., 560, 268),
-            small(25).multi(),
+            r(card.x + 30., card.y + 106., 560, 285),
+            small(30).multi(),
             SECONDARY,
         );
         self.describe(card, format!("{}. {text}", setting.name()));
-        self.screen_shares(r(868, 562, 620, 236));
         self.hints(&[
             (
                 Press::Yes,
@@ -529,16 +505,22 @@ impl Canvas<'_> {
         let room = self.room;
         let i = room.seat.min(3);
         let note = if room.in_game {
-            "What you change counts as soon as the game goes on, and it is kept."
+            "Changes apply right away."
         } else {
-            "Everybody has their own. They are kept for this player."
+            "Saved for this player."
         };
-        self.top(&format!("Player {}’s controls", i + 1), note);
+        self.top(&format!("{} · Controls", room.called(i)), note);
         let (labels, values) = (room.pad_labels(), room.pad_values());
-        for i in 0..room.control_count() {
-            let row = r(LEFT, TOP + i as f64 * 80., 780, 69);
-            let arrows = (i < 7).then_some([Zone::Adjust(i, -1), Zone::Adjust(i, 1)]);
-            self.line_item(row, Zone::Row(i), labels[i], &values[i], arrows);
+        let named = room.actions().contains(&Zone::Name);
+        let (step, height) = if named { (73., 62.) } else { (80., 69.) };
+        for (index, zone) in room.actions().into_iter().enumerate() {
+            let row = r(LEFT, TOP + index as f64 * step, 780, height);
+            if let Zone::Row(n) = zone {
+                let arrows = (n < 7).then_some([Zone::Adjust(n, -1), Zone::Adjust(n, 1)]);
+                self.line_item(row, zone, labels[n], &values[n], arrows);
+            } else {
+                self.line_item(row, zone, "Name", &room.called(i), None);
+            }
         }
         for (i, color) in SEATS.iter().copied().enumerate() {
             let rect = r(868. + i as f64 * 157., TOP, 149, 54);
@@ -555,28 +537,15 @@ impl Canvas<'_> {
             label(format!("P{}", i + 1), rect, heading(29).center(), ink);
             self.zone(rect, Zone::Tab(i), format!("Player {}", i + 1));
         }
-        self.live_pad(r(868, TOP + 72., 620, 300));
-        let scope = room.scope_tip();
-        let device = room.party.seats.get(i).map(|s| &s.device);
-        let menu = device.map_or("Menu", |d| d.menu_name());
-        let ends = match device.map_or(Some("View"), |d| d.printed(Button::View)) {
-            Some(view) => format!("Holding {view} and {menu} for two seconds ends the match."),
-            None => "Choose “Return to lobby” to end the match.".into(),
-        };
-        let tips = [
-            ("Scope and grenades", scope),
-            ("The menu in a match", format!("{menu} opens it. {ends}")),
-        ];
-        for (i, (title, text)) in tips.into_iter().enumerate() {
-            let y = 546. + i as f64 * 128.;
-            label(title, r(868, y, 620, 36), bright(26), BLUE);
-            label(
-                &text,
-                r(868, y + 38., 620, 86),
-                small(23).multi(),
-                SECONDARY,
-            );
-            self.describe(r(868, y, 620, 124), format!("{title}. {text}"));
+        if room.in_game {
+            self.live_pad(r(868, TOP + 72., 620, 190));
+            self.match_buttons()
+        } else {
+            self.live_pad(r(868, TOP + 72., 620, 300));
+            let scope = room.scope_tip();
+            let line = r(868, 554, 620, 70);
+            label(&scope, line, bright(30).center().min(22), BLUE);
+            self.describe(line, scope);
         }
         self.hints(&[
             (
@@ -601,37 +570,61 @@ impl Canvas<'_> {
         let color = SEATS[i];
         panel(area, 10.);
         let name = match seat {
-            Some(s) if !s.online => "Its controller is gone".into(),
+            Some(s) if !s.online => "Turn back on".into(),
+            Some(s) if s.device.kind() == hn_input::Kind::DualSense => "PS5".into(),
             Some(s) => s.device.short_name(),
-            None => "Nobody has joined here yet".into(),
+            None => "Empty seat".into(),
         };
-        let title = r(area.x + 24., area.y + 14., area.width - 48., 44);
-        label(name, title, heading(31).min(22), color.light());
+        let title = r(
+            area.x + 24.,
+            area.y + if room.in_game { 1. } else { 14. },
+            area.width - 48.,
+            44,
+        );
+        label(
+            name,
+            title,
+            heading(if room.in_game { 27 } else { 31 }).min(22),
+            color.light(),
+        );
         let pad = device.map(|d| d.pad).unwrap_or_default();
         let axes = stick_axes(&pad);
-        let mid = area.y + 146.;
+        let compact = room.in_game;
+        let radius = if compact { 36. } else { 62. };
+        let dot_size = if compact { 20. } else { 28. };
+        let mid = area.y + if compact { 78. } else { 146. };
         for stick in 0..2 {
             let x = area.x + 92. + stick as f64 * 168.;
-            circle(r(x - 62., mid - 62., 124, 124), SECONDARY.alpha(0.5), 2.);
-            fill(r(x - 60., mid - 0.5, 120, 1), LINE, 0.);
-            fill(r(x - 0.5, mid - 60., 1, 120), LINE, 0.);
+            circle(
+                r(x - radius, mid - radius, 2. * radius, 2. * radius),
+                SECONDARY.alpha(0.5),
+                2.,
+            );
+            fill(r(x - radius, mid - 0.5, 2. * radius, 1), LINE, 0.);
+            fill(r(x - 0.5, mid - radius, 1, 2. * radius), LINE, 0.);
             let (dx, dy) = (axes[stick * 2] as f64, axes[stick * 2 + 1] as f64);
-            dot(x + dx * 48., mid - dy * 48., 28., color);
+            dot(
+                x + dx * (radius - dot_size * 0.5),
+                mid - dy * (radius - dot_size * 0.5),
+                dot_size,
+                color,
+            );
             let which = if stick == 0 {
                 "Left stick"
             } else {
                 "Right stick"
             };
-            let below = r(x - 84., area.y + 222., 168, 32);
+            let below = r(x - 84., area.max_y() - 78., 168, 32);
             label(which, below, small(22).center(), SECONDARY);
         }
         for (i, dx, dy) in [(0, 0., 1.), (1, 1., 0.), (2, -1., 0.), (3, 0., -1.)] {
             let face = [Control::SOUTH, Control::EAST, Control::WEST, Control::NORTH];
             let down = pad.buttons & face[i] != 0;
-            let (x, y) = (area.x + 498. + dx * 46., mid + dy * 42.);
-            dot(x, y, 44., if down { color } else { LINE });
+            let travel = if compact { 25. } else { 44. };
+            let (x, y) = (area.x + 498. + dx * travel, mid + dy * travel);
+            dot(x, y, travel, if down { color } else { LINE });
         }
-        let below = r(area.x + 400., area.y + 222., 196, 32);
+        let below = r(area.x + 400., area.max_y() - 78., 196, 32);
         label("Buttons", below, small(22).center(), SECONDARY);
         for (i, (button, usual)) in [(Button::LeftTrigger, "LT"), (Button::RightTrigger, "RT")]
             .into_iter()
@@ -641,7 +634,7 @@ impl Canvas<'_> {
             let Some(name) = device.map_or(Some(usual), |d| d.printed(button)) else {
                 continue;
             };
-            let y = area.y + 260.;
+            let y = area.max_y() - 40.;
             label(name, r(x, y, 50, 30), bold(22), SECONDARY);
             let track = r(x + 56., y + 9., 216, 12);
             fill(track, LINE, 0.);
@@ -656,15 +649,9 @@ impl Canvas<'_> {
         let count = films.len();
         let index = room.cursor.min(count.saturating_sub(1));
         let first = index / LINES * LINES;
-        self.top(
-            "Films",
-            &format!(
-                "Recorded by {}. The newest is first.",
-                room.plan.game().name
-            ),
-        );
+        self.top("Films", "Newest first.");
         if count == 0 {
-            let words = "No films of this game yet.";
+            let words = "No films yet.";
             let area = r(LEFT, 380, WIDE, 50);
             label(words, area, bright(28).center(), SECONDARY);
             self.describe(area, words);

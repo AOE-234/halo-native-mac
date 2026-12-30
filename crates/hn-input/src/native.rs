@@ -11,7 +11,7 @@ use crate::{
     PLAYERS, RawPad, Taken, Transport,
     arbiter::Listed,
     button,
-    finding::{Heard, Pair},
+    finding::{Discovery, Heard, Pair},
     haptics::{Carry, Haptics},
     mac::{self, Classic, Msg, Runner, Told, Which},
     pairing::{Bluetooth, Effect},
@@ -162,6 +162,8 @@ pub struct Native {
     classic: RefCell<Classic>,
     /// The guide is open.
     listening: Cell<bool>,
+    wireless: Cell<bool>,
+    bluetooth_reader: bool,
     /// The last one to be paired is a Switch 2 controller.
     pairs_switch_2: Cell<bool>,
 }
@@ -771,6 +773,8 @@ impl Native {
             keyboard: options.keyboard_player.is_some(),
             classic: RefCell::new(Classic::new()),
             listening: Cell::new(false),
+            wireless: Cell::new(false),
+            bluetooth_reader: readers.bluetooth,
             pairs_switch_2: Cell::new(false),
         };
         // SAFETY: documented calls. The objects in the announcements are of the class their names promise.
@@ -839,8 +843,33 @@ impl Native {
         self.shared.front.load(SeqCst)
     }
 
+    // This public call gives us no identity or success signal. Only the hub can report arrival.
+    fn wireless(&self, on: bool) {
+        const TRY_WIRELESS: bool = true;
+        if !TRY_WIRELESS || self.wireless.replace(on) == on {
+            return;
+        }
+        // SAFETY: on the main thread of the entitled app after authorization. No callback is retained.
+        unsafe {
+            if on {
+                GCController::startWirelessControllerDiscoveryWithCompletionHandler(None);
+            } else {
+                GCController::stopWirelessControllerDiscovery();
+            }
+        }
+    }
     /// Does what a [`Pairing`](crate::pairing::Pairing) guide or its [`Finder`](crate::finding::Finder) asks for.
     pub fn carry_out(&self, effect: Effect) {
+        if !self.bluetooth_reader || effect == Effect::Listen && !self.is_in_front() {
+            return;
+        }
+        if matches!(
+            effect,
+            Effect::Search | Effect::Pair(_) | Effect::Call | Effect::Wireless(true)
+        ) && (!self.listening.get() || !self.is_in_front() || !mac::is_allowed())
+        {
+            return;
+        }
         let classic = || self.classic.borrow_mut();
         match effect {
             Effect::Listen => {
@@ -863,21 +892,30 @@ impl Native {
                 classic().give_up();
             }
             Effect::StopLooking => {
+                self.wireless(false);
                 self.listening.set(false);
                 classic().stop();
                 self.shared.post(Msg::Guide(false));
             }
-            Effect::OpenBluetoothSettings => {
-                mac::open_bluetooth_settings();
-            }
+            Effect::Wireless(on) => self.wireless(on),
         }
     }
     /// What Bluetooth hears, for the guide. Call it at every turn while the guide is open: the search goes on by it.
-    pub fn air(&self) -> Heard {
-        if !self.listening.get() {
+    pub fn air(&self, joined: bool, wanted: Discovery) -> Heard {
+        if !self.bluetooth_reader {
             return Heard::default();
         }
-        let (mut callers, pair, listed) = self.classic.borrow_mut().look();
+        let running = self.listening.get().then(|| Discovery {
+            classic: self.classic.borrow().searching(),
+            wireless: self.wireless.get(),
+        });
+        for change in wanted.reconcile(running, self.is_in_front()) {
+            self.carry_out(change);
+        }
+        if !self.listening.get() || !self.is_in_front() {
+            return Heard::default();
+        }
+        let (mut callers, pair, listed) = self.classic.borrow_mut().look(joined);
         callers.extend(mac::switch_2_callers());
         Heard {
             callers,
@@ -931,6 +969,7 @@ impl Native {
 
 impl Drop for Native {
     fn drop(&mut self) {
+        self.wireless(false);
         // SAFETY: tokens from the same centre; null removes a handler.
         unsafe {
             for token in &self.watching {

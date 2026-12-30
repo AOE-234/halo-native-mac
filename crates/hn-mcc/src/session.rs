@@ -80,6 +80,8 @@ pub(crate) struct Session {
     pub leave: AtomicBool,
     pub pause: AtomicBool,
     pub menu_pressed: AtomicBool,
+    /// Asked for by a check.
+    pub checkpoint: AtomicBool,
     /// The engine did not end in time: its next picture is its last.
     pub retire: AtomicBool,
     pub retired: AtomicBool,
@@ -131,6 +133,7 @@ impl Session {
             leave: AtomicBool::new(false),
             pause: AtomicBool::new(false),
             menu_pressed: AtomicBool::new(false),
+            checkpoint: AtomicBool::new(false),
             retire: AtomicBool::new(false),
             retired: AtomicBool::new(false),
             forge: AtomicBool::new(false),

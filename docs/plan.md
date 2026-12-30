@@ -268,7 +268,7 @@ Step 1 matters because that cache could hide a pipeline missing from our archive
 
 ## 4. Step 2: Halo 3
 
-**Common to every piece.** Done means: merged code, `checks/PX.Y.zsh` exits 0, a one-page report, and 0 new crash reports. "Needs" lists what must be merged first; everything else in a milestone runs in parallel. Each milestone has **audit points**: one fresh Neon High audit covering the listed pieces, then one recheck of fixes only.
+**Common to every piece.** Done means: merged code, `checks/PX.Y.zsh` exits 0, a one-page report, and 0 new crash reports. "Needs" lists what must be merged first; everything else in a milestone runs in parallel. Each milestone has **audit points**: one fresh outside audit covering the listed pieces, then one recheck of fixes only.
 
 ### M1. Offline build and core runtime
 

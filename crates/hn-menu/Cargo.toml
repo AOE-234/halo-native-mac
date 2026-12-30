@@ -6,7 +6,15 @@ edition = "2024"
 rust-version = "1.100"
 publish = false
 
+[features]
+lobby-pictures = []
+
+[[example]]
+name = "lobby-pictures"
+required-features = ["lobby-pictures"]
+
 [dependencies]
+hn-voice = { path = "../hn-voice" }
 hn-abi = { path = "../hn-abi" }
 # The guide for connecting a controller, and what is printed on each kind.
 hn-input = { path = "../hn-input" }
@@ -20,6 +28,8 @@ objc2-core-foundation = "0.3.2"
 objc2-core-graphics = "0.3.2"
 objc2-core-text = "0.3.2"
 objc2-foundation = "0.3.2"
+objc2-io-surface = { version = "0.3.2", default-features = false, features = ["std", "IOSurfaceRef", "IOSurfaceTypes", "libc", "objc2-core-foundation"] }
+objc2-quartz-core = "0.3.2"
 
 # For the test of saved Forge maps only: the names that the host gives them.
 [dev-dependencies]
@@ -30,3 +40,7 @@ hn-h3 = { path = "../hn-h3" }
 [[test]]
 name = "paint"
 harness = false
+
+[[example]]
+name = "input-echo"
+required-features = ["lobby-pictures"]

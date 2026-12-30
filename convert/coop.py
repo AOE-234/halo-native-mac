@@ -1,10 +1,12 @@
-"""Three or four players in a campaign: engine.py --coop crates/hn-coop/rules.txt (its first lines explain the format).
+"""Three or four players in a campaign, and going on together: engine.py --coop crates/hn-coop/rules.txt (its first lines explain the format).
 
 Halo Couch writes a few bytes into the engine's code before such a match. A converted engine cannot be changed while it runs,
 so a function that holds one of those places is converted twice here, from the file as it is and from the file with the bytes
 changed, and gets a new beginning:
 
     f_X:  if (hn_coop_large_group()) go to the changed one; else go to the function itself
+
+A rule behind `goes-on` asks hn_coop_goes_on() instead: this match of several players begins at a saved game.
 
 The function itself is the C it always was, so one or two players play what they played before. The question is asked once per
 call, so nothing changes halfway through a function. hn-coop has the answer.
@@ -21,6 +23,8 @@ from typing import Any
 import facts
 
 ASK = "hn_coop_large_group"
+GOES_ON = "hn_coop_goes_on"
+QUESTIONS = (ASK, GOES_ON)
 # Added to the number of a function, as hooks.ORIGINAL is: the function itself, and the changed one.
 STOCK, LARGE = 2 << 40, 3 << 40
 
@@ -36,17 +40,18 @@ class Rule:
     stock: bytes
     large: bytes
     what: str
+    ask: str = ASK
 
 
 def elsewhere(folder: pathlib.Path) -> dict[str, str]:
-    """What a game's own crate says of its one rule."""
+    """What a game's own crate says of its rules."""
     group, files = (folder / "group.rs").read_text(), (folder / "files.rs").read_text()
-    place = re.search(r"^pub const PLACE: u32 = 0x([0-9a-f_]+);", group, re.MULTILINE)
-    first = re.search(r"^pub const STARTS_WITH: \[u8; \d+\] = \[([^\]]*)\];", group, re.MULTILINE)
+    places = re.findall(r"^pub const (\w*PLACE): u32 = 0x([0-9a-f_]+);", group, re.MULTILINE)
+    firsts = re.findall(r"^pub const (\w*STARTS_WITH): \[u8; \d+\] = \[([^\]]*)\];", group, re.MULTILINE)
     sha = re.search(r'pub const ENGINE: .*?sha256: "([0-9a-f]{64})"', files, re.DOTALL)
-    if not (place and first and sha):
+    if not (places and len(places) == len(firsts) and sha):
         raise BadRule(f"{folder} does not say where its rule is")
-    return {"@PLACE": place[1].replace("_", ""), "@STARTS_WITH": "".join(re.findall(r"0x([0-9a-f]{2})", first[1])), "sha256": sha[1]}
+    return {"sha256": sha[1]} | {f"@{n}": at.replace("_", "") for n, at in places} | {f"@{n}": "".join(re.findall(r"0x([0-9a-f]{2})", b)) for n, b in firsts}
 
 
 def read(file: pathlib.Path) -> dict[str, tuple[str, list[Rule]]]:
@@ -66,8 +71,9 @@ def read(file: pathlib.Path) -> dict[str, tuple[str, list[Rule]]]:
                 rules = []
                 out[name] = given["sha256"], rules
                 continue
-            rva, stock, large, what = line.split(None, 3)
-            rule = Rule(int(given.get(rva, rva), 16), bytes.fromhex(given.get(stock, stock)), bytes.fromhex(large), what.strip())
+            ask, words = (GOES_ON, line.removeprefix("goes-on ")) if line.startswith("goes-on ") else (ASK, line)
+            rva, stock, large, what = words.split(None, 3)
+            rule = Rule(int(given.get(rva, rva), 16), bytes.fromhex(given.get(stock, stock)), bytes.fromhex(large), what.strip(), ask)
             if rules is None or len(rule.stock) != len(rule.large) or rule.stock == rule.large:
                 raise ValueError
         except ValueError:
@@ -118,6 +124,8 @@ def twins(rules: list[Rule], lf: Any) -> dict[int, Any]:
     for start, here in sorted(found.items()):
         if start in lf.hooks.functions:
             raise BadRule(f"{img.name}: {start:#x} also has a hook or a --rule; it can only have one")
+        if len({r.ask for r in here}) != 1:
+            raise BadRule(f"{img.name}: {start:#x} has rules for two questions; it can only ask one")
         # One converter for each rule alone shows that every one of them does something; the last one has them all.
         stock = lf.code_of(start)
         for r in here:
@@ -126,6 +134,7 @@ def twins(rules: list[Rule], lf: Any) -> dict[int, Any]:
             if not touched or all(i.address in stock.by and i.bytes == stock.by[i.address].bytes for i in touched):
                 raise BadRule(f"{img.name}: {start:#x} never runs what the rule at {r.rva:#x} changes")
         twin = changed(lf, here)
+        twin.ask = here[0].ask
         code = twin.code_of(start)
         calls = {i.operands[0].imm for i in code.by.values() if i.mnemonic == "call" and i.op_str.startswith("0x")}
         lost = sorted(t - img.base for t in (code.outside | calls) if t - img.base not in lf.known)
@@ -153,6 +162,6 @@ def agree(lf: Any) -> None:
         twin.facts, twin.unknown_area = lf.facts, lf.unknown_area
 
 
-def beginning(plain: str, stock: str, large: str) -> list[str]:
+def beginning(plain: str, stock: str, large: str, ask: str = ASK) -> list[str]:
     """The new beginning, as lines of C that liveness.py and registers.py read like any others."""
-    return [f"void f_{plain}(y0_ctx* c){{", f"if({ASK}()){{f_{large}(c);return;}}", f"f_{stock}(c);return;", "}"]
+    return [f"void f_{plain}(y0_ctx* c){{", f"if({ask}()){{f_{large}(c);return;}}", f"f_{stock}(c);return;", "}"]

@@ -19,10 +19,12 @@ mod connect;
 mod desk;
 mod fits;
 mod guide;
+mod inspect;
 mod known;
 mod launch;
 mod lock;
 mod memory;
+mod names;
 mod nobody;
 mod offers;
 mod pads;
@@ -31,21 +33,24 @@ mod plan;
 mod prepare;
 mod room;
 mod skulls;
+mod writer;
+pub use writer::Writer;
 pub mod ui;
 
 pub use catalog::*;
 pub use checkpoints::Checkpoints;
-pub use connect::Connecting;
+pub use connect::{Connecting, XboxStep};
 pub use desk::{Desk, Outcome};
 pub use fits::{Fits, refusal};
 pub use guide::Objective;
-pub use known::{KnownPad, Remembered, Whereabouts};
+pub use known::Remembered;
 pub use launch::{
     Ended, Holder, Kind, LaunchRequest, Output, Picture, Screen, SeatRequest, Sound, View,
     split_screen,
 };
 pub use lock::{lock_file, new_file};
 pub use memory::{Memory, Since};
+pub use names::{Key, LETTERS, Layer, Names, Typing, clean};
 pub use offers::{Offer, offers};
 pub use pads::{Charge, Control, Device, Family, HOLD, InputAction, PadLabels, Party, Seat};
 pub use places::{Film, Made, Places, Progress};

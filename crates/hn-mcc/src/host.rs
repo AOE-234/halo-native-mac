@@ -139,6 +139,14 @@ impl Mcc {
             .is_some_and(|s| s.menu_pressed.swap(false, AcqRel))
     }
 
+    /// For the checks: the engine makes a checkpoint now, wherever the players stand.
+    pub fn make_checkpoint(&self) {
+        if let Some(s) = self.session() {
+            s.checkpoint.store(true, Release);
+            s.signal_control();
+        }
+    }
+
     /// Saves the Forge layout as it is now. `None` if there is none, or one is being saved.
     pub fn save_layout(&self) -> Option<u32> {
         let s = self.session()?;
@@ -206,6 +214,9 @@ impl MccHost for Mcc {
         )
         .keep();
         (self.rules.before_start)(options);
+        if let Some(saved) = &extra.saved_game {
+            hn_coop::goes_on(options, saved);
+        }
         let base = self.engine.address;
         let classic = self.classic;
         spawn(self.parts.turns, move |ctx| {
@@ -542,6 +553,10 @@ fn watch(
         }
         if s.take_save_request() {
             game.send(Verb::SaveLayout);
+        }
+        if s.checkpoint.swap(false, AcqRel) {
+            note!("a checkpoint is asked for");
+            game.make_checkpoint(s.rules.title);
         }
         // After that word the engine hands nothing over any more. A map that is being saved has a time limit of its own.
         if leave && !s.is_saving() {

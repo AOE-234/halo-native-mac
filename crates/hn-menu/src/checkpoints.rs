@@ -27,13 +27,14 @@ pub struct Checkpoints {
 }
 
 impl Checkpoints {
-    /// `resumed`: the saved game this match goes on from.
+    /// `resumed`: the saved game this match goes on from. One that begins again all the same keeps its hands off it.
     pub fn new(
         places: Places,
         name: String,
         note: Option<Progress>,
         resumed: Option<&Path>,
     ) -> Self {
+        let resumed = resumed.filter(|_| !note.as_ref().is_some_and(Progress::begins_again));
         let real = |file: &Path| file.canonicalize().ok();
         let file = places.saved_game(&name);
         let own = resumed.is_some_and(|from| real(from).is_some() && real(from) == real(&file));

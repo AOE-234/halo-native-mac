@@ -114,6 +114,11 @@ impl Progress {
     pub(super) fn time(&self) -> u64 {
         self.played.unwrap_or(u64::MAX)
     }
+    /// Halo 2 begins the mission again for several players: it does not load their saved game, and stands still, black, if
+    /// it is made to. The lobby says so, and their checkpoint is set aside, not written over.
+    pub fn begins_again(&self) -> bool {
+        self.game == "halo2" && self.players > 1
+    }
     /// Hardly anything was played.
     pub(crate) fn is_short(&self) -> bool {
         self.played.is_some_and(|seconds| seconds < SHORT)

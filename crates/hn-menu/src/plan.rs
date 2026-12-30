@@ -18,7 +18,12 @@ const ASOMATOUS: &str = "hopper_map_variants/grif_asomatous_rigour.mvar";
 const HANGAR: &str = "hopper_map_variants/grif_hangar.mvar";
 /// Two sides of Firefight. The engine refuses it for one player.
 const REACH_VERSUS: &str = "game_variants/hr_ff_versus_2turns.bin";
-const TEAM_NAMES: [&str; 3] = ["Alternate", "Side by side", "One vs. all"];
+const THREE_SEATS: [&str; 3] = ["P1 & P3 vs P2", "P1 & P2 vs P3", "P1 vs P2 & P3"];
+const FOUR_SEATS: [&str; 3] = [
+    "P1 & P3 vs P2 & P4",
+    "P1 & P2 vs P3 & P4",
+    "P1 vs P2, P3, P4",
+];
 /// Lately played maps that are kept for each game: three rows of the map page.
 const RECENT: usize = 12;
 
@@ -413,19 +418,27 @@ impl MatchPlan {
         self.options.more = expanded;
         self.refresh_rules(Some(&before));
     }
+    /// Keep Show all reachable when only one main item remains.
+    pub(crate) fn has_extras(&self, field: MatchField) -> bool {
+        match field {
+            MatchField::Rule => !self.mode().is_ops() && self.mode().rules.iter().any(|v| v.extra),
+            MatchField::Layout => self.level().layouts.iter().any(|v| v.extra),
+            _ => false,
+        }
+    }
     pub fn fields(&self) -> Vec<MatchField> {
         use MatchField::*;
         let mut rows = vec![];
         if self.game().modes.len() > 1 {
             rows.push(Mode)
         }
-        if self.mode().mode != 1 && self.rules.len() > 1 {
+        if self.mode().mode != 1 && (self.rules.len() > 1 || self.has_extras(Rule)) {
             rows.push(Rule)
         }
         if self.maps.len() > 1 {
             rows.push(Map)
         }
-        if self.layouts.len() > 1 {
+        if self.layouts.len() > 1 || self.has_extras(Layout) {
             rows.push(Layout)
         }
         if self.mode().is_coop() {
@@ -582,10 +595,10 @@ impl MatchPlan {
                 .map(|s| s.to_string())
                 .collect(),
             Skulls => self.skull_bits().map(|b| SKULLS[b].name.into()).collect(),
-            Teams => TEAM_NAMES.iter().map(|s| s.to_string()).collect(),
+            Teams => self.team_names().iter().map(|s| s.to_string()).collect(),
         }
     }
-    fn count(&self, field: MatchField) -> usize {
+    pub(crate) fn count(&self, field: MatchField) -> usize {
         match field {
             MatchField::Mode => self.game().modes.len(),
             MatchField::Rule => self.rules.len(),
@@ -593,7 +606,7 @@ impl MatchPlan {
             MatchField::Layout => self.layouts.len(),
             MatchField::Difficulty => Options::DIFFICULTIES.len(),
             MatchField::Skulls => self.offered_skulls().count_ones() as usize,
-            MatchField::Teams => TEAM_NAMES.len(),
+            MatchField::Teams => self.team_names().len(),
         }
     }
     pub fn selected(&self, field: MatchField) -> usize {
@@ -618,7 +631,7 @@ impl MatchPlan {
                 0 => "Off".into(),
                 n => format!("{n} on"),
             },
-            MatchField::Teams => TEAM_NAMES[self.team_pick].into(),
+            MatchField::Teams => self.team_names()[self.team_pick].into(),
         }
     }
     /// The skulls that can be chosen now, as bits.
@@ -708,6 +721,13 @@ impl MatchPlan {
             ) | ("halo4", "spartan-ops", 2)
                 | ("halo3odst" | "haloreach", "firefight", 5)
         ) && self.rule().file != REACH_VERSUS
+    }
+    fn team_names(&self) -> &'static [&'static str; 3] {
+        if self.party == 4 {
+            &FOUR_SEATS
+        } else {
+            &THREE_SEATS
+        }
     }
     pub fn team_order(&self, seats: usize) -> &'static str {
         if seats == 1 {
